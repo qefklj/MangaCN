@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}日志 - {{ leaf }}{% endblock %}
+
+{% block content %}
+<h1>{{ leaf }} - 日志</h1>
+<p><a href="/projects/{{ leaf }}">返回项目</a></p>
+<pre class="log-content">
+{% for line in lines %}{{ line }}{% endfor %}
+</pre>
+{% endblock %}

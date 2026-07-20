@@ -1,0 +1,74 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "manga-translator"
+version = "0.1.0"
+description = "日文漫画汉化工具：OCR 提取 + Ollama 翻译 + 嵌字回填"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "manga-translator" }]
+keywords = ["manga", "translation", "ocr", "ollama", "japanese"]
+
+dependencies = [
+    "Pillow>=10.0.0",
+    "numpy>=1.24.0",
+    "typer>=0.9.0",
+    "rich>=13.0.0",
+    "httpx>=0.24.0",
+    "pydantic>=2.0.0",
+    "tomli>=2.0.0; python_version < '3.11'",
+    "tomli-w>=1.0.0",
+]
+
+[project.optional-dependencies]
+web = [
+    "fastapi>=0.100.0",
+    "uvicorn[standard]>=0.23.0",
+    "jinja2>=3.1.0",
+    "python-multipart>=0.0.6",
+]
+dev = [
+    "pytest>=7.4.0",
+    "pytest-cov>=4.1.0",
+    "pytest-mock>=3.11.0",
+    "httpx>=0.24.0",
+]
+# OCR 与文字检测（执行提取阶段所必需；Web 工作台本身不需要）
+# manga-ocr 提供日文 OCR；comic-text-detector 内嵌于 manga_translator.core 中
+ocr = [
+    "manga-ocr>=0.1.11",
+    "opencv-python>=4.5.0",
+    "shapely>=2.0.0",
+    "pyclipper>=1.3.0",
+    "tqdm>=4.64.0",
+]
+# Phase 2 修复后端可选依赖（按需安装其一或多个）
+onnx = ["onnxruntime>=1.16.0"]              # LaMa 系列修复后端（CPU 推理）
+gpu = ["onnxruntime-gpu>=1.16.0"]            # LaMa 系列 + GPU 加速（与 onnx 二选一）
+manga = ["torch>=2.0.0"]                     # manga_inpaintor 后端（PyTorch JIT）
+
+[project.scripts]
+manga-translator = "manga_translator.cli.main:app"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["manga_translator*"]
+
+[tool.setuptools.package-data]
+manga_translator = ["fonts/*.otf", "fonts/*.ttf", "web/templates/*.html", "web/static/**/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+addopts = "-ra -q"
+filterwarnings = [
+    "ignore::DeprecationWarning",
+    "ignore::PendingDeprecationWarning",
+]
+
+[tool.coverage.run]
+source = ["manga_translator"]
+omit = ["tests/*", "*/__init__.py"]

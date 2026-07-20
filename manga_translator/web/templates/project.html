@@ -1,0 +1,175 @@
+{% extends "base.html" %}
+{% block title %}{{ leaf }} - Manga Translator{% endblock %}
+
+{% block content %}
+<div id="toast-container"></div>
+<h1>{{ leaf }}</h1>
+<div id="stage-stepper" class="stepper">
+    <div class="step" data-step="extract">1. 提取</div>
+    <div class="step-line"></div>
+    <div class="step" data-step="translate">2. 翻译</div>
+    <div class="step-line"></div>
+    <div class="step" data-step="review">3. 校对</div>
+    <div class="step-line"></div>
+    <div class="step" data-step="embed">4. 嵌字</div>
+</div>
+<p>状态: <span class="badge badge-{{ (project.stage if project else '') or 'untouched' }}" id="stage-badge">{{ (project.stage if project else '') or '未处理' }}</span></p>
+
+<div id="progress-area" style="display:none;">
+    <div class="progress-bar"><div class="progress-fill" id="progress-fill"></div></div>
+    <p id="progress-text"></p>
+</div>
+
+<div id="action-area">
+    <button id="start-btn" class="primary-button" data-leaf="{{ leaf }}">开始提取与翻译</button>
+    <button id="extract-only-btn" class="ghost-button" data-leaf="{{ leaf }}">仅提取</button>
+    <button id="abort-btn" class="danger-button" data-leaf="{{ leaf }}" hidden>中止</button>
+    <button id="approve-btn" class="success-button" data-leaf="{{ leaf }}" hidden>通过校对，继续下一阶段</button>
+    <button id="refresh-btn" class="ghost-button">刷新</button>
+</div>
+
+{% if errors %}
+<div class="errors">
+    <h3>错误 ({{ errors|length }})</h3>
+    <ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul>
+</div>
+{% endif %}
+
+{% if not project %}
+<div class="guide-card">
+    <h2>该项目尚未提取</h2>
+    <p>点击上方「开始提取与翻译」按钮启动 OCR 检测 + Ollama 翻译流水线。完成后即可在此页校对译文并触发嵌字。</p>
+</div>
+{% else %}
+<h2>图片 ({{ images|length }})</h2>
+<div class="image-grid-toolbar">
+    <button id="ocr-review-btn" class="ghost-button">OCR 校对模式</button>
+</div>
+<div class="image-grid">
+    {% for img in images %}
+    <div class="image-card">
+        <img src="/api/projects/{{ leaf }}/images/{{ img.path }}/preview?show_bbox=false"
+             alt="{{ img.path }}" loading="lazy"
+             onclick="openBboxModal('{{ leaf }}', '{{ img.path }}')">
+        <p>{{ img.path }} ({{ img.width }}x{{ img.height }}, {{ img.blocks|length }} 块)</p>
+        <button class="ghost-button reembed-btn" data-leaf="{{ leaf }}" data-img="{{ img.path }}" style="font-size:11px;padding:2px 8px;">重新嵌字此图</button>
+    </div>
+    {% endfor %}
+</div>
+
+<h2>文字块</h2>
+<div id="batch-toolbar" class="batch-toolbar" hidden>
+    <span id="batch-count">已选 0 项</span>
+    <button id="batch-mark-reviewed" class="ghost-button">标记全部已校对</button>
+    <button id="batch-clear-translation" class="ghost-button">清空译文</button>
+    <button id="batch-cancel" class="ghost-button">取消选择</button>
+</div>
+<table class="blocks-table">
+    <thead>
+        <tr>
+            <th><input type="checkbox" id="select-all-checkbox" title="全选/取消全选"></th>
+            <th>缩略图</th>
+            <th>ID</th>
+            <th>图片</th>
+            <th>OCR 文字</th>
+            <th>译文</th>
+            <th>状态</th>
+        </tr>
+    </thead>
+    <tbody id="blocks-tbody">
+        {% for img in images %}
+        {% for b in img.blocks %}
+        <tr data-block-id="{{ b.id }}" data-image-path="{{ img.path }}">
+            <td><input type="checkbox" class="block-checkbox" data-block-id="{{ b.id }}"></td>
+            <td><img class="block-thumb" src="/api/projects/{{ leaf }}/images/{{ img.path }}/preview?show_bbox=false"
+                     alt="缩略图" loading="lazy"
+                     onclick="openBboxEditor('{{ leaf }}', '{{ img.path }}')"></td>
+            <td class="block-id-cell">{{ b.id }}</td>
+            <td class="block-image-cell">{{ img.path }}</td>
+            <td><textarea class="block-textarea" data-field="text" data-leaf="{{ leaf }}" data-block-id="{{ b.id }}" rows="2">{{ b.text }}</textarea></td>
+            <td><textarea class="block-textarea" data-field="translation" data-leaf="{{ leaf }}" data-block-id="{{ b.id }}" rows="2">{{ b.translation }}</textarea></td>
+            <td><span class="badge badge-{{ b.status }}">{{ b.status }}</span>
+                <span class="save-status" data-block-id="{{ b.id }}"></span></td>
+        </tr>
+        {% endfor %}
+        {% endfor %}
+    </tbody>
+</table>
+{% endif %}
+
+<a href="/projects/{{ leaf }}/logs">查看完整日志</a>
+
+<div id="bbox-modal" style="display:none;">
+    <div id="bbox-modal-content">
+        <div id="bbox-editor-toolbar">
+            <span id="bbox-editor-label">调整文字区域</span>
+            <button id="bbox-editor-close" onclick="closeBboxModal()">关闭</button>
+        </div>
+        <div id="bbox-editor-canvas-container">
+            <canvas id="bbox-editor-canvas"></canvas>
+        </div>
+        <div id="bbox-editor-info">
+            当前块: <span id="bbox-editor-block-id">-</span>
+            &nbsp;|&nbsp;
+            拖拽角点调整区域，释放鼠标自动保存
+        </div>
+    </div>
+</div>
+
+<!-- 嵌字前后对比 -->
+<div id="compare-modal" style="display:none;">
+    <div id="compare-content">
+        <div id="compare-toolbar">
+            <span id="compare-label">嵌字前后对比</span>
+            <button id="compare-close" onclick="closeCompareModal()">关闭</button>
+        </div>
+        <div id="compare-slider-container">
+            <div id="compare-before">
+                <img id="compare-before-img" alt="原图">
+                <span class="compare-label-tag">原图</span>
+            </div>
+            <div id="compare-after">
+                <img id="compare-after-img" alt="嵌字后">
+                <span class="compare-label-tag">嵌字后</span>
+            </div>
+            <div id="compare-divider"></div>
+        </div>
+    </div>
+</div>
+
+<!-- OCR 校对模式 -->
+<div id="ocr-review-modal" style="display:none;">
+    <div id="ocr-review-content">
+        <div id="ocr-review-toolbar">
+            <span>OCR 校对模式</span>
+            <div>
+                <button id="ocr-review-prev" class="ghost-button">&uarr; 上一块</button>
+                <button id="ocr-review-next" class="ghost-button">&darr; 下一块</button>
+                <button id="ocr-review-reocr" class="ghost-button">重新 OCR (R)</button>
+                <button id="ocr-review-close" class="ghost-button">关闭</button>
+            </div>
+        </div>
+        <div id="ocr-review-panels">
+            <div id="ocr-review-img-panel">
+                <canvas id="ocr-review-canvas"></canvas>
+            </div>
+            <div id="ocr-review-text-panel">
+                <div id="ocr-review-block-info">
+                    <span id="ocr-review-block-id">-</span>
+                    <span id="ocr-review-block-img">-</span>
+                </div>
+                <label for="ocr-review-textarea">OCR 文字：</label>
+                <textarea id="ocr-review-textarea" rows="3"></textarea>
+                <div class="ocr-review-actions">
+                    <button id="ocr-review-save" class="primary-button">保存</button>
+                    <span class="save-status" id="ocr-review-save-status"></span>
+                </div>
+                <div id="ocr-review-instructions">
+                    <p><kbd>J</kbd> / <kbd>&darr;</kbd> 下一块 &nbsp; <kbd>K</kbd> / <kbd>&uarr;</kbd> 上一块</p>
+                    <p><kbd>R</kbd> 重新 OCR &nbsp; <kbd>Ctrl+S</kbd> 保存 &nbsp; <kbd>Esc</kbd> 关闭</p>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

@@ -1,0 +1,169 @@
+"""FastAPI 应用工厂：创建 Web 工作台 app 实例。
+
+本模块负责：
+- create_app 工厂函数
+- /api/health 健康检查
+- 通过 include_router 注册业务路由（pages / projects 等）
+- 模板与静态文件挂载
+- 全局异常 handler 与访问日志 middleware 占位（Task 10 完善）
+
+具体业务路由在 web/routes/ 子模块（Task 4-7 实现）。
+"""
+from __future__ import annotations
+
+import logging
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+
+from ..config import load_config
+from ..exceptions import MangaTranslatorError
+from .routes.blocks import router as blocks_router
+from .routes.config import router as config_router
+from .routes.fs import router as fs_router
+from .routes.images import router as images_router
+from .routes.pages import router as pages_router
+from .routes.projects import router as projects_router
+from .tasks import TaskManager
+
+logger = logging.getLogger(__name__)
+
+# 模块文件所在目录，用于定位 templates/ 与 static/
+_MODULE_DIR = Path(__file__).resolve().parent
+_TEMPLATES_DIR = _MODULE_DIR / "templates"
+_STATIC_DIR = _MODULE_DIR / "static"
+
+
+@asynccontextmanager
+async def _lifespan(app: FastAPI):
+    """应用生命周期：关闭时回收 TaskManager 线程池，避免资源泄漏。"""
+    yield
+    task_manager: TaskManager | None = getattr(app.state, "task_manager", None)
+    if task_manager is not None:
+        task_manager.shutdown()
+
+
+def create_app(root: Path | None = None) -> FastAPI:
+    """创建 FastAPI 应用实例。
+
+    Args:
+        root: 项目根目录，包含若干叶子文件夹。为 None 时表示「独立运行模式」：
+            启动后用户在浏览器内通过 /api/fs + POST /api/root 选择目录。
+            尝试从 AppConfig.web_root 恢复；仍为空则保持 None，等待用户切换。
+
+    Returns:
+        配置好路由、模板、静态文件、中间件的 FastAPI 实例。
+    """
+    app = FastAPI(title="Manga Translator Web", lifespan=_lifespan)
+
+    # app.state 持有运行时共享对象：项目根目录与后台任务管理器
+    # root 为 None 时尝试从用户配置恢复（无 --root 启动场景）
+    resolved_root = _resolve_initial_root(root)
+    app.state.root = resolved_root
+    app.state.task_manager = TaskManager(max_workers=2)
+
+    # 模板引擎：Jinja2 渲染 HTML 页面（Task 4 起使用）
+    app.state.templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
+
+    # 静态文件挂载：CSS/JS/图片等
+    app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
+
+    _register_routes(app)
+    _register_exception_handlers(app)
+    _register_access_log_middleware(app)
+
+    return app
+
+
+def _resolve_initial_root(root: Path | None) -> Path | None:
+    """解析启动时的初始 root。
+
+    优先级：
+        1. 显式传入的 root（非 None）
+        2. AppConfig.web_root（非空字符串）
+        3. None（保持未配置状态，等待浏览器内选择）
+    """
+    if root is not None:
+        return Path(root)
+    web_root = load_config().web_root
+    if web_root:
+        return Path(web_root)
+    return None
+
+
+def _register_routes(app: FastAPI) -> None:
+    """注册应用路由。
+
+    路由注册顺序敏感：projects_router 含 `/{leaf:path}` 贪婪路由，会吞掉
+    `/api/projects/{leaf}/images/...` 与 `/api/projects/{leaf}/blocks/...`
+    等更具体的路径，因此 images_router / blocks_router 必须先于
+    projects_router 注册，让 Starlette 优先匹配具体路由。
+
+    - /api/health：健康检查
+    - fs_router：文件系统浏览 API（Task 1，无 root 启动模式下选择目录）
+    - config_router：配置管理 API（Task 2，root 切换 + 配置读写 + 测试 API）
+    - pages_router：HTML 页面路由（/ /projects/{leaf} /projects/{leaf}/logs）
+    - images_router：图像预览 API（Task 6，bbox 叠加预览图）
+    - blocks_router：块编辑 API（Task 7）
+    - projects_router：项目 JSON API（/api/projects[/] 与 /api/projects/{leaf}）
+    """
+    app.include_router(fs_router)
+    app.include_router(config_router)
+    app.include_router(pages_router)
+    # 具体子路径路由先于 projects_router 的 {leaf:path} 贪婪匹配注册
+    app.include_router(images_router)
+    app.include_router(blocks_router)
+    app.include_router(projects_router)
+
+    @app.get("/api/health")
+    def health_check() -> dict:
+        """健康检查端点，供前端探活与运维监控使用。"""
+        return {"status": "ok"}
+
+
+def _register_exception_handlers(app: FastAPI) -> None:
+    """注册全局异常 handler 占位。
+
+    Task 10 将完善 MangaTranslatorError → 400、未预期异常 → 500 的详细响应。
+    本任务先注册基础骨架，确保异常响应格式统一为 ErrorResponse。
+    """
+
+    @app.exception_handler(MangaTranslatorError)
+    async def handle_business_error(
+        request: Request, exc: MangaTranslatorError
+    ) -> JSONResponse:
+        logger.warning("业务异常: %s %s", type(exc).__name__, exc)
+        return JSONResponse(
+            status_code=400,
+            content={"error": type(exc).__name__, "detail": str(exc)},
+        )
+
+    @app.exception_handler(Exception)
+    async def handle_unexpected_error(
+        request: Request, exc: Exception
+    ) -> JSONResponse:
+        logger.exception("未预期异常: %s", exc)
+        return JSONResponse(
+            status_code=500,
+            content={"error": "InternalError", "detail": "服务器内部错误"},
+        )
+
+
+def _register_access_log_middleware(app: FastAPI) -> None:
+    """注册访问日志 middleware 占位。
+
+    Task 10 将完善：将请求写入对应项目的 run.log 文件。
+    本任务先实现进程内 logger 输出，确保每个请求都有 trace。
+    """
+
+    @app.middleware("http")
+    async def access_log(request: Request, call_next):
+        response = await call_next(request)
+        logger.info(
+            "%s %s -> %d", request.method, request.url.path, response.status_code
+        )
+        return response

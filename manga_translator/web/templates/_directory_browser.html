@@ -1,0 +1,23 @@
+<div id="directory-browser-modal" style="display: none;">
+    <div class="db-modal-content">
+        <div class="db-header">
+            <h3>选择漫画目录</h3>
+            <button type="button" class="db-close" onclick="closeDirectoryBrowser()">×</button>
+        </div>
+        <div class="db-path-input-row">
+            <input type="text" id="db-path-input" placeholder="可直接输入绝对路径，按回车跳转"
+                   autocomplete="off" spellcheck="false">
+            <button type="button" id="db-goto-btn">跳转</button>
+        </div>
+        <div class="db-breadcrumb" id="db-current-path">/</div>
+        <div class="db-actions">
+            <button type="button" id="db-parent-btn" onclick="navigateToParent()">返回上级</button>
+            <button type="button" id="db-roots-btn" onclick="navigateToRoots()">系统根</button>
+        </div>
+        <ul class="fs-list" id="db-fs-list"></ul>
+        <div class="db-footer">
+            <button type="button" class="primary-button" onclick="confirmSelectRoot()">选定此目录</button>
+            <button type="button" onclick="closeDirectoryBrowser()">取消</button>
+        </div>
+    </div>
+</div>

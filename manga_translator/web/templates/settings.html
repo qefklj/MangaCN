@@ -1,0 +1,85 @@
+{% extends "base.html" %}
+
+{% block title %}设置 - 漫画汉化工作台{% endblock %}
+
+{% block content %}
+<h1>流水线参数设置</h1>
+<form class="settings-form" id="settings-form">
+    <fieldset>
+        <legend>Ollama 翻译服务</legend>
+        <div class="form-row">
+            <label for="cfg-ollama-url">Ollama URL</label>
+            <input type="text" id="cfg-ollama-url" data-field="ollama_url" placeholder="http://localhost:11434">
+            <button type="button" onclick="testOllama()">测试</button>
+        </div>
+        <div class="form-row">
+            <label for="cfg-model">模型</label>
+            <input type="text" id="cfg-model" data-field="model" list="ollama-models" placeholder="qwen2.5:7b">
+            <datalist id="ollama-models"></datalist>
+        </div>
+        <div class="form-row">
+            <label for="cfg-context-size">上下文窗口（tokens）</label>
+            <input type="number" id="cfg-context-size" data-field="context_size" min="1024" max="65536" step="1024">
+        </div>
+        <div class="test-result" id="ollama-test-result"></div>
+    </fieldset>
+
+    <fieldset>
+        <legend>模型与缓存</legend>
+        <div class="form-row">
+            <label for="cfg-models-dir">模型下载目录</label>
+            <input type="text" id="cfg-models-dir" data-field="models_dir" placeholder="默认：项目根 .models/">
+            <span class="form-hint">留空使用项目根目录下的 .models/</span>
+        </div>
+    </fieldset>
+
+    <fieldset>
+        <legend>嵌字</legend>
+        <div class="form-row">
+            <label for="cfg-font-path">字体文件路径</label>
+            <input type="text" id="cfg-font-path" data-field="font_path" placeholder="C:/path/to/font.ttf">
+            <button type="button" onclick="testFont()">测试</button>
+        </div>
+        <div class="form-row">
+            <label for="cfg-inpainter">修复后端</label>
+            <select id="cfg-inpainter" data-field="inpainter_name">
+                <option value="white">white（快速纯色填充）</option>
+                <option value="lama_mpe">lama_mpe（LaMa 模型）</option>
+                <option value="lama_large">lama_large（LaMa 大模型）</option>
+                <option value="manga">manga（漫画专用）</option>
+            </select>
+        </div>
+        <div class="form-row">
+            <label for="cfg-device">推理设备</label>
+            <select id="cfg-device" data-field="inpainter_device">
+                <option value="auto">auto（自动）</option>
+                <option value="cuda">cuda（GPU）</option>
+                <option value="cpu">cpu（CPU）</option>
+            </select>
+        </div>
+        <div class="form-row">
+            <label for="cfg-output-format">输出图片格式</label>
+            <select id="cfg-output-format" data-field="output_format">
+                <option value="keep">keep（保留原图格式）</option>
+                <option value="png">png</option>
+                <option value="jpeg">jpeg</option>
+                <option value="webp">webp</option>
+            </select>
+        </div>
+        <div class="form-row">
+            <label for="cfg-orientation">排版方向</label>
+            <select id="cfg-orientation" data-field="orientation_override">
+                <option value="">auto（自动检测）</option>
+                <option value="vertical">vertical（竖向）</option>
+                <option value="horizontal">horizontal（横向）</option>
+            </select>
+        </div>
+        <div class="test-result" id="font-test-result"></div>
+    </fieldset>
+
+    <div class="form-actions">
+        <button type="button" class="primary-button" onclick="saveSettings()">保存</button>
+        <button type="button" onclick="loadSettings()">重置</button>
+    </div>
+</form>
+{% endblock %}

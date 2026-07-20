@@ -1,0 +1,46 @@
+"""数据模型层：TextBlock、ImageRecord、TranslationMeta、Project。"""
+from .project import (
+    DEFAULT_CONTEXT_SIZE,
+    DEFAULT_OLLAMA_URL,
+    ImageRecord,
+    Project,
+    TranslationMeta,
+)
+from .text_block import (
+    ORIENTATION_AUTO,
+    ORIENTATION_HORIZONTAL,
+    ORIENTATION_VERTICAL,
+    SOURCE_LANGUAGE,
+    STATUS_EMBEDDED,
+    STATUS_EXTRACTED,
+    STATUS_FAILED,
+    STATUS_TRANSLATED,
+    STAGE_EMBEDDED,
+    STAGE_EXTRACTED,
+    STAGE_TRANSLATED,
+    SUPPORTED_IMAGE_EXTS,
+    TARGET_LANGUAGE,
+    TextBlock,
+)
+
+__all__ = [
+    "TextBlock",
+    "ImageRecord",
+    "TranslationMeta",
+    "Project",
+    "DEFAULT_CONTEXT_SIZE",
+    "DEFAULT_OLLAMA_URL",
+    "ORIENTATION_AUTO",
+    "ORIENTATION_HORIZONTAL",
+    "ORIENTATION_VERTICAL",
+    "SOURCE_LANGUAGE",
+    "TARGET_LANGUAGE",
+    "STATUS_EMBEDDED",
+    "STATUS_EXTRACTED",
+    "STATUS_FAILED",
+    "STATUS_TRANSLATED",
+    "STAGE_EMBEDDED",
+    "STAGE_EXTRACTED",
+    "STAGE_TRANSLATED",
+    "SUPPORTED_IMAGE_EXTS",
+]

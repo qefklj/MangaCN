@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}项目列表 - Manga Translator{% endblock %}
+
+{% block content %}
+{% if not root_configured %}
+<div class="guide-card">
+    <h2>欢迎使用漫画汉化工作台</h2>
+    <p>请先选择包含漫画图片的根目录。该目录下每个含图片的子文件夹将自动识别为一个项目。</p>
+    <button id="select-root-btn" type="button" class="primary-button">选择漫画目录</button>
+</div>
+{% else %}
+<div class="root-bar">
+    <span>当前目录：<code>{{ root }}</code></span>
+    <button id="change-root-btn-top" type="button" class="nav-button">切换目录</button>
+</div>
+<h1>项目列表</h1>
+{% if projects|length == 0 %}
+<p>未发现任何项目</p>
+<p><button onclick="location.reload()">重新扫描</button></p>
+{% else %}
+<table>
+    <thead>
+        <tr>
+            <th>项目</th>
+            <th>状态</th>
+            <th>图片数</th>
+            <th>文字块数</th>
+            <th>错误</th>
+            <th>操作</th>
+        </tr>
+    </thead>
+    <tbody>
+        {% for p in projects %}
+        <tr>
+            <td><a href="/projects/{{ p.leaf }}">{{ p.name }}</a></td>
+            <td><span class="badge badge-{{ p.stage or 'untouched' }}">{{ p.stage or '未处理' }}</span></td>
+            <td>{{ p.image_count }}</td>
+            <td>{{ p.block_count }}</td>
+            <td>{% if p.has_errors %}<span class="error">⚠ {{ p.errors_count }}</span>{% endif %}</td>
+            <td><a href="/projects/{{ p.leaf }}">查看</a></td>
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
+<p>共 {{ total }} 个项目</p>
+{% endif %}
+{% endif %}
+
+{% include "_directory_browser.html" %}
+{% endblock %}
