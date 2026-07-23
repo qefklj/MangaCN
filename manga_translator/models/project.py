@@ -105,6 +105,11 @@ class Project:
     errors 持久化流水线各阶段捕获的异常信息（如 OllamaConnectionError），
     供 Web 工作台展示失败原因与断点续做使用；默认空列表，旧 project.json
     无该字段时反序列化亦得到空列表，保持向后兼容。
+
+    架构说明：add_block / add_block_with_reorder / _resolve_block_id 等
+    BlockId 解析与块管理逻辑较重，当前内聚于 Project 便于状态一致性管理；
+    未来若块管理复杂度继续增长，可拆出独立的 BlockIdService / BlockManager
+    领域服务，Project 仅保留数据持有职责。
     """
 
     root_path: str

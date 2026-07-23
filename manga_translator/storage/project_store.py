@@ -260,6 +260,10 @@ def build_project_tree(
     task_manager 注入让前端能看到实时运行状态而非磁盘上的 stage：
     - 非 None 时调用 get_status(leaf).status 写入 leaf_info.task_status
     - None 时 task_status 保持默认 "idle"，向后兼容旧调用方
+
+    架构说明：本函数严格来说属 application 层职责（编排存储读取 + 任务状态聚合），
+    当前放在 storage 层便于与 project_store 的项目读取逻辑协同，避免跨层往返。
+    未来若引入独立 application 层，可将其迁移至 application/services.py。
     """
     root_path = Path(root)
     node = _build_tree_node(root_path, root_path, task_manager)
