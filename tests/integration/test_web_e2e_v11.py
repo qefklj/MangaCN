@@ -86,15 +86,16 @@ def test_index_page_renders_project_tree_container(client):
 
 
 def test_app_js_contains_project_tree_class_and_localstorage(client):
-    """app.js 含 ProjectTree 类与 localStorage 持久化关键调用（SubTask 33.1）。
+    """project-tree.js 含 ProjectTree 类与 localStorage 持久化关键调用（SubTask 33.1）。
 
     覆盖目录树展开/折叠状态持久化的核心实现：
     - class ProjectTree：目录树组件类
     - PT_COLLAPSED_KEY：localStorage key 常量
     - loadCollapsedStates / saveCollapsedStates：读写 localStorage
     - toggleCollapse：切换展开/折叠并持久化
+    ESM 拆分后 ProjectTree 类移至 modules/project-tree.js。
     """
-    resp = client.get("/static/app.js")
+    resp = client.get("/static/modules/project-tree.js")
     assert resp.status_code == 200
     assert "class ProjectTree" in resp.text
     assert "PT_COLLAPSED_KEY" in resp.text
@@ -108,14 +109,14 @@ def test_app_js_contains_project_tree_class_and_localstorage(client):
 
 
 def test_app_js_contains_checkbox_infects_and_indeterminate(client):
-    """app.js 含父节点勾选传染与 indeterminate 半选状态实现（SubTask 33.2）。
+    """project-tree.js 含父节点勾选传染与 indeterminate 半选状态实现（SubTask 33.2）。
 
     覆盖：
     - onCheckboxClick：处理父/子节点勾选事件，传染到所有子叶子
     - updateAllParentStates / updateParentState：根据子叶子勾选数同步父节点状态
     - indeterminate 关键字：部分子节点勾选时父节点半选
     """
-    resp = client.get("/static/app.js")
+    resp = client.get("/static/modules/project-tree.js")
     assert resp.status_code == 200
     assert "onCheckboxClick" in resp.text
     assert "updateAllParentStates" in resp.text
@@ -128,7 +129,7 @@ def test_app_js_contains_checkbox_infects_and_indeterminate(client):
 
 
 def test_app_js_contains_search_box_filter_logic(client):
-    """app.js 含检索框 debounce + /api/projects?q= 调用 + 清空恢复（SubTask 33.3）。
+    """project-tree.js 含检索框 debounce + /api/projects?q= 调用 + 清空恢复（SubTask 33.3）。
 
     覆盖：
     - onSearchInput：检索框 input 事件回调
@@ -136,7 +137,7 @@ def test_app_js_contains_search_box_filter_logic(client):
     - /api/projects?q=：检索 API 调用
     - 清空检索恢复完整树（searchMode 切换）
     """
-    resp = client.get("/static/app.js")
+    resp = client.get("/static/modules/project-tree.js")
     assert resp.status_code == 200
     assert "onSearchInput" in resp.text
     assert "debounce" in resp.text
@@ -189,15 +190,19 @@ def test_project_page_renders_stage_switches_panel(client, extracted_leaf):
 
 
 def test_app_js_contains_build_stage_switches_function(client):
-    """app.js 含 buildStageSwitchesFromUI 函数（SubTask 33.4）。
+    """settings.js 含 buildStageSwitchesFromUI 函数，polling.js 构造 stage_switches 请求体（SubTask 33.4）。
 
     前端在点击「开始提取与翻译」按钮时调用该函数，把面板上的 4 个
     阶段开关状态打包成 stage_switches 字典放入 POST /start 请求体。
+    ESM 拆分后：buildStageSwitchesFromUI 定义在 modules/settings.js，
+    stage_switches 请求体字段在 modules/polling.js（startPipeline 内构造）。
     """
-    resp = client.get("/static/app.js")
-    assert resp.status_code == 200
-    assert "buildStageSwitchesFromUI" in resp.text
-    assert "stage_switches" in resp.text
+    settings_resp = client.get("/static/modules/settings.js")
+    assert settings_resp.status_code == 200
+    assert "buildStageSwitchesFromUI" in settings_resp.text
+    polling_resp = client.get("/static/modules/polling.js")
+    assert polling_resp.status_code == 200
+    assert "stage_switches" in polling_resp.text
 
 
 def test_start_pipeline_accepts_stage_switches(client, monkeypatch):
@@ -270,11 +275,12 @@ def test_project_page_renders_reextract_buttons(client, extracted_leaf):
 
 
 def test_app_js_contains_reextract_button_bindings(client):
-    """app.js 含「重新提取此图」与「重新提取所有」按钮绑定逻辑（SubTask 33.5）。
+    """settings.js 含「重新提取此图」与「重新提取所有」按钮绑定逻辑（SubTask 33.5）。
 
     覆盖 bindReextractButtons 函数与 /reextract 端点调用。
+    ESM 拆分后该函数移至 modules/settings.js。
     """
-    resp = client.get("/static/app.js")
+    resp = client.get("/static/modules/settings.js")
     assert resp.status_code == 200
     assert "bindReextractButtons" in resp.text
     assert "/reextract" in resp.text
@@ -302,15 +308,16 @@ def test_project_page_renders_embed_adjust_container(client, extracted_leaf):
 
 
 def test_app_js_contains_embed_adjuster_class(client):
-    """app.js 含 EmbedAdjuster 类与拖拽实现（SubTask 33.6）。
+    """modals.js 含 EmbedAdjuster 类与拖拽实现（SubTask 33.6）。
 
     覆盖：
     - class EmbedAdjuster：嵌字调整模式组件
     - _bindDragEvents：拖拽事件绑定
     - 字体选择：font_path 字段透传到 reembed 端点
     - /reembed 端点调用
+    ESM 拆分后 EmbedAdjuster 类移至 modules/modals.js。
     """
-    resp = client.get("/static/app.js")
+    resp = client.get("/static/modules/modals.js")
     assert resp.status_code == 200
     assert "class EmbedAdjuster" in resp.text
     assert "_bindDragEvents" in resp.text
@@ -337,12 +344,13 @@ def test_settings_page_renders_export_config_fields(client):
 
 
 def test_app_js_contains_init_export_config_form(client):
-    """app.js 含 initExportConfigForm 函数（Task 24 配套）。
+    """settings.js 含 initExportConfigForm 函数（Task 24 配套）。
 
     前端进入设置页时调用该函数拉取 /api/config/export 并回填表单，
     保存按钮点击时 PUT 更新。
+    ESM 拆分后该函数移至 modules/settings.js。
     """
-    resp = client.get("/static/app.js")
+    resp = client.get("/static/modules/settings.js")
     assert resp.status_code == 200
     assert "initExportConfigForm" in resp.text
     assert "/api/config/export" in resp.text

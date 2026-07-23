@@ -3,6 +3,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
+# app.js 已拆分为 ESM 模块，各模块文件路径常量供断言读取
+_STATIC_DIR = (
+    Path(__file__).resolve().parents[2]
+    / "manga_translator" / "web" / "static"
+)
+_MODULES_DIR = _STATIC_DIR / "modules"
+
 
 def test_health_check(client):
     """GET /api/health 返回 ok。"""
@@ -65,13 +72,10 @@ def test_modal_containers_support_backdrop_click(client):
     assert 'id="compare-modal"' in project_html
     assert 'id="ocr-review-modal"' in project_html
 
-    # app.js 含 bindModalBackdropClick 函数定义与 5 个 modal 绑定调用
-    app_js_path = (
-        Path(__file__).resolve().parents[2]
-        / "manga_translator" / "web" / "static" / "app.js"
-    )
-    app_js = app_js_path.read_text(encoding="utf-8")
-    assert "function bindModalBackdropClick(modalId, closeFn)" in app_js
+    # utils.js 含 bindModalBackdropClick 函数定义；app.js 入口模块含 5 个 modal 绑定调用
+    utils_js = (_MODULES_DIR / "utils.js").read_text(encoding="utf-8")
+    assert "function bindModalBackdropClick(modalId, closeFn)" in utils_js
+    app_js = (_STATIC_DIR / "app.js").read_text(encoding="utf-8")
     assert "bindModalBackdropClick('bbox-modal', closeBboxModal)" in app_js
     assert "bindModalBackdropClick('compare-modal', closeCompareModal)" in app_js
     assert "bindModalBackdropClick('ocr-review-modal', closeOcrReview)" in app_js
@@ -83,37 +87,29 @@ def test_modal_containers_support_backdrop_click(client):
 
 
 def test_home_page_binds_pageshow_listener_for_auto_refresh():
-    """V1.1.2 Task 10：app.js 在 initHomePageTree 内绑定 pageshow 监听。
+    """V1.1.2 Task 10：project-tree.js 在 initHomePageTree 内绑定 pageshow 监听。
 
     用户从项目详情页返回首页时（含 bfcache 恢复）触发 reloadTree，
-    立即看到最新运行状态。沿用 test_modal_containers_support_backdrop_click
-    的 app.js 文件内容断言风格。
+    立即看到最新运行状态。ESM 拆分后该逻辑移至 modules/project-tree.js。
     """
-    app_js_path = (
-        Path(__file__).resolve().parents[2]
-        / "manga_translator" / "web" / "static" / "app.js"
-    )
-    app_js = app_js_path.read_text(encoding="utf-8")
-    assert "pageshow" in app_js
+    project_tree_js = (_MODULES_DIR / "project-tree.js").read_text(encoding="utf-8")
+    assert "pageshow" in project_tree_js
     # 监听器需位于 initHomePageTree 内，覆盖 bfcache 与常规加载
-    assert "window.addEventListener('pageshow'" in app_js
+    assert "window.addEventListener('pageshow'" in project_tree_js
 
 
 def test_home_page_poll_timer_variable_declared():
-    """V1.1.2 Task 10：app.js 顶部全局区声明 homePagePollTimer。
+    """V1.1.2 Task 10：utils.js 集中声明 homePagePollTimer 状态字段。
 
     轻量轮询定时器每 5 秒调用 GET /api/projects?status=running，
     total > 0 时 reloadTree 继续轮询；否则停止避免空转。
-    变量需紧邻 pollTimer 声明，便于与项目详情页定时器区隔。
+    ESM 拆分后原顶层 let 变量集中到 modules/utils.js 的 state 对象
+    （state.js 已并入 utils.js 基础设施模块）。
     """
-    app_js_path = (
-        Path(__file__).resolve().parents[2]
-        / "manga_translator" / "web" / "static" / "app.js"
-    )
-    app_js = app_js_path.read_text(encoding="utf-8")
-    assert "homePagePollTimer" in app_js
-    # 顶部全局声明（紧邻 pollTimer）
-    assert "let homePagePollTimer = null;" in app_js
+    utils_js = (_MODULES_DIR / "utils.js").read_text(encoding="utf-8")
+    assert "homePagePollTimer" in utils_js
+    # state 对象内声明（紧邻 pollTimer）
+    assert "homePagePollTimer: null" in utils_js
 
 
 def test_resumable_state_hides_start_button():
@@ -121,17 +117,14 @@ def test_resumable_state_hides_start_button():
 
     spec 要求 resumable 仅显示 resume-btn（校正继续），其他按钮全部 hidden，
     避免用户误点「重新开始」丢失校对进度。ACTION_STATE.resumable.start.hidden = true。
+    ESM 拆分后 ACTION_STATE 常量移至 modules/utils.js（state.js 已并入 utils.js）。
     """
-    app_js_path = (
-        Path(__file__).resolve().parents[2]
-        / "manga_translator" / "web" / "static" / "app.js"
-    )
-    app_js = app_js_path.read_text(encoding="utf-8")
+    utils_js = (_MODULES_DIR / "utils.js").read_text(encoding="utf-8")
     # 定位 resumable 配置块（注释 + 字面量）
-    resumable_start = app_js.find("resumable: { start:")
+    resumable_start = utils_js.find("resumable: { start:")
     assert resumable_start != -1, "ACTION_STATE.resumable 配置缺失"
     # 截取 resumable 配置块前 200 字符断言 start.hidden = true
-    resumable_block = app_js[resumable_start:resumable_start + 200]
+    resumable_block = utils_js[resumable_start:resumable_start + 200]
     assert "hidden: true" in resumable_block, (
         "resumable 状态 start-btn 必须隐藏（hidden: true），spec 要求仅显示 resume-btn"
     )
@@ -142,9 +135,9 @@ def test_review_layout_class_exists(client):
 
     ReviewLayout 是校正界面分屏布局的核心渲染类，需在 app.js 全局作用域声明
     （非 IIFE 内），供 DOMContentLoaded 回调中 new ReviewLayout(...) 实例化。
-    通过 client.get('/static/app.js') 同时验证静态文件路由挂载正确。
+    通过 client.get('/static/modules/review-layout.js') 同时验证静态文件路由挂载正确。
     """
-    resp = client.get('/static/app.js')
+    resp = client.get('/static/modules/review-layout.js')
     assert resp.status_code == 200
     app_js = resp.text
     assert 'class ReviewLayout' in app_js, (
@@ -156,10 +149,10 @@ def test_review_layout_render_method_exists(client):
     """V1.1.3 Task 6：ReviewLayout 类含 render() 方法定义。
 
     render() 是 ReviewLayout 的入口方法，负责协调 renderThumbnails/renderMain/
-    renderSidebar/bindToolbarEvents 四个子方法。通过 client.get('/static/app.js')
+    renderSidebar/bindToolbarEvents 四个子方法。通过 client.get('/static/modules/review-layout.js')
     获取源码后断言 render() 方法定义存在于 ReviewLayout 类内。
     """
-    resp = client.get('/static/app.js')
+    resp = client.get('/static/modules/review-layout.js')
     assert resp.status_code == 200
     app_js = resp.text
     # 定位 class ReviewLayout 起始位置
@@ -177,7 +170,7 @@ def test_review_layout_highlight_sidebar_row_exists(client):
 
     双向高亮联动的右侧块表行高亮方法，点击 canvas 块时同步高亮对应行。
     """
-    resp = client.get('/static/app.js')
+    resp = client.get('/static/modules/review-layout.js')
     assert resp.status_code == 200
     app_js = resp.text
     class_start = app_js.find('class ReviewLayout')
@@ -193,7 +186,7 @@ def test_review_layout_highlight_canvas_block_exists(client):
 
     双向高亮联动的左侧 canvas 重绘方法，点击右侧块表行时同步高亮 canvas 块。
     """
-    resp = client.get('/static/app.js')
+    resp = client.get('/static/modules/review-layout.js')
     assert resp.status_code == 200
     app_js = resp.text
     class_start = app_js.find('class ReviewLayout')
@@ -209,7 +202,7 @@ def test_review_layout_dragged_block_id_var_exists(client):
 
     拖动已有块调整位置的状态变量，mousedown 命中现有块时设置该变量进入拖动模式。
     """
-    resp = client.get('/static/app.js')
+    resp = client.get('/static/modules/review-layout.js')
     assert resp.status_code == 200
     app_js = resp.text
     class_start = app_js.find('class ReviewLayout')
@@ -225,7 +218,7 @@ def test_review_layout_bind_canvas_mouse_events_exists(client):
 
     集中绑定 canvas 的 mousedown/mousemove/mouseup 事件，用 dataset.boundMouse 去重保护。
     """
-    resp = client.get('/static/app.js')
+    resp = client.get('/static/modules/review-layout.js')
     assert resp.status_code == 200
     app_js = resp.text
     class_start = app_js.find('class ReviewLayout')
@@ -241,7 +234,7 @@ def test_review_layout_show_create_block_modal_exists(client):
 
     画框结束面积 ≥ 100px² 时弹出 #create-block-modal 让用户选择 OCR 方式。
     """
-    resp = client.get('/static/app.js')
+    resp = client.get('/static/modules/review-layout.js')
     assert resp.status_code == 200
     app_js = resp.text
     class_start = app_js.find('class ReviewLayout')
@@ -259,7 +252,7 @@ def test_create_block_request_includes_image_path(client):
     '创建块失败: body.image_path: Field required'。修复后两处 POST body 都包含
     image_path: this.selectedImage.path，并在未选择图片时 toast 提示。
     """
-    resp = client.get('/static/app.js')
+    resp = client.get('/static/modules/review-layout.js')
     assert resp.status_code == 200
     app_js = resp.text
     class_start = app_js.find('class ReviewLayout')
@@ -280,7 +273,7 @@ def test_review_layout_delete_block_btn_handler_exists(client):
 
     删除按钮触发 confirm 确认 + DELETE /api/projects/{leaf}/blocks/{id} 端点调用。
     """
-    resp = client.get('/static/app.js')
+    resp = client.get('/static/modules/review-layout.js')
     assert resp.status_code == 200
     app_js = resp.text
     class_start = app_js.find('class ReviewLayout')
@@ -296,7 +289,7 @@ def test_review_layout_set_readonly_method_exists(client):
 
     任务运行中调用 setReadonly(true) 禁用画框/拖动/删除；暂停阶段 setReadonly(false)。
     """
-    resp = client.get('/static/app.js')
+    resp = client.get('/static/modules/review-layout.js')
     assert resp.status_code == 200
     app_js = resp.text
     class_start = app_js.find('class ReviewLayout')
@@ -371,7 +364,7 @@ def test_create_block_modal_show_uses_style_display(client):
     与 project.html 的 style="display:none;" 配对：show 设 'flex'，close 设 'none'。
     避免 hidden 属性被 CSS display:flex 覆盖。
     """
-    resp = client.get('/static/app.js')
+    resp = client.get('/static/modules/review-layout.js')
     assert resp.status_code == 200
     app_js = resp.text
     # _showCreateBlockModal 设 style.display = 'flex'
@@ -389,7 +382,7 @@ def test_review_layout_render_main_scale_cap_is_1_2(client):
 
     让原本就较小的图片也能略微放大便于校正，但不超过 1.2 避免过度放大失真。
     """
-    resp = client.get('/static/app.js')
+    resp = client.get('/static/modules/review-layout.js')
     assert resp.status_code == 200
     app_js = resp.text
     assert 'Math.min(maxW / htmlImg.width, maxH / htmlImg.height, 1.2)' in app_js, (
@@ -398,7 +391,7 @@ def test_review_layout_render_main_scale_cap_is_1_2(client):
 
 
 def test_open_folder_btn_event_bound_in_app_js(client):
-    """v1.1.4 优化 4：app.js DOMContentLoaded 中绑定 #open-folder-btn click 事件，
+    """v1.1.4 优化 4：app.js 入口模块 DOMContentLoaded 中绑定 #open-folder-btn click 事件，
     调用 POST /api/projects/{leaf}/open-folder 后 toast 提示。
     """
     resp = client.get('/static/app.js')
@@ -415,15 +408,15 @@ def test_on_checkbox_click_no_prevent_default(client):
 
     旧实现用 click + preventDefault 手动管理 checked 状态，在某些浏览器中
     preventDefault 不能阻止 toggle 完成，导致视觉勾选状态与 checkedPaths 集合脱节，
-    用户看到「无法勾选」。
+    用户看到「无法勾选」。ESM 拆分后 ProjectTree 类移至 modules/project-tree.js。
     """
-    resp = client.get('/static/app.js')
+    resp = client.get('/static/modules/project-tree.js')
     assert resp.status_code == 200
-    app_js = resp.text
-    method_start = app_js.find('onCheckboxClick(')
-    assert method_start != -1, 'app.js 缺少 onCheckboxClick 方法定义'
+    module_js = resp.text
+    method_start = module_js.find('onCheckboxClick(')
+    assert method_start != -1, 'project-tree.js 缺少 onCheckboxClick 方法定义'
     # 截取方法体前 500 字符断言不含 preventDefault
-    method_block = app_js[method_start:method_start + 500]
+    method_block = module_js[method_start:method_start + 500]
     assert 'preventDefault' not in method_block, (
         'onCheckboxClick 不应再调用 e.preventDefault()，应让浏览器默认 toggle checkbox.checked'
     )
@@ -434,7 +427,7 @@ def test_on_checkbox_click_no_prevent_default(client):
 
 def test_review_layout_context_menu_methods_exist(client):
     """v1.1.5：ReviewLayout 类含右键菜单相关方法。"""
-    resp = client.get('/static/app.js')
+    resp = client.get('/static/modules/review-layout.js')
     assert resp.status_code == 200
     app_js = resp.text
     class_start = app_js.find('class ReviewLayout')
@@ -447,7 +440,7 @@ def test_review_layout_context_menu_methods_exist(client):
 
 def test_review_layout_batch_methods_exist(client):
     """v1.1.5：ReviewLayout 类含 batchReocr / batchRetranslate 方法。"""
-    resp = client.get('/static/app.js')
+    resp = client.get('/static/modules/review-layout.js')
     assert resp.status_code == 200
     app_js = resp.text
     class_start = app_js.find('class ReviewLayout')
@@ -459,7 +452,7 @@ def test_review_layout_batch_methods_exist(client):
 
 def test_create_block_request_includes_block_id_and_bbox(client):
     """v1.1.5：创建新块 POST body 包含 block_id / bbox / text / image_path。"""
-    resp = client.get('/static/app.js')
+    resp = client.get('/static/modules/review-layout.js')
     assert resp.status_code == 200
     app_js = resp.text
     class_start = app_js.find('class ReviewLayout')

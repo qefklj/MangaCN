@@ -233,7 +233,9 @@ def test_delete_record_resets_button_to_start(
     expect(page.locator("#resume-btn")).to_be_visible()
 
     # 模拟中止后状态（pollTimer=null），让 deleteProject 的 pollTimer 检查通过
-    page.evaluate("pollTimer = null;")
+    # ESM 模块作用域后 pollTimer 非 window 属性，需通过 window.pollTimer 访问
+    # （app.js 入口模块已用 Object.defineProperty 把 window.pollTimer 代理到 state.pollTimer）
+    page.evaluate("window.pollTimer = null;")
 
     # 触发删除记录：点击删除按钮 + 自动 accept confirm
     page.on("dialog", lambda dialog: dialog.accept())

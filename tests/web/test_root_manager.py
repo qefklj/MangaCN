@@ -94,20 +94,21 @@ def test_delete_root_cancel_and_close_buttons_exist(client):
 
 
 def test_delete_root_modal_js_functions_defined():
-    """app.js 含 openDeleteRootModal / closeDeleteRootModal / executeDeleteRoot 函数。
+    """modals.js 含 openDeleteRootModal / closeDeleteRootModal / executeDeleteRoot 函数。
 
     修复 1 用内嵌 modal 替代原生 confirm，三个函数分别负责打开/关闭/读取复选框并调用 deleteRoot。
+    ESM 拆分后这些函数移至 modules/modals.js。
     """
-    app_js_path = (
+    modals_js_path = (
         Path(__file__).resolve().parents[2]
-        / "manga_translator" / "web" / "static" / "app.js"
+        / "manga_translator" / "web" / "static" / "modules" / "modals.js"
     )
-    app_js = app_js_path.read_text(encoding="utf-8")
-    assert "function openDeleteRootModal(path)" in app_js
-    assert "function closeDeleteRootModal()" in app_js
-    assert "async function executeDeleteRoot()" in app_js
+    modals_js = modals_js_path.read_text(encoding="utf-8")
+    assert "function openDeleteRootModal(path)" in modals_js
+    assert "function closeDeleteRootModal()" in modals_js
+    assert "async function executeDeleteRoot()" in modals_js
     # 不再使用浏览器原生 confirm
-    assert "function confirmDeleteRoot(path)" in app_js
+    assert "function confirmDeleteRoot(path)" in modals_js
 
 
 def test_delete_root_modal_backdrop_and_esc_bound():
