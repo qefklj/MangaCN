@@ -73,11 +73,12 @@ def test_dict_to_config_unknown_fields():
 
 
 def test_app_config_defaults_phase2():
+    """S0-1：optimizer_tools_dir 默认空字符串，避免硬编码开发机路径。"""
     cfg = AppConfig()
     assert cfg.inpainter_device == "auto"
     assert cfg.output_format == "keep"
     assert cfg.optimizer == "lossless"
-    assert cfg.optimizer_tools_dir == "E:/work/图片压缩工具/tools"
+    assert cfg.optimizer_tools_dir == ""
     assert cfg.webp_quality == 95
     assert cfg.png_lossy_quality == "90-99"
 

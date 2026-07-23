@@ -48,14 +48,15 @@ class OptimizerConfig:
 
     Attributes:
         mode: 优化模式（auto / off / lossless / lossy）
-        tools_dir: 外部工具所在目录（用户已有 E:/work/图片压缩工具/tools/）
+        tools_dir: 外部工具所在目录（S0-1：默认空 Path，需用户在 config.toml 或设置页配置；
+            为空时 ImageOptimizer 在 __init__ 记录 warning 并跳过所有优化）
         custom_paths: 工具名 → 显式路径映射，优先级最高
         jpeg_quality: JPEG 质量（jpegoptim --max=N，1-100）
         webp_quality: WebP 质量（cwebp -q N，1-100）
         png_lossy_quality: PNG 有损质量范围（pngquant --quality=MIN-MAX）
     """
     mode: str = MODE_AUTO
-    tools_dir: Path = field(default_factory=lambda: Path("E:/work/图片压缩工具/tools"))
+    tools_dir: Path = field(default_factory=lambda: Path(""))
     custom_paths: dict[str, str] = field(default_factory=dict)
     jpeg_quality: int = 95
     webp_quality: int = 95
@@ -71,6 +72,14 @@ class ImageOptimizer:
     def __init__(self, config: OptimizerConfig) -> None:
         self._cfg = config
         self._tools_cache: dict[str, Optional[str]] = {}
+        # S0-1：tools_dir 为空时记录一次 warning，optimize 中静默跳过避免每张图都 warning
+        # 注意：Path("") 在 pathlib 中等同 Path(".")，str() 返回 '.'；二者均视为未配置
+        self._tools_dir_empty = str(config.tools_dir) in ("", ".")
+        if self._tools_dir_empty:
+            logger.warning(
+                "未配置图片压缩工具目录（optimizer_tools_dir 为空），跳过所有图像优化。"
+                "请在 config.toml 或设置页配置 optimizer_tools_dir 后启用优化。"
+            )
 
     def optimize(self, path: Path) -> Path:
         """根据扩展名分发到对应优化方法。
@@ -82,6 +91,9 @@ class ImageOptimizer:
             优化后的路径（通常与输入相同；失败时也返回原路径）
         """
         if self._cfg.mode == MODE_OFF:
+            return path
+        # S0-1：tools_dir 为空时静默跳过（warning 已在 __init__ 记录一次）
+        if self._tools_dir_empty:
             return path
 
         ext = path.suffix.lower()

@@ -394,3 +394,49 @@ def test_available_tools_returns_all_four(tmp_path: Path):
     for name, path in tools.items():
         if path:
             assert name in path
+
+
+# ---------- S0-1：空 tools_dir 静默跳过 ----------
+
+def test_empty_tools_dir_skips_optimization_silently(tmp_path, caplog):
+    """S0-1：tools_dir 为空时 ImageOptimizer 应在 __init__ 记录一次 warning，
+    optimize 静默返回原路径（不每张图都 warning）。
+
+    场景：用户未配置 optimizer_tools_dir（默认空），OptimizerConfig.tools_dir=Path("")。
+    修复前：默认 Path("E:/work/图片压缩工具/tools") 误导部署。
+    修复后：空路径时 __init__ warning 一次，optimize 直接返回原路径。
+    """
+    import logging
+    from manga_translator.core.image_optimizer import ImageOptimizer, OptimizerConfig
+
+    cfg = OptimizerConfig(
+        mode=MODE_AUTO,
+        tools_dir=Path(""),  # 空路径
+    )
+    with caplog.at_level(logging.WARNING, logger="manga_translator.core.image_optimizer"):
+        opt = ImageOptimizer(cfg)
+
+    # __init__ 应记录一次 warning
+    warning_records = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warning_records) == 1, "空 tools_dir 应在 __init__ 记录一次 warning"
+    assert "未配置" in warning_records[0].message or "tools_dir" in warning_records[0].message
+
+    # optimize 应静默返回原路径（不再 warning）
+    img_path = tmp_path / "test.jpg"
+    img_path.write_bytes(b"fake-jpeg")
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="manga_translator.core.image_optimizer"):
+        result = opt.optimize(img_path)
+    assert result == img_path
+    # optimize 不应再产生 warning
+    optimize_warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(optimize_warnings) == 0, "空 tools_dir 时 optimize 应静默跳过，不再 warning"
+
+
+def test_optimizer_config_default_tools_dir_is_empty():
+    """S0-1：OptimizerConfig.tools_dir 默认应为空 Path，不硬编码开发机路径。"""
+    from manga_translator.core.image_optimizer import OptimizerConfig
+
+    cfg = OptimizerConfig()
+    # Path("") 在 pathlib 中等同 Path(".")，str() 返回 '.'；二者均视为空（未配置）
+    assert str(cfg.tools_dir) in ("", "."), f"默认 tools_dir 应为空 Path，实际: {cfg.tools_dir!r}"

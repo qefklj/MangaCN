@@ -147,7 +147,7 @@ manga-translator run /path/to/manga_folder --review-checkpoint
 | `--device {auto,cuda,cpu}` | 修复后端推理设备（默认 auto） |
 | `--output-format {keep,png,jpeg,webp}` | 输出图片格式（默认 keep 保留原格式） |
 | `--optimizer {auto,off,lossless,lossy}` | 图像优化策略（默认 auto 无损优先） |
-| `--optimizer-tools-dir PATH` | 外部优化工具目录（默认 E:/work/图片压缩工具/tools） |
+| `--optimizer-tools-dir PATH` | 外部优化工具目录（默认空，需在 config.toml 或设置页配置；未配置则跳过优化） |
 | `--webp-quality INT` | WebP 输出质量 1-100（默认 95） |
 | `--font PATH` | 字体文件路径 |
 | `--recursive` | 递归处理所有叶子文件夹 |
@@ -443,7 +443,7 @@ V1.1 起「仅提取」按钮已移除，改用统一的「开始」按钮 + 流
 4. `{cwd}/tools/{name}.exe` 或 `{cwd}/tools/{name}`
 5. 全部失败则跳过优化，不抛异常
 
-默认 `optimizer_tools_dir = "E:/work/图片压缩工具/tools"`，其他机器请通过 TOML 覆盖：
+默认 `optimizer_tools_dir` 为空字符串（跳过优化）。需要启用图像优化时，在 config.toml 或设置页配置工具目录：
 
 ```toml
 optimizer_tools_dir = "/your/path/to/tools"
@@ -475,7 +475,7 @@ inpainter_device = "auto"
 jpeg_quality = 95
 output_format = "keep"
 optimizer = "auto"
-optimizer_tools_dir = "E:/work/图片压缩工具/tools"
+optimizer_tools_dir = "/your/path/to/tools"  # 按实际路径填写；留空则跳过优化
 webp_quality = 95
 png_lossy_quality = "90-99"
 ```

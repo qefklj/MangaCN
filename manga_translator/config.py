@@ -111,7 +111,8 @@ class AppConfig:
     inpainter_device: str = "auto"              # auto | cuda | cpu
     output_format: str = OUTPUT_FORMAT_KEEP
     optimizer: str = OPTIMIZER_LOSSLESS
-    optimizer_tools_dir: str = "E:/work/图片压缩工具/tools"
+    # S0-1：默认空字符串，避免硬编码开发机路径。部署时通过 config.toml 或设置页配置。
+    optimizer_tools_dir: str = ""
     webp_quality: int = 95
     png_lossy_quality: str = "90-99"
 
