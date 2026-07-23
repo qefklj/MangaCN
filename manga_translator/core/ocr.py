@@ -146,7 +146,10 @@ class OCR:
         logger.info("加载 manga-ocr 模型 %s（device=%s）", self._model_name, device or "auto")
         try:
             self._mocr = MangaOcr(self._model_name, force_cpu=self._force_cpu)
-        except Exception as e:
+        # MangaOcr 初始化可能抛：ImportError(transformers 缺失)、
+        # OSError(模型文件不可读)、RuntimeError(CUDA 初始化失败)、
+        # ValueError(模型名无效)
+        except (ImportError, OSError, RuntimeError, ValueError) as e:
             raise OCRError(f"加载 manga-ocr 模型失败: {e}") from e
 
     def recognize(self, image: Image.Image) -> str:
@@ -157,7 +160,10 @@ class OCR:
         rgb = image.convert("RGB")
         try:
             text = self._mocr(rgb)
-        except Exception as e:
+        # manga-ocr 推理可能抛：RuntimeError(torch 推理失败)、
+        # ValueError(输入格式错误)、TypeError(类型不匹配)、
+        # AttributeError(模型未加载)
+        except (RuntimeError, ValueError, TypeError, AttributeError) as e:
             raise OCRError(f"OCR 识别失败: {e}") from e
 
         # manga-ocr 偶尔返回 None

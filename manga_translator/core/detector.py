@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import logging
+import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -81,7 +82,10 @@ class Detector:
                 device=device,
                 act='leaky',
             )
-        except Exception as e:
+        # CTDTextDetector 初始化可能抛：OSError(模型文件不可读)、
+        # RuntimeError(torch 模型加载失败)、ImportError(依赖缺失)、
+        # ValueError(参数无效)
+        except (OSError, RuntimeError, ImportError, ValueError) as e:
             raise DetectionError(f"加载检测模型失败: {e}") from e
 
     def _resolve_model_path(self) -> Path:
@@ -108,7 +112,9 @@ class Detector:
                 logger.info("模型下载完成: %s (%.1f MB)",
                             local_path, local_path.stat().st_size / 1e6)
                 return local_path
-            except Exception as e:
+            # urlretrieve 可能抛：URLError(网络错误)、OSError(本地文件写入失败，
+            # 也是 URLError/ConnectionError/TimeoutError 的父类)
+            except (urllib.error.URLError, OSError) as e:
                 last_error = e
                 logger.warning("下载失败 (%s): %s，尝试下一个地址", url.split("/")[-2], e)
                 continue
@@ -141,7 +147,9 @@ class Detector:
 
         try:
             _mask, _mask_refined, blk_list = self._model(img_bgr)
-        except Exception as e:
+        # 模型推理可能抛：RuntimeError(torch 推理失败)、
+        # ValueError(输入形状错误)、AttributeError(模型未加载)
+        except (RuntimeError, ValueError, AttributeError) as e:
             raise DetectionError(f"检测失败: {e}") from e
 
         h, w = arr.shape[:2]
