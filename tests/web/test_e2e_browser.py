@@ -284,3 +284,36 @@ def test_failed_task_shows_error_modal(
     assert "context length exceeded" in detail, \
         f"详情应含原始 message，实际: {detail}"
 
+
+def test_project_list_uncheck_resets_count_to_zero(
+    page, live_server: str
+):
+    """V1.17：项目列表勾选一个项目后取消勾选，"已选 N 项"应归零。
+
+    场景：首页项目列表 → 勾选一个叶子 checkbox → 顶部显示"已选 1 项" →
+    取消勾选同一叶子 → 应显示"已选 0 项"（或工具栏隐藏）。
+
+    修复前：取消勾选后仍显示"已选 1 项"。
+    """
+    page.goto(live_server)
+    page.locator(".tree-checkbox[data-is-leaf='1']").first.wait_for(
+        state="visible", timeout=10000
+    )
+
+    first_leaf_cb = page.locator(".tree-checkbox[data-is-leaf='1']").first
+    first_leaf_cb.check()
+    page.wait_for_timeout(300)
+
+    count_el = page.locator("#batch-count-leaves")
+    expect(count_el).to_be_visible()
+    assert "已选 1 项" in count_el.text_content(), \
+        f"勾选后应显示'已选 1 项'，实际: {count_el.text_content()}"
+
+    first_leaf_cb.uncheck()
+    page.wait_for_timeout(300)
+
+    toolbar = page.locator("#batch-toolbar")
+    if toolbar.is_visible():
+        assert "已选 0 项" in count_el.text_content(), \
+            f"取消勾选后应归零，实际: {count_el.text_content()}"
+

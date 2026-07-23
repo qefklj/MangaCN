@@ -2798,6 +2798,7 @@ function initHomePageTree() {
                 countEl.textContent = `已选 ${leafPaths.length} 项`;
             } else {
                 toolbar.hidden = true;
+                countEl.textContent = '已选 0 项';
             }
         },
     );
