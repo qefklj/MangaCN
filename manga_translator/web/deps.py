@@ -50,3 +50,21 @@ def validate_leaf(leaf: str, root: Path = Depends(get_root)) -> Path:
     if not abs_path.exists():
         raise HTTPException(status_code=404, detail="项目不存在")
     return abs_path
+
+
+def ensure_not_running(
+    leaf_path: Path = Depends(validate_leaf),
+    task_manager: TaskManager = Depends(get_task_manager),
+) -> None:
+    """S1-6：校验项目当前无运行中任务，否则抛 409。
+
+    替代路由函数内手动的 'if task_manager.is_running(leaf_path): raise HTTPException(409)'
+    重复代码。FastAPI 同一请求内 Depends 结果缓存，validate_leaf 与
+    get_task_manager 不会重复执行。
+
+    用法：路由签名注入 '_check: None = Depends(ensure_not_running)'。
+    若路由还需 leaf_path / task_manager 做其他事，可同时声明
+    'leaf_path: Path = Depends(validate_leaf)'，FastAPI 会复用缓存结果。
+    """
+    if task_manager.is_running(leaf_path):
+        raise HTTPException(status_code=409, detail="任务正在运行")

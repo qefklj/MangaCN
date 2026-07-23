@@ -444,7 +444,7 @@ def test_post_blocks_409_when_task_running(client, project_with_block, monkeypat
         json={"image_path": "page_001.jpg", "bbox": [10, 10, 100, 100]},
     )
     assert resp.status_code == 409
-    assert "任务运行中" in resp.json()["detail"]
+    assert "任务正在运行" in resp.json()["detail"]
 
 
 def test_post_blocks_422_when_image_path_not_in_project(client, project_with_block):
@@ -593,7 +593,7 @@ def test_delete_block_409_when_task_running(client, project_with_block, monkeypa
 
     resp = client.delete("/api/projects/ch1/blocks/blk_000_000")
     assert resp.status_code == 409
-    assert "任务运行中" in resp.json()["detail"]
+    assert "任务正在运行" in resp.json()["detail"]
 
 
 # === S1-4：OCR 双单例统一 ===

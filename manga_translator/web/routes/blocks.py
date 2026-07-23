@@ -24,7 +24,7 @@ from ...models.text_block import (
 from ...pipeline.embed import embed_block
 from ...pipeline.runner import _load_reference_project
 from ...storage.project_store import load_project, save_project
-from ..deps import get_task_manager, validate_leaf
+from ..deps import ensure_not_running, get_task_manager, validate_leaf
 from ..schemas import (
     BatchBlockUpdate,
     BlockResponse,
@@ -307,6 +307,7 @@ def create_block(
     leaf: str,
     req: CreateBlockRequest,
     leaf_path: Path = Depends(validate_leaf),
+    _check: None = Depends(ensure_not_running),
     task_manager: TaskManager = Depends(get_task_manager),
 ) -> BlockResponse:
     """V1.1.3 创建新文字块。
@@ -326,9 +327,6 @@ def create_block(
     proj = load_project(leaf_path)
     if proj is None:
         raise HTTPException(status_code=404, detail="项目不存在")
-
-    if task_manager.is_running(leaf_path):
-        raise HTTPException(status_code=409, detail="任务运行中，无法修改块")
 
     if len(req.bbox) != 4:
         raise HTTPException(
@@ -379,6 +377,7 @@ def delete_block(
     leaf: str,
     block_id: str,
     leaf_path: Path = Depends(validate_leaf),
+    _check: None = Depends(ensure_not_running),
     task_manager: TaskManager = Depends(get_task_manager),
 ):
     """V1.1.3 删除文字块。
@@ -393,9 +392,6 @@ def delete_block(
     proj = load_project(leaf_path)
     if proj is None:
         raise HTTPException(status_code=404, detail="项目不存在")
-
-    if task_manager.is_running(leaf_path):
-        raise HTTPException(status_code=409, detail="任务运行中，无法修改块")
 
     if not proj.remove_block(block_id):
         raise HTTPException(status_code=404, detail="块不存在")

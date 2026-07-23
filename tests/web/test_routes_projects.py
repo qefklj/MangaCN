@@ -397,7 +397,7 @@ def test_update_stage_switches_running(client, monkeypatch, test_root):
         json={"stage_switches": {"extract": {"enabled": False}}},
     )
     assert resp.status_code == 409
-    assert "任务运行中" in resp.json()["detail"]
+    assert "任务正在运行" in resp.json()["detail"]
 
 
 def test_update_stage_switches_validation_error(client, test_root):
@@ -617,3 +617,26 @@ def test_progress_error_detail_none_when_not_failed(client, test_root):
     data = resp.json()
     assert data["task_status"] == "idle"
     assert data.get("error_detail") is None
+
+
+def test_is_running_check_uses_depends_not_manual():
+    """S1-6：is_running 检查应通过 Depends 注入，不再手动 if 检查。
+
+    验证方式：projects.py 与 blocks.py 源码中不应再有
+    'if task_manager.is_running(leaf_path):' 模式（手动检查）。
+    """
+    import inspect
+    from manga_translator.web.routes import projects, blocks
+
+    projects_source = inspect.getsource(projects)
+    blocks_source = inspect.getsource(blocks)
+
+    # 不应再有手动 is_running 检查
+    assert "if task_manager.is_running(leaf_path):" not in projects_source, \
+        "projects.py 不应再有手动 is_running 检查，应改用 Depends"
+    assert "if task_manager.is_running(leaf_path):" not in blocks_source, \
+        "blocks.py 不应再有手动 is_running 检查，应改用 Depends"
+
+    # deps.py 应有 ensure_not_running
+    from manga_translator.web import deps
+    assert hasattr(deps, "ensure_not_running"), "deps.py 应有 ensure_not_running 函数"

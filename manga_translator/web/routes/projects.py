@@ -48,7 +48,7 @@ from ...storage.project_store import (
     log_path,
     save_project,
 )
-from ..deps import get_task_manager, validate_leaf
+from ..deps import ensure_not_running, get_task_manager, validate_leaf
 from ..schemas import (
     BatchStartRequest,
     BatchStatus,
@@ -306,6 +306,7 @@ def cancel_batch(batch_id: str, request: Request) -> dict:
 @router.post("/{leaf:path}/start", status_code=202)
 def start_pipeline(
     leaf_path: Path = Depends(validate_leaf),
+    _check: None = Depends(ensure_not_running),
     cfg: StartRequest = ...,
     task_manager: TaskManager = Depends(get_task_manager),
 ) -> dict:
@@ -319,9 +320,6 @@ def start_pipeline(
     run_full_pipeline；与 start_batch 端点保持一致的转换链路。
     缺省空 dict 视为「未提供」转为 None，run_full_pipeline 内部兼容旧调用方。
     """
-    if task_manager.is_running(leaf_path):
-        raise HTTPException(status_code=409, detail="任务正在运行")
-
     checkpoints = cfg.checkpoints or []
     review_checkpoint = "review" in checkpoints
     extract_checkpoint = "extract" in checkpoints
@@ -370,6 +368,7 @@ def abort_pipeline(
 @router.post("/{leaf:path}/extract", status_code=202)
 def extract_only(
     leaf_path: Path = Depends(validate_leaf),
+    _check: None = Depends(ensure_not_running),
     cfg: PipelineConfig = ...,
     task_manager: TaskManager = Depends(get_task_manager),
 ) -> dict:
@@ -378,8 +377,6 @@ def extract_only(
     允许从任何非 running 状态启动，但若已提取且 blocks 非空则返回 409，
     避免误触发覆盖已有 OCR 结果。如需强制重提取，请先删除 project.json。
     """
-    if task_manager.is_running(leaf_path):
-        raise HTTPException(status_code=409, detail="任务正在运行")
     proj = load_project(leaf_path)
     if proj is not None and proj.images and any(img.blocks for img in proj.images):
         raise HTTPException(
@@ -397,6 +394,7 @@ def extract_only(
 @router.delete("/{leaf:path}", status_code=200)
 def delete_project_record(
     leaf_path: Path = Depends(validate_leaf),
+    _check: None = Depends(ensure_not_running),
     task_manager: TaskManager = Depends(get_task_manager),
 ) -> dict:
     """删除项目的元数据目录（.manga_translator/），保留原图与嵌字图。
@@ -408,8 +406,6 @@ def delete_project_record(
     - 仅删除 .manga_translator/ 子目录，不删除原图与 _cn 嵌字图
     - 成功返回 200 + {leaf, deleted: true}
     """
-    if task_manager.is_running(leaf_path):
-        raise HTTPException(status_code=409, detail="任务正在运行，请先中止再删除")
     delete_project(leaf_path)
     # V1.16.9：同步清理内存任务表，否则前端 pollProgress 仍查到旧 task_status，
     # 「校正继续」按钮不复位为「开始」
@@ -420,6 +416,7 @@ def delete_project_record(
 @router.post("/{leaf:path}/reextract", status_code=200)
 def reextract(
     leaf_path: Path = Depends(validate_leaf),
+    _check: None = Depends(ensure_not_running),
     body: ReextractRequest = ...,
     task_manager: TaskManager = Depends(get_task_manager),
 ) -> dict:
@@ -455,8 +452,6 @@ def reextract(
             status_code=422,
             detail="需指定 image_path 或 all=true 之一",
         )
-    if task_manager.is_running(leaf_path):
-        raise HTTPException(status_code=409, detail="任务正在运行")
 
     proj = load_project(leaf_path)
     if proj is None:
@@ -504,6 +499,7 @@ def reextract(
 @router.post("/{leaf:path}/translate", status_code=202)
 def translate_only(
     leaf_path: Path = Depends(validate_leaf),
+    _check: None = Depends(ensure_not_running),
     cfg: PipelineConfig = ...,
     task_manager: TaskManager = Depends(get_task_manager),
 ) -> dict:
@@ -514,8 +510,6 @@ def translate_only(
     proj = load_project(leaf_path)
     if proj is None or proj.stage not in (STAGE_EXTRACTED, STAGE_AWAITING_EXTRACT_REVIEW):
         raise HTTPException(status_code=409, detail="当前状态不允许翻译（需先完成提取）")
-    if task_manager.is_running(leaf_path):
-        raise HTTPException(status_code=409, detail="任务正在运行")
     if not task_manager.start_pipeline(
         leaf_path, cfg.model_dump(), review_checkpoint=True,
         extract_checkpoint=False, embed_checkpoint=False,
@@ -527,6 +521,7 @@ def translate_only(
 @router.post("/{leaf:path}/embed", status_code=202)
 def embed_only(
     leaf_path: Path = Depends(validate_leaf),
+    _check: None = Depends(ensure_not_running),
     cfg: PipelineConfig = ...,
     task_manager: TaskManager = Depends(get_task_manager),
 ) -> dict:
@@ -537,8 +532,6 @@ def embed_only(
     proj = load_project(leaf_path)
     if proj is None or proj.stage not in (STAGE_AWAITING_REVIEW, STAGE_APPROVED, STAGE_AWAITING_EMBED_REVIEW):
         raise HTTPException(status_code=409, detail="当前状态不允许嵌字（需先完成校对）")
-    if task_manager.is_running(leaf_path):
-        raise HTTPException(status_code=409, detail="任务正在运行")
     if not task_manager.start_embed(leaf_path, cfg.model_dump()):
         raise HTTPException(status_code=409, detail="任务正在运行")
     return {"task_status": "running", "leaf": leaf_path.name}
@@ -547,6 +540,7 @@ def embed_only(
 @router.post("/{leaf:path}/resume", status_code=202)
 def resume_pipeline(
     leaf_path: Path = Depends(validate_leaf),
+    _check: None = Depends(ensure_not_running),
     cfg: PipelineConfig = ...,
     task_manager: TaskManager = Depends(get_task_manager),
 ) -> dict:
@@ -558,9 +552,6 @@ def resume_pipeline(
     proj = load_project(leaf_path)
     if proj is None:
         raise HTTPException(status_code=409, detail="项目不存在")
-
-    if task_manager.is_running(leaf_path):
-        raise HTTPException(status_code=409, detail="任务正在运行")
 
     if proj.stage == STAGE_AWAITING_EXTRACT_REVIEW:
         # 继续翻译
@@ -627,6 +618,7 @@ def get_progress(
 @router.patch("/{leaf:path}/stage-switches", status_code=200)
 def update_stage_switches(
     leaf_path: Path = Depends(validate_leaf),
+    _check: None = Depends(ensure_not_running),
     payload: StageSwitchesUpdate = ...,
     task_manager: TaskManager = Depends(get_task_manager),
 ) -> dict:
@@ -642,9 +634,6 @@ def update_stage_switches(
     路由顺序敏感：本端点必须在 `GET /{leaf:path}` 贪婪路由之前注册，
     否则 PATCH /ch1/stage-switches 的 leaf 会误匹配为空、路径被吞掉。
     """
-    if task_manager.is_running(leaf_path):
-        raise HTTPException(status_code=409, detail="任务运行中，无法更新阶段开关")
-
     proj = load_project(leaf_path)
     if proj is None:
         # 项目尚未初始化（无 project.json），自动创建空项目
@@ -707,6 +696,7 @@ def open_project_folder(leaf_path: Path = Depends(validate_leaf)) -> dict:
 @router.post("/{leaf:path}/reocr", status_code=200)
 def reocr(
     leaf_path: Path = Depends(validate_leaf),
+    _check: None = Depends(ensure_not_running),
     body: ReocrRequest = ...,
     task_manager: TaskManager = Depends(get_task_manager),
 ) -> dict:
@@ -716,8 +706,6 @@ def reocr(
     单块 OCR 失败时标记该块为 failed 并继续处理其余块，不中断整张图片。
     图片无文字块时返回 200 + updated=0，供前端 toast 提示。
     """
-    if task_manager.is_running(leaf_path):
-        raise HTTPException(status_code=409, detail="任务正在运行")
 
     proj = load_project(leaf_path)
     if proj is None:
@@ -773,6 +761,7 @@ def reocr(
 @router.post("/{leaf:path}/retranslate", status_code=200)
 def retranslate(
     leaf_path: Path = Depends(validate_leaf),
+    _check: None = Depends(ensure_not_running),
     body: RetranslateRequest = ...,
     task_manager: TaskManager = Depends(get_task_manager),
 ) -> dict:
@@ -782,8 +771,6 @@ def retranslate(
     / Qwen / GPT / Kimi），使用 translate_batch 批量翻译后回填 block.translation。
     单块失败由后端内部处理；本端点只更新成功返回的译文。
     """
-    if task_manager.is_running(leaf_path):
-        raise HTTPException(status_code=409, detail="任务正在运行")
 
     proj = load_project(leaf_path)
     if proj is None:
@@ -900,6 +887,7 @@ def list_reference_candidates(
 def set_reference_project(
     payload: ReferenceProjectUpdate,
     leaf_path: Path = Depends(validate_leaf),
+    _check: None = Depends(ensure_not_running),
     task_manager: TaskManager = Depends(get_task_manager),
 ) -> dict:
     """设置或清除当前项目的无字版项目关联。
@@ -910,9 +898,6 @@ def set_reference_project(
 
     任务运行中拒绝更新（409），避免与流水线并发写入 project.json。
     """
-    if task_manager.is_running(leaf_path):
-        raise HTTPException(status_code=409, detail="任务运行中，无法更新无字版项目")
-
     proj = load_project(leaf_path)
     if proj is None:
         raise HTTPException(status_code=404, detail="项目不存在或尚未提取")
