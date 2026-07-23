@@ -18,6 +18,14 @@ dist/
 .coverage
 htmlcov/
 .tox/
+tests_tmp/
+
+# Test fixtures created at repo root by test_root fixture (ch1/ch2/...)
+ch1/
+ch2/
+
+# Pytest XML reports
+pytest_*.xml
 
 # Models (large binaries)
 .models/
