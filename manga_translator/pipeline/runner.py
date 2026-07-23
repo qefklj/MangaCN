@@ -170,12 +170,10 @@ def run_full_pipeline(
                 project.stage = STAGE_CANCELLED
                 save_project(project, leaf_folder)
                 raise
-            except MangaTranslatorError as e:
-                # 业务异常：记录到项目错误清单供 Web 端展示，断点续做
-                _record_pipeline_error(project, "extracting", e, leaf_folder)
-                raise
+            # AGENTS.md 合理例外：记录后立即 re-raise，非吞异常。
+            # 未预期异常类型不可枚举，需记录所有异常供排查后重新抛出。
+            # 已合并冗余的 except MangaTranslatorError 块（逻辑与 except Exception 完全相同）。
             except Exception as e:
-                # 未预期异常：同样持久化以便排查
                 _record_pipeline_error(project, "extracting", e, leaf_folder)
                 raise
         else:
@@ -223,9 +221,8 @@ def run_full_pipeline(
                 project.stage = STAGE_CANCELLED
                 save_project(project, leaf_folder)
                 raise
-            except MangaTranslatorError as e:
-                _record_pipeline_error(project, "translating", e, leaf_folder)
-                raise
+            # AGENTS.md 合理例外：记录后立即 re-raise，非吞异常。
+            # 已合并冗余的 except MangaTranslatorError 块。
             except Exception as e:
                 _record_pipeline_error(project, "translating", e, leaf_folder)
                 raise
@@ -276,9 +273,8 @@ def run_full_pipeline(
                 project.stage = STAGE_CANCELLED
                 save_project(project, leaf_folder)
                 raise
-            except MangaTranslatorError as e:
-                _record_pipeline_error(project, "embedding", e, leaf_folder)
-                raise
+            # AGENTS.md 合理例外：记录后立即 re-raise，非吞异常。
+            # 已合并冗余的 except MangaTranslatorError 块。
             except Exception as e:
                 _record_pipeline_error(project, "embedding", e, leaf_folder)
                 raise
@@ -454,9 +450,13 @@ def run_batch(
                 config=config,
             )
             projects.append(project)
+        # 批处理循环：单个叶子失败不中断其他叶子，但限制捕获范围避免吞掉
+        # MemoryError 等严重系统异常（应直接中断批处理）。
+        # MangaTranslatorError 走 logger.error（预期业务错误，无 traceback）；
+        # 其他具体异常走 logger.exception（含 traceback 便于排查）。
         except MangaTranslatorError as e:
             logger.error("叶子文件夹 %s 处理失败: %s", leaf, e)
-        except Exception as e:
+        except (RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.exception("叶子文件夹 %s 处理异常: %s", leaf, e)
 
     if progress:
