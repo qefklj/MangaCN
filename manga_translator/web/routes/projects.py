@@ -620,6 +620,7 @@ def get_progress(
         ratio=status.progress.ratio,
         task_status=status.status,
         errors=errors,
+        error_detail=status.error_detail,
     )
 
 
