@@ -360,11 +360,13 @@ def test_app_js_contains_init_export_config_form(client):
 
 
 def test_style_css_contains_v11_styles(client):
-    """style.css 含 V1.1 目录树/批量工具栏/阶段开关相关样式。
+    """layout.css 含 V1.1 目录树/批量工具栏/阶段开关相关样式。
 
     覆盖关键 class 定义存在性，确保前端 UI 不缺失样式。
+    注：原单文件样式表已拆分为 css/{base,components,layout,modals}.css，
+    上述 class 均位于 layout.css。
     """
-    resp = client.get("/static/style.css")
+    resp = client.get("/static/css/layout.css")
     assert resp.status_code == 200
     # 目录树相关样式（Task 16）
     assert ".project-tree" in resp.text

@@ -304,7 +304,7 @@ def test_review_layout_set_readonly_method_exists(client):
 def test_create_block_modal_uses_inline_display_none(client, test_root):
     """v1.1.4 Bug 2：#create-block-modal 初始用内联 style="display:none;" 而非 hidden 属性。
 
-    根因：style.css 中 #create-block-modal { display: flex } CSS 优先级高于
+    根因：modals.css 中 #create-block-modal { display: flex } CSS 优先级高于
     HTML hidden 属性的 UA 默认 display:none，导致 modal 始终显示且关不掉。
     修复：改用内联 style="display:none;"，与 bbox-modal/compare-modal/ocr-review-modal 一致。
 

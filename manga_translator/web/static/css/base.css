@@ -1,0 +1,89 @@
+/* 全局基础样式 */
+:root {
+    --color-border: #ddd;
+    --color-bg-hover: #f5f5f5;
+    --color-text: #333;
+    --color-text-muted: #999;
+    --color-bg: #fff;
+    --color-primary: #2196f3;
+}
+
+* {
+    box-sizing: border-box;
+}
+
+body {
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    max-width: 1200px;
+    margin: 0 auto;
+    padding: 16px 24px;
+    color: var(--color-text);
+    line-height: 1.5;
+}
+
+h1, h2, h3 {
+    margin-top: 16px;
+    margin-bottom: 8px;
+}
+
+a {
+    color: var(--color-primary);
+    text-decoration: none;
+}
+
+a:hover {
+    text-decoration: underline;
+}
+
+/* 导航栏 */
+nav {
+    padding: 12px 0;
+    border-bottom: 1px solid var(--color-border);
+    margin-bottom: 16px;
+}
+
+nav a {
+    color: var(--color-primary);
+    margin-right: 12px;
+    font-weight: 500;
+}
+
+nav a:hover {
+    opacity: 0.8;
+    text-decoration: underline;
+}
+
+/* 按钮基础样式 */
+button {
+    padding: 8px 16px;
+    border: none;
+    border-radius: 4px;
+    cursor: pointer;
+    font-size: 14px;
+    background-color: var(--color-primary);
+    color: white;
+    transition: opacity 0.2s;
+}
+
+button:hover {
+    opacity: 0.9;
+}
+
+button:disabled {
+    background-color: #bdbdbd;
+    cursor: not-allowed;
+    opacity: 1;
+}
+
+/* === 导航栏按钮 === */
+nav .nav-button {
+    padding: 4px 12px;
+    font-size: 13px;
+    margin-left: 8px;
+    background-color: var(--color-primary);
+    color: white;
+    border: none;
+    border-radius: 4px;
+    cursor: pointer;
+}
+nav .nav-button:hover { opacity: 0.85; }

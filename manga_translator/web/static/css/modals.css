@@ -1,0 +1,777 @@
+/* bbox modal */
+#bbox-modal {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    background: rgba(0, 0, 0, 0.8);
+    z-index: 1000;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+}
+
+#bbox-modal-img {
+    max-width: 90%;
+    max-height: 90%;
+    object-fit: contain;
+    border-radius: 4px;
+}
+
+#bbox-modal button {
+    position: absolute;
+    top: 20px;
+    right: 20px;
+    background: white;
+    color: #333;
+    padding: 8px 16px;
+    border: none;
+    border-radius: 4px;
+    cursor: pointer;
+    font-size: 14px;
+    font-weight: 600;
+}
+
+#bbox-modal button:hover {
+    background: #f5f5f5;
+}
+
+/* === 目录浏览器 modal === */
+#directory-browser-modal {
+    position: fixed;
+    top: 0; left: 0;
+    width: 100%; height: 100%;
+    background: rgba(0,0,0,0.5);
+    z-index: 1500;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+#directory-browser-modal .db-modal-content {
+    background: white;
+    border-radius: 8px;
+    width: 80%;
+    max-width: 800px;
+    max-height: 80vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+.db-header {
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--color-border);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+.db-header h3 { margin: 0; }
+.db-close {
+    background: transparent;
+    color: #666;
+    font-size: 24px;
+    padding: 0 8px;
+    border: none;
+    cursor: pointer;
+}
+.db-breadcrumb {
+    padding: 8px 16px;
+    background: #f8f8f8;
+    border-bottom: 1px solid var(--color-border);
+    font-family: monospace;
+    font-size: 13px;
+    word-break: break-all;
+}
+.db-path-input-row {
+    padding: 8px 16px;
+    display: flex;
+    gap: 8px;
+    border-bottom: 1px solid var(--color-border);
+    background: #fff;
+}
+.db-path-input-row input {
+    flex: 1;
+    padding: 6px 10px;
+    font-family: monospace;
+    font-size: 13px;
+    border: 1px solid var(--color-border);
+    border-radius: 4px;
+}
+.db-path-input-row input:focus {
+    outline: none;
+    border-color: var(--color-accent, #4a90e2);
+    box-shadow: 0 0 0 2px rgba(74, 144, 226, 0.15);
+}
+.db-path-input-row button {
+    padding: 6px 16px;
+    font-size: 13px;
+}
+.db-actions {
+    padding: 8px 16px;
+    display: flex;
+    gap: 8px;
+    border-bottom: 1px solid var(--color-border);
+}
+.db-actions button {
+    padding: 4px 12px;
+    font-size: 13px;
+}
+.fs-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    overflow-y: auto;
+    flex: 1;
+    max-height: 400px;
+}
+.fs-list li {
+    padding: 6px 16px;
+    cursor: pointer;
+    border-bottom: 1px solid #f0f0f0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.fs-list li:hover { background: var(--color-bg-hover); }
+.fs-list li.inaccessible { color: #999; cursor: not-allowed; }
+.fs-list li .fs-icon { font-size: 16px; }
+.fs-list li.file .fs-icon::before { content: "📄"; }
+.fs-list li.directory .fs-icon::before { content: "📁"; }
+.db-footer {
+    padding: 12px 16px;
+    border-top: 1px solid var(--color-border);
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
+/* === bbox 编辑器 === */
+#bbox-modal-content {
+    background: var(--color-bg);
+    border-radius: 8px;
+    max-width: 95vw;
+    max-height: 95vh;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+}
+#bbox-editor-toolbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--color-border);
+}
+#bbox-editor-close {
+    padding: 4px 12px;
+    cursor: pointer;
+}
+#bbox-editor-canvas-container {
+    overflow: auto;
+    max-height: 75vh;
+    display: flex;
+    justify-content: center;
+    background: #000;
+}
+#bbox-editor-canvas {
+    display: block;
+}
+#bbox-editor-info {
+    padding: 8px 16px;
+    font-size: 13px;
+    color: var(--color-text-muted);
+    border-top: 1px solid var(--color-border);
+}
+
+/* === Task 21：bbox 编辑器底部按钮 === */
+#bbox-editor-footer {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    padding: 8px 12px;
+    border-top: 1px solid var(--color-border);
+}
+
+/* === OCR 校对模式 === */
+#ocr-review-modal {
+    position: fixed;
+    top: 0; left: 0;
+    width: 100%; height: 100%;
+    background: rgba(0, 0, 0, 0.85);
+    z-index: 1100;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+}
+
+#ocr-review-content {
+    background: var(--color-bg);
+    border-radius: 8px;
+    width: 95vw;
+    max-width: 1400px;
+    max-height: 95vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+#ocr-review-toolbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--color-border);
+    font-weight: 600;
+}
+
+#ocr-review-toolbar div {
+    display: flex;
+    gap: 8px;
+}
+
+#ocr-review-panels {
+    display: flex;
+    flex: 1;
+    overflow: hidden;
+}
+
+#ocr-review-img-panel {
+    flex: 1;
+    background: #000;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    overflow: auto;
+    min-width: 0;
+}
+
+#ocr-review-canvas {
+    display: block;
+}
+
+#ocr-review-text-panel {
+    width: 360px;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    border-left: 1px solid var(--color-border);
+    overflow-y: auto;
+}
+
+#ocr-review-block-info {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 13px;
+    color: #666;
+}
+
+#ocr-review-block-id {
+    font-family: monospace;
+    font-weight: 600;
+    color: var(--color-text);
+}
+
+#ocr-review-textarea {
+    width: 100%;
+    min-height: 100px;
+    border: 1px solid #ccc;
+    border-radius: 4px;
+    padding: 8px;
+    font-size: 14px;
+    font-family: inherit;
+    line-height: 1.5;
+    resize: vertical;
+    field-sizing: content;
+}
+
+#ocr-review-textarea:focus {
+    outline: none;
+    border-color: var(--color-primary);
+    box-shadow: 0 0 0 2px rgba(33, 150, 243, 0.15);
+}
+
+.ocr-review-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+#ocr-review-instructions {
+    margin-top: 12px;
+    padding: 10px;
+    background: #f5f5f5;
+    border-radius: 4px;
+    font-size: 12px;
+    color: #888;
+    line-height: 1.8;
+}
+
+#ocr-review-instructions kbd {
+    background: #e0e0e0;
+    border: 1px solid #ccc;
+    border-radius: 3px;
+    padding: 1px 5px;
+    font-family: monospace;
+    font-size: 11px;
+    color: #333;
+}
+
+/* === 嵌字前后对比 === */
+#compare-modal {
+    position: fixed;
+    top: 0; left: 0;
+    width: 100%; height: 100%;
+    background: rgba(0, 0, 0, 0.85);
+    z-index: 1100;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+}
+
+#compare-content {
+    background: var(--color-bg);
+    border-radius: 8px;
+    width: 90vw;
+    max-width: 1200px;
+    max-height: 90vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+#compare-toolbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--color-border);
+    font-weight: 600;
+}
+
+#compare-slider-container {
+    position: relative;
+    width: 100%;
+    overflow: hidden;
+    background: #000;
+    user-select: none;
+}
+
+#compare-before {
+    position: absolute;
+    top: 0; left: 0;
+    width: 50%;
+    height: 100%;
+    overflow: hidden;
+    z-index: 2;
+}
+
+#compare-after {
+    position: relative;
+    width: 100%;
+    z-index: 1;
+}
+
+#compare-before img,
+#compare-after img {
+    display: block;
+    width: 100%;
+    height: auto;
+}
+
+#compare-divider {
+    position: absolute;
+    top: 0;
+    left: 50%;
+    width: 4px;
+    height: 100%;
+    background: #fff;
+    cursor: ew-resize;
+    z-index: 3;
+    box-shadow: 0 0 8px rgba(0,0,0,0.5);
+}
+
+#compare-divider::after {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: 32px;
+    height: 32px;
+    background: #fff;
+    border-radius: 50%;
+    box-shadow: 0 2px 6px rgba(0,0,0,0.3);
+}
+
+.compare-label-tag {
+    position: absolute;
+    bottom: 8px;
+    right: 8px;
+    background: rgba(0,0,0,0.6);
+    color: #fff;
+    padding: 2px 8px;
+    border-radius: 3px;
+    font-size: 12px;
+    pointer-events: none;
+}
+
+/* ============================================================
+ * V1.1.2 Task 3：根目录管理 modal
+ * ============================================================
+ * 设计原则：
+ * - 复用现有 CSS 变量（--color-bg / --color-border / --color-text-muted）
+ * - z-index 1200 位于目录浏览器（1500）之下，让目录浏览器可叠加在上
+ * - [hidden] 选择器优先级高于 #id 的 display:flex，确保默认隐藏
+ * - active 根目录用左侧绿色边框 + 浅绿背景高亮，与项目状态徽章配色一致
+ */
+#roots-manager-modal {
+    position: fixed;
+    top: 0; left: 0;
+    width: 100%; height: 100%;
+    background: rgba(0, 0, 0, 0.6);
+    z-index: 1200;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+}
+
+#roots-manager-modal[hidden] {
+    display: none;
+}
+
+#roots-manager-content {
+    background: var(--color-bg, #fff);
+    border-radius: 8px;
+    width: 90vw;
+    max-width: 800px;
+    max-height: 80vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.modal-toolbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--color-border, #e5e7eb);
+}
+
+.modal-toolbar h2 {
+    margin: 0;
+    font-size: 18px;
+}
+
+.modal-body {
+    padding: 16px;
+    overflow-y: auto;
+    flex: 1;
+}
+
+.roots-list {
+    list-style: none;
+    padding: 0;
+    margin: 12px 0 0 0;
+}
+
+.root-item {
+    display: flex;
+    align-items: center;
+    padding: 10px 12px;
+    margin-bottom: 6px;
+    border: 1px solid var(--color-border, #e5e7eb);
+    border-radius: 6px;
+    background: var(--color-bg, #fff);
+    transition: background 0.15s;
+}
+
+.root-item:hover {
+    background: #f9fafb;
+}
+
+.root-item-active {
+    border-left: 4px solid #16a34a;
+    background: #f0fdf4;
+}
+
+.root-item-path {
+    flex: 1;
+    font-family: monospace;
+    font-size: 13px;
+    word-break: break-all;
+    margin-right: 12px;
+}
+
+.root-item-meta {
+    font-size: 12px;
+    color: var(--color-text-muted, #6b7280);
+    margin-right: 12px;
+    white-space: nowrap;
+}
+
+.root-item-actions {
+    display: flex;
+    gap: 6px;
+    flex-shrink: 0;
+}
+
+.root-item-actions button {
+    padding: 4px 10px;
+    font-size: 12px;
+    border-radius: 4px;
+    cursor: pointer;
+}
+
+/* V1.1.2 修复 1：删除根目录确认 modal 样式
+ * 复用 #roots-manager-modal 的覆盖层结构（固定全屏 + 半透明背景 + flex 居中），
+ * z-index 1300 高于 roots-manager-modal（1200），让确认弹窗叠在管理 modal 之上。
+ * [hidden] 优先级高于 display:flex 确保默认隐藏。
+ */
+#delete-root-modal {
+    position: fixed;
+    top: 0; left: 0;
+    width: 100%; height: 100%;
+    background: rgba(0, 0, 0, 0.6);
+    z-index: 1300;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+}
+
+#delete-root-modal[hidden] {
+    display: none;
+}
+
+#delete-root-content {
+    background: var(--color-bg, #fff);
+    border-radius: 8px;
+    width: 90vw;
+    max-width: 560px;
+    max-height: 80vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.delete-root-warning {
+    margin: 0 0 8px 0;
+    color: var(--color-text-muted, #6b7280);
+}
+
+#delete-root-path {
+    display: block;
+    background: #f3f4f6;
+    padding: 8px 12px;
+    border-radius: 4px;
+    font-family: monospace;
+    font-size: 13px;
+    word-break: break-all;
+    margin: 0 0 16px 0;
+}
+
+.delete-root-checkbox-label {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    font-size: 14px;
+    line-height: 1.5;
+    cursor: pointer;
+    margin-bottom: 16px;
+}
+
+.delete-root-checkbox-label input[type="checkbox"] {
+    margin-top: 3px;
+    cursor: pointer;
+}
+
+.delete-root-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
+/* === v1.1.3 创建块 Modal === */
+#create-block-modal {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    background: rgba(0, 0, 0, 0.5);
+    z-index: 1400;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+#create-block-content {
+    background: white;
+    border-radius: 8px;
+    padding: 20px;
+    width: 480px;
+    max-width: 90vw;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+}
+
+#create-block-content h3 {
+    margin-top: 0;
+    margin-bottom: 12px;
+}
+
+.create-block-info {
+    background: #f5f5f5;
+    padding: 8px 12px;
+    border-radius: 4px;
+    margin-bottom: 12px;
+    font-size: 13px;
+}
+
+.create-block-info code {
+    background: white;
+    padding: 2px 6px;
+    border-radius: 3px;
+    border: 1px solid #ddd;
+    font-family: monospace;
+}
+
+#create-block-manual-input {
+    margin-bottom: 12px;
+}
+
+#create-block-text {
+    width: 100%;
+    padding: 8px;
+    border: 1px solid #ccc;
+    border-radius: 4px;
+    font-size: 14px;
+    font-family: inherit;
+    resize: vertical;
+}
+
+.create-block-actions {
+    display: flex;
+    gap: 8px;
+    justify-content: flex-end;
+}
+
+/* === v1.1.5 日志弹窗 === */
+/* 全屏遮罩 + 居中，复用 .modal-overlay 类名但补全样式避免依赖未定义类 */
+#logs-modal {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    background: rgba(0, 0, 0, 0.6);
+    z-index: 1500;
+    /* display 由 JS 控制：none / flex */
+    justify-content: center;
+    align-items: center;
+}
+
+#logs-modal-content {
+    background: var(--color-bg, #fff);
+    border-radius: 8px;
+    width: 90vw;
+    max-width: 960px;
+    max-height: 80vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2);
+}
+
+.logs-modal-toolbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--color-border, #ddd);
+    font-weight: 600;
+}
+
+.logs-modal-title {
+    font-size: 15px;
+}
+
+/* 日志内容区：monospace 字体 + 可滚动，限制最大高度避免溢出视口 */
+#logs-content {
+    margin: 0;
+    padding: 12px 16px;
+    font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+    font-size: 12px;
+    line-height: 1.5;
+    color: #d4d4d4;
+    background: #1e1e1e;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+    flex: 1 1 auto;
+    max-height: calc(80vh - 50px);
+}
+
+/* === V1.17 错误提示 modal === */
+#error-modal {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    background: rgba(0, 0, 0, 0.6);
+    z-index: 1500;
+    justify-content: center;
+    align-items: center;
+}
+
+#error-modal-content {
+    background: var(--color-bg, #fff);
+    border-radius: 8px;
+    width: 90vw;
+    max-width: 560px;
+    max-height: 80vh;
+    overflow: hidden;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2);
+}
+
+.error-modal-toolbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--color-border, #ddd);
+}
+
+.error-modal-title {
+    font-size: 15px;
+    font-weight: 600;
+    color: #d32f2f;
+}
+
+.error-modal-suggestion {
+    padding: 12px 16px;
+    color: var(--color-text, #333);
+    font-size: 14px;
+    line-height: 1.5;
+}
+
+.error-modal-details {
+    padding: 0 16px 12px;
+}
+
+.error-modal-detail {
+    margin: 8px 0 0;
+    padding: 10px;
+    font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+    font-size: 12px;
+    line-height: 1.5;
+    color: #d4d4d4;
+    background: #1e1e1e;
+    border-radius: 4px;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 40vh;
+}

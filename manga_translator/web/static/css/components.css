@@ -1,0 +1,267 @@
+/* 状态徽章 */
+.badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 4px;
+    color: white;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.4;
+}
+
+.badge-untouched { background-color: #9e9e9e; }
+.badge-extracted { background-color: #2196f3; }
+.badge-translated { background-color: #ff9800; }
+.badge-awaiting_review { background-color: #ff5722; }
+.badge-approved { background-color: #00bcd4; }
+.badge-embedded { background-color: #4caf50; }
+.badge-failed { background-color: #f44336; }
+.badge-reviewed { background-color: #8bc34a; }
+
+/* 新增阶段徽章 */
+.badge-awaiting_extract_review { background: #ff9800; color: #fff; }
+.badge-awaiting_embed_review { background: #ff9800; color: #fff; }
+.badge-cancelled { background: #9e9e9e; color: #fff; }
+
+/* 进度条 */
+.progress-bar {
+    background-color: #e0e0e0;
+    border-radius: 4px;
+    height: 20px;
+    width: 100%;
+    overflow: hidden;
+    margin: 8px 0;
+}
+
+.progress-fill {
+    background-color: var(--color-primary);
+    height: 100%;
+    width: 0%;
+    transition: width 0.3s ease;
+}
+
+#progress-area {
+    margin: 12px 0;
+}
+
+#progress-text {
+    margin: 4px 0;
+    color: #666;
+    font-size: 14px;
+}
+
+/* 进度条 */
+.progress-bar {
+    width: 100%;
+    height: 8px;
+    background: var(--color-border);
+    border-radius: 4px;
+    overflow: hidden;
+    margin: 8px 0;
+}
+.progress-fill {
+    height: 100%;
+    background: var(--color-primary);
+    width: 0%;
+    transition: width 0.4s ease;
+}
+
+/* action-area */
+#action-area {
+    margin: 16px 0;
+    display: flex;
+    gap: 8px;
+    align-items: center;
+}
+
+/* 按钮区 */
+#action-area {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    margin: 16px 0;
+    flex-wrap: wrap;
+}
+
+/* toast 提示 */
+.toast {
+    position: fixed;
+    bottom: 20px;
+    right: 20px;
+    padding: 12px 20px;
+    border-radius: 4px;
+    color: white;
+    z-index: 2000;
+    transition: opacity 0.3s;
+    font-size: 14px;
+    font-weight: 500;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+}
+
+.toast-success {
+    background-color: #4caf50;
+}
+
+.toast-error {
+    background-color: #f44336;
+}
+
+.toast-warning {
+    background-color: #ff9800;
+}
+
+.toast-info {
+    background-color: #2196f3;
+}
+
+/* toast 容器（可选锚点，JS 也可动态创建到 body） */
+#toast-container {
+    pointer-events: none;
+}
+
+/* 保存状态指示器 */
+.save-status {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    margin-left: 6px;
+    vertical-align: middle;
+    transition: background 0.3s;
+}
+
+.save-status-saving {
+    background: #ffc107;
+}
+
+.save-status-saved {
+    background: #4caf50;
+}
+
+.save-status-error {
+    background: #f44336;
+}
+
+/* === 主按钮 === */
+.primary-button {
+    background-color: var(--color-primary);
+    color: white;
+    padding: 10px 24px;
+    font-size: 15px;
+    border: none;
+    border-radius: 4px;
+    cursor: pointer;
+}
+.primary-button:hover { opacity: 0.9; }
+
+/* === 按钮语义类 === */
+.primary-button {
+    background: var(--color-primary);
+    color: #fff;
+    border: none;
+    padding: 8px 20px;
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 14px;
+    font-weight: 500;
+    transition: background 0.2s, opacity 0.2s;
+}
+.primary-button:hover { opacity: 0.9; }
+.primary-button:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.success-button {
+    background: #4caf50;
+    color: #fff;
+    border: none;
+    padding: 8px 20px;
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 14px;
+    font-weight: 500;
+    transition: background 0.2s;
+}
+.success-button:hover { background: #43a047; }
+
+.danger-button {
+    background: #f44336;
+    color: #fff;
+    border: none;
+    padding: 8px 20px;
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 14px;
+    font-weight: 500;
+    transition: background 0.2s;
+}
+.danger-button:hover { background: #e53935; }
+
+.ghost-button {
+    background: transparent;
+    color: var(--color-text);
+    border: 1px solid var(--color-border);
+    padding: 8px 20px;
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 14px;
+    transition: background 0.2s;
+}
+.ghost-button:hover { background: var(--color-border); }
+
+/* === 引导卡片 === */
+.guide-card {
+    border: 2px dashed var(--color-primary);
+    border-radius: 8px;
+    padding: 32px;
+    text-align: center;
+    margin: 40px auto;
+    max-width: 600px;
+    background: #f8fbff;
+}
+.guide-card h2 { margin-top: 0; color: var(--color-primary); }
+.guide-card p { color: #666; margin: 12px 0 24px; }
+
+/* === root 显示条 === */
+.root-bar {
+    background: #f5f5f5;
+    border: 1px solid var(--color-border);
+    border-radius: 4px;
+    padding: 8px 12px;
+    margin-bottom: 16px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+.root-bar code {
+    background: white;
+    padding: 2px 6px;
+    border-radius: 3px;
+    border: 1px solid var(--color-border);
+    font-size: 13px;
+    flex: 1;
+    word-break: break-all;
+}
+
+/* 错误区 */
+.errors {
+    border: 1px solid #f44336;
+    background: #ffebee;
+    padding: 12px;
+    border-radius: 4px;
+    margin: 12px 0;
+}
+
+.errors h3 {
+    color: #f44336;
+    margin-top: 0;
+}
+
+.errors ul {
+    margin: 8px 0 0;
+    padding-left: 20px;
+}
+
+.errors li {
+    color: #b71c1c;
+    margin-bottom: 4px;
+    word-break: break-word;
+}

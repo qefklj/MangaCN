@@ -540,7 +540,11 @@ manga_translator/
 │   │   ├── index.html
 │   │   └── project.html
 │   └── static/
-│       ├── style.css             # 状态徽章 + 进度条 + Stepper + bbox 编辑器 + OCR 校对 + 对比滑块
+│       ├── css/
+│       │   ├── base.css          # 全局基础样式与变量 + 按钮基础 + 导航栏
+│       │   ├── components.css    # 状态徽章 + 进度条 + toast + 保存状态 + 按钮语义类 + 引导卡片
+│       │   ├── layout.css        # 图片网格 + 块表 + 项目树 + 阶段开关 + 嵌字预览 + 校正分屏 + 响应式
+│       │   └── modals.css        # bbox 编辑器 + OCR 校对 + 对比滑块 + 目录浏览器 + 根目录管理 + 日志/错误弹窗
 │       └── app.js                # 启动/轮询/中止/块编辑/bbox 编辑器/OcrReview/CompareSlider
 ├── fonts/                 # 内置字体（需自行放置）
 ├── config.py              # 全局配置
