@@ -226,9 +226,12 @@ def test_reocr_block_success(client, project_with_block, monkeypatch):
     from manga_translator.storage.project_store import load_project
 
     # mock OCR 单例的 recognize 返回固定文本
+    # S1-4：blocks.py 改用 get_detector_and_ocr 统一单例，mock 其返回 (detector, ocr)
     mock_ocr = MagicMock()
     mock_ocr.recognize.return_value = "重新识别的文本"
-    monkeypatch.setattr(blocks_module, "_ocr_instance", mock_ocr)
+    monkeypatch.setattr(
+        blocks_module, "get_detector_and_ocr", lambda: (MagicMock(), mock_ocr)
+    )
 
     # 初始状态为 translated，reocr 后应回到 extracted
     resp = client.post("/api/projects/ch1/blocks/blk_000_000/reocr")
@@ -257,7 +260,10 @@ def test_reocr_block_image_missing_returns_404(client, project_with_block, monke
 
     mock_ocr = MagicMock()
     mock_ocr.recognize.return_value = "x"
-    monkeypatch.setattr(blocks_module, "_ocr_instance", mock_ocr)
+    # S1-4：blocks.py 改用 get_detector_and_ocr 统一单例，mock 其返回 (detector, ocr)
+    monkeypatch.setattr(
+        blocks_module, "get_detector_and_ocr", lambda: (MagicMock(), mock_ocr)
+    )
     # 删除原图
     (project_with_block / "page_001.jpg").unlink()
 
@@ -588,3 +594,26 @@ def test_delete_block_409_when_task_running(client, project_with_block, monkeypa
     resp = client.delete("/api/projects/ch1/blocks/blk_000_000")
     assert resp.status_code == 409
     assert "任务运行中" in resp.json()["detail"]
+
+
+# === S1-4：OCR 双单例统一 ===
+
+
+def test_blocks_uses_unified_ocr_singleton(monkeypatch):
+    """S1-4：blocks.py 应使用 tasks.get_detector_and_ocr 统一单例，
+    不应保留独立的 _ocr_instance。
+
+    验证方式：
+    1. blocks 模块不应有 _ocr_instance 或 _get_ocr 符号
+    2. blocks 模块应 import get_detector_and_ocr
+    """
+    import inspect
+    from manga_translator.web.routes import blocks
+
+    # blocks 模块不应有独立单例
+    assert not hasattr(blocks, "_ocr_instance"), "blocks 不应保留独立 _ocr_instance"
+    assert not hasattr(blocks, "_get_ocr"), "blocks 不应保留独立 _get_ocr 函数"
+
+    # blocks 模块源码应 import get_detector_and_ocr
+    source = inspect.getsource(blocks)
+    assert "get_detector_and_ocr" in source, "blocks 应使用 get_detector_and_ocr 统一单例"

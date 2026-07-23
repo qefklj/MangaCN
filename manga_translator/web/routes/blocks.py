@@ -13,7 +13,6 @@ from PIL import Image
 
 from ...config import load_config
 from ...core.chunker import Chunk
-from ...core.ocr import OCR
 from ...core.translator import create_translator
 from ...exceptions import ConfigError, MangaTranslatorError, TranslationError
 from ...models.text_block import (
@@ -33,21 +32,13 @@ from ..schemas import (
     CreateBlockRequest,
     ReembedRequest,
 )
-from ..tasks import TaskManager, _resolve_font, _resolve_stroke_params
+from ..tasks import TaskManager, _resolve_font, _resolve_stroke_params, get_detector_and_ocr
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/projects", tags=["blocks"])
 
-# 模块级 OCR 单例，懒加载
-_ocr_instance: OCR | None = None
-
-
-def _get_ocr() -> OCR:
-    global _ocr_instance
-    if _ocr_instance is None:
-        _ocr_instance = OCR()
-    return _ocr_instance
+# S1-4：OCR 单例统一使用 tasks.get_detector_and_ocr()，避免双单例内存翻倍。
 
 
 def _build_changes(payload: BlockUpdate) -> dict:
@@ -180,7 +171,7 @@ def reocr_block(
         with Image.open(img_path) as img:
             x1, y1, x2, y2 = block.bbox
             crop = img.crop((x1, y1, x2, y2))
-            ocr = _get_ocr()
+            _, ocr = get_detector_and_ocr()
             text = ocr.recognize(crop)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"OCR 识别失败: {e}")
