@@ -64,6 +64,8 @@ manga_translator = ["fonts/*.otf", "fonts/*.ttf", "web/templates/*.html", "web/s
 testpaths = ["tests"]
 python_files = ["test_*.py"]
 addopts = "-ra -q"
+# S0-2：测试会话结束后立即清理临时目录，避免 tmp_path_retention_policy=all 默认堆积
+tmp_path_retention_policy = "none"
 filterwarnings = [
     "ignore::DeprecationWarning",
     "ignore::PendingDeprecationWarning",

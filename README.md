@@ -4,7 +4,7 @@
 
 ## 功能特性
 
-- **OCR 提取**：基于 ultralytics（替代已下线的 comic-text-detector）的文字检测 + manga-ocr 的文字识别，支持竖排/横排自动检测
+- **OCR 提取**：基于 comic-text-detector 自定义 TextDetector 实现的文字检测 + manga-ocr 的文字识别，支持竖排/横排自动检测
 - **LLM 翻译**：通过 Ollama 调用本地大模型翻译，故事级上下文 + 分块摘要保证连贯
 - **嵌字回填**：修复背景 + 渲染译文，支持块级位置/字体调整
 - **无字版项目嵌字（V1.16 新增）**：选择无字版项目作为嵌字底图，按文件名对应原图嵌字，跳过背景修复
@@ -46,7 +46,7 @@ pip install -e .
 pip install -e ".[web]"
 
 # 安装 OCR 与文字检测依赖（执行提取阶段必需；仅浏览 Web 工作台可不装）
-# ultralytics 替代已下线的 comic-text-detector（原 GitHub 仓库已 404）
+# comic-text-detector 内嵌于 manga_translator.core，无需单独安装
 pip install -e ".[ocr]"
 
 # ⚠️ 重要：torch 必须单独安装以匹配 CUDA 版本，否则会装到 CPU 版导致 GPU 不可用
@@ -71,7 +71,7 @@ pip install -e ".[manga]"     # manga_inpaintor 后端（需 PyTorch）
 > CUDA 12.4 → `cu124`（torch 2.6.0+，推荐）；CUDA 12.6 → `cu126`。
 > 显卡驱动较新建议直接用 cu124。
 >
-> 自 0.1.0 起，`manga-ocr` 与文字检测拆分为可选 `[ocr]` 依赖（原先在必装依赖中，因 `comic-text-detector` 原仓库已下线改用 `ultralytics`）。Web 工作台本身不需要这两项，仅在调用「开始」按钮启动流水线时懒加载。
+> 自 0.1.0 起，`manga-ocr` 与文字检测拆分为可选 `[ocr]` 依赖（原先在必装依赖中）。`comic-text-detector` 内嵌于 `manga_translator.core.comic_text_detector`，无需单独安装。Web 工作台本身不需要这两项，仅在调用「开始」按钮启动流水线时懒加载。
 
 ### 准备 Ollama 模型
 
@@ -652,7 +652,7 @@ python -m playwright install chromium
 ## 变更记录
 
 ### OCR 与检测
-- ultralytics 替代已下线的 comic-text-detector 文字检测
+- comic-text-detector 自定义 TextDetector 实现文字检测（内嵌于 manga_translator.core）
 - manga-ocr 文字识别，竖排/横排自动检测
 - 右键菜单新建文字块（替代原左键拖拽创建）
 - 块编号自动顺延，新增块时 Project.add_block 生成 `blk_{img_idx:03d}_{new_block_idx:03d}` 格式 id

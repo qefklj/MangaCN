@@ -1,6 +1,6 @@
 """图像输出优化器：调用外部工具压缩图片。
 
-沿用用户已有 E:/work/图片压缩工具/modules/compressor.py 的命令参数与设计：
+沿用既有图像压缩工具 modules/compressor.py 的命令参数与设计：
     - jpegoptim（MozJPEG）：JPEG 有损压缩，输出到 stdout 后写回原文件
     - pngquant + oxipng：PNG 有损调色板压缩 + 无损二次优化
     - oxipng：PNG 无损压缩（默认 auto/lossless 模式仅此步）
