@@ -20,7 +20,7 @@ def test_default_config():
     assert cfg.ollama_url == "http://localhost:11434"
     assert cfg.context_size == 4096
     assert cfg.inpainter == INPAINTER_WHITE
-    assert cfg.jpeg_quality == 95
+    assert cfg.jpeg_quality == 100
 
 
 def test_load_config_no_file(tmp_path: Path):

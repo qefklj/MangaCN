@@ -444,9 +444,16 @@ class BatchTaskManager:
         仅控制同时「排队 + 轮询」的 leaf 数量；建议 N ≤ M 避免线程空转轮询
     """
 
-    def __init__(self, task_manager: TaskManager, max_workers: int = 2):
+    def __init__(
+        self,
+        task_manager: TaskManager,
+        max_workers: int = 2,
+        poll_interval: float = _BATCH_POLL_INTERVAL_SECONDS,
+    ):
         self._task_manager = task_manager
         self._max_workers = max_workers
+        # S2-9：轮询间隔由配置传入，默认保留 _BATCH_POLL_INTERVAL_SECONDS
+        self._poll_interval = poll_interval
         # 独立线程池：每个 leaf 任务占用一个线程负责提交 + 轮询，避免阻塞主进程
         self._executor = ThreadPoolExecutor(
             max_workers=max_workers, thread_name_prefix="manga-batch"

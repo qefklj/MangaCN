@@ -71,6 +71,7 @@ class OpenAICompatibleTranslator:
         timeout: float = DEFAULT_TIMEOUT,
         context_size: int = 4096,
         token_counter: TokenCounterProtocol | None = None,
+        health_check_timeout: float = 5.0,
     ):
         """构造 OpenAI 兼容翻译客户端。
 
@@ -84,6 +85,8 @@ class OpenAICompatibleTranslator:
                 num_predict 与 chunk_input_budget。
             token_counter: token 计数器（实现 ``TokenCounterProtocol``）。
                 为 None 时默认使用 ``RoughEstimateCounter``。
+            health_check_timeout: 健康检查请求超时（秒），由 ``create_translator``
+                从 ``config.http_timeout`` 传入，避免与翻译请求共用长超时。
         """
         self._backend = backend
         self._api_key = api_key
@@ -98,6 +101,8 @@ class OpenAICompatibleTranslator:
             token_counter if token_counter is not None else RoughEstimateCounter()
         )
         self._client: httpx.Client | None = None
+        # S2-9：连接测试超时，由 create_translator 从 config.http_timeout 传入
+        self._health_check_timeout = health_check_timeout
 
     @staticmethod
     def _default_base_url(backend: str) -> str:
@@ -133,7 +138,7 @@ class OpenAICompatibleTranslator:
         调用 ``GET /v1/models``，只要能返回 200 即认为连通。
         """
         try:
-            resp = self._ensure_client().get(_OPENAI_MODELS_ENDPOINT, timeout=5.0)
+            resp = self._ensure_client().get(_OPENAI_MODELS_ENDPOINT, timeout=self._health_check_timeout)
             return resp.status_code == 200
         except (httpx.ConnectError, httpx.TimeoutException, httpx.HTTPError) as e:
             logger.warning("%s API 不可达: %s", self._backend, e)

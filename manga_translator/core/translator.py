@@ -206,6 +206,7 @@ class OllamaTranslator:
         timeout: float = DEFAULT_TIMEOUT,
         context_size: int = 4096,
         token_counter: TokenCounterProtocol | None = None,
+        health_check_timeout: float = 5.0,
     ):
         """构造 Ollama 翻译客户端。
 
@@ -229,6 +230,8 @@ class OllamaTranslator:
             token_counter if token_counter is not None else RoughEstimateCounter()
         )
         self._client: httpx.Client | None = None
+        # S2-9：连接测试超时，由 create_translator 从 config.http_timeout 传入
+        self._health_check_timeout = health_check_timeout
 
     def _ensure_client(self) -> httpx.Client:
         if self._client is None:
@@ -249,7 +252,9 @@ class OllamaTranslator:
     def health_check(self) -> bool:
         """检查 Ollama 服务是否可达。"""
         try:
-            resp = self._ensure_client().get(f"{self._url}/api/tags", timeout=5.0)
+            resp = self._ensure_client().get(
+                f"{self._url}/api/tags", timeout=self._health_check_timeout
+            )
             return resp.status_code == 200
         except (httpx.ConnectError, httpx.TimeoutException, httpx.HTTPError) as e:
             logger.warning("Ollama 不可达: %s", e)
@@ -543,6 +548,7 @@ def create_translator(
             model=config.ollama_model,
             context_size=config.context_size,
             token_counter=token_counter,
+            health_check_timeout=config.http_timeout,
         )
 
     if backend in _OPENAI_COMPATIBLE_BACKENDS:
@@ -556,6 +562,7 @@ def create_translator(
             api_model=config.api_model,
             context_size=config.context_size,
             token_counter=token_counter,
+            health_check_timeout=config.http_timeout,
         )
 
     raise ConfigError(f"不支持的翻译后端: {backend}")

@@ -398,22 +398,23 @@ def _save_with_pillow(
     jpeg_quality: int,
     icc_profile: bytes | None,
 ) -> None:
-    """按扩展名保存图片（无损/最高质量导出）。
+    """按扩展名保存图片（高质量导出）。
 
     关键参数：
-    - JPEG: quality=100 + subsampling=0 (4:4:4) + progressive + optimize + ICC
+    - JPEG: quality=jpeg_quality + subsampling=0 (4:4:4) + progressive + optimize + ICC
     - PNG: optimize=True（Pillow 原生无损优化）+ ICC，不经过 pngquant 有损压缩
     - WebP: quality=100 + method=6 + ICC
     - 未知扩展名回退 JPEG
 
-    注意：jpeg_quality 参数保留用于向后兼容，但实际输出固定使用最高质量。
+    S2-6：jpeg_quality 参数现在真正生效（原先硬编码 100）。
+    默认值 DEFAULT_JPEG_QUALITY=100 与 AppConfig.jpeg_quality 对齐。
     """
     ext = path.suffix.lower()
     save_kwargs = {}
     if icc_profile is not None:
         save_kwargs["icc_profile"] = icc_profile
     if ext in (".jpg", ".jpeg"):
-        image.save(path, "JPEG", quality=100, subsampling=0,
+        image.save(path, "JPEG", quality=jpeg_quality, subsampling=0,
                    progressive=True, optimize=True, **save_kwargs)
     elif ext == ".png":
         image.save(path, "PNG", optimize=True, **save_kwargs)
@@ -422,7 +423,7 @@ def _save_with_pillow(
     else:
         # 未知扩展名回退 JPEG
         path = path.with_suffix(".jpg")
-        image.save(path, "JPEG", quality=100, subsampling=0,
+        image.save(path, "JPEG", quality=jpeg_quality, subsampling=0,
                    progressive=True, optimize=True, **save_kwargs)
 
 

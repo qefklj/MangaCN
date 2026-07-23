@@ -395,12 +395,12 @@ def test_embed_image_extracts_text_color_and_passes_to_render(tmp_path: Path):
 
 
 def test_save_image_jpeg_uses_quality_100(tmp_path: Path):
-    """JPEG 保存应固定使用 quality=100（无损导出）。"""
+    """JPEG 保存应使用传入的 jpeg_quality（S2-6：参数真正生效，不再硬编码）。"""
     img = _make_test_image()
     out_path = tmp_path / "out.jpg"
 
     with patch.object(img, "save") as mock_save:
-        save_image(img, out_path, 95)
+        save_image(img, out_path, 100)
 
     mock_save.assert_called_once()
     _, kwargs = mock_save.call_args

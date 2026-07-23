@@ -248,7 +248,7 @@ def add_root(
     cfg.web_roots = [r for r in cfg.web_roots if _norm_path(r) != path_norm]
     cfg.web_roots.insert(0, path_str)
     # 限长截断尾部，保留最近使用的 20 项
-    cfg.web_roots = cfg.web_roots[:_MAX_WEB_ROOTS]
+    cfg.web_roots = cfg.web_roots[:cfg.max_web_roots]
     cfg.web_root = path_str
 
     _persist_roots(cfg, request)
@@ -377,7 +377,9 @@ def test_ollama(payload: OllamaTestRequest) -> OllamaTestResponse:
     /config/ollama-models 单独获取，避免测试连接时显示臃肿。
     """
     try:
-        resp = httpx.get(f"{payload.url}/api/tags", timeout=5.0)
+        resp = httpx.get(
+            f"{payload.url}/api/tags", timeout=load_config().http_timeout
+        )
         resp.raise_for_status()
         return OllamaTestResponse(ok=True, message="连接成功")
     except (httpx.HTTPError, OSError) as e:
@@ -394,7 +396,7 @@ def list_ollama_models(url: str) -> OllamaModelsResponse:
     本端点额外返回 models 列表（供下拉填充）。
     """
     try:
-        resp = httpx.get(f"{url}/api/tags", timeout=5.0)
+        resp = httpx.get(f"{url}/api/tags", timeout=load_config().http_timeout)
         resp.raise_for_status()
         data = resp.json()
         models = [m.get("name", "") for m in data.get("models", [])]
@@ -467,7 +469,7 @@ def test_translation_backend(
     try:
         if backend == "ollama":
             url = (payload.ollama_url or "http://localhost:11434").rstrip("/")
-            resp = httpx.get(f"{url}/api/tags", timeout=5.0)
+            resp = httpx.get(f"{url}/api/tags", timeout=load_config().http_timeout)
             resp.raise_for_status()
             models = [m.get("name", "") for m in resp.json().get("models", [])]
             return TranslationBackendTestResponse(ok=True, models=models)

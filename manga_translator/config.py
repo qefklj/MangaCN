@@ -106,7 +106,7 @@ class AppConfig:
     # 嵌字
     inpainter: str = INPAINTER_WHITE
     font_path: str = ""  # 空字符串表示使用内置字体
-    jpeg_quality: int = 95
+    jpeg_quality: int = 100  # S2-6：与 embed 实际行为对齐（用户优先质量）
     # Phase 2 嵌字增强
     inpainter_device: str = "auto"              # auto | cuda | cpu
     output_format: str = OUTPUT_FORMAT_KEEP
@@ -124,6 +124,11 @@ class AppConfig:
     web_host: str = "127.0.0.1"
     web_port: int = 8000
     web_root: str = ""  # 空字符串表示使用 cwd
+    # S2-9/S3-4：原硬编码在各模块的魔法数统一提到配置层
+    task_max_workers: int = 2          # web/app.py TaskManager/BatchTaskManager 线程池大小
+    http_timeout: float = 5.0          # translator/config 路由 HTTP 连接测试超时（秒）
+    batch_poll_interval: float = 0.5   # BatchTaskManager 轮询间隔（秒）
+    max_web_roots: int = 20            # web/routes/config.py 历史根目录列表最大长度
     # 多根目录列表：V1.3 起 Web 工作台支持挂载多个根目录，便于在多个漫画项目间切换。
     # 保留 web_root 用于旧 TOML 向后兼容：load_config 时若 web_roots 为空且 web_root 非空，
     # 会透明迁移 web_root 至 web_roots 首位，旧配置无需手动改写。
