@@ -215,17 +215,16 @@ def retranslate_block(
 
     try:
         config = load_config()
-        translator = create_translator(config)
     except ConfigError as e:
         raise HTTPException(status_code=400, detail=f"配置错误: {e}") from e
 
-    try:
-        chunk = Chunk(index=0, blocks=[block])
-        translations = translator.translate_batch(chunk)
-    except TranslationError as e:
-        raise HTTPException(status_code=500, detail=f"翻译失败: {e}") from e
-    finally:
-        translator.close()
+    # S2-4：统一 with 语法，自动调用 __exit__ → close()，无需 finally
+    with create_translator(config) as translator:
+        try:
+            chunk = Chunk(index=0, blocks=[block])
+            translations = translator.translate_batch(chunk)
+        except TranslationError as e:
+            raise HTTPException(status_code=500, detail=f"翻译失败: {e}") from e
 
     if block.id not in translations:
         raise HTTPException(status_code=500, detail="翻译后端未返回该块译文")

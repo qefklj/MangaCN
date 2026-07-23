@@ -223,5 +223,8 @@ def translate(
         logger.info("翻译完成：%d/%d 块成功", translated_count, total_blocks)
         return project
     finally:
+        # S2-4：translate.py 保留 try/finally 而非 with 语法，因 translator 可能
+        # 由外部传入（owns_translator=False），此时由调用方负责关闭，
+        # with 语法会无条件调用 __exit__ 导致外部 translator 被提前关闭。
         if owns_translator:
             translator.close()

@@ -537,6 +537,8 @@ def test_post_retranslate_success_updates_block_translation(client, test_root, m
     fake_translator = MagicMock()
     fake_translator.translate_batch = MagicMock(return_value={"blk_000_000": "你好"})
     fake_translator.close = MagicMock()
+    # S2-4：create_translator 现在用 with 语法，需配置 __enter__ 返回自身
+    fake_translator.__enter__.return_value = fake_translator
     monkeypatch.setattr(
         "manga_translator.web.routes.projects.create_translator",
         lambda cfg: fake_translator,

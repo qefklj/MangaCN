@@ -331,6 +331,8 @@ def test_retranslate_block_success(client, project_with_block, monkeypatch):
         return_value={"blk_000_000": "重新翻译的文本"}
     )
     fake_translator.close = MagicMock()
+    # S2-4：create_translator 现在用 with 语法，需配置 __enter__ 返回自身
+    fake_translator.__enter__.return_value = fake_translator
     monkeypatch.setattr(
         blocks_module, "create_translator", lambda cfg: fake_translator
     )
