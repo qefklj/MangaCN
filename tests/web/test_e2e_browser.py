@@ -1,0 +1,252 @@
+"""前端 E2E 测试（pytest-playwright 驱动真实 Chromium）。
+
+验证 V1.16.6 刷新修复：
+1. 首次提取完成后页面自动刷新显示校正界面（无需退出重进项目）
+2. 刷新按钮真正刷新 ReviewLayout 内容（译文 textarea 更新）
+
+测试策略：
+    - live_server fixture 用 uvicorn 在子线程启动 FastAPI app，浏览器走真实 HTTP
+    - mock Detector.detect / OCR.recognize 让提取快速成功，不依赖真实模型权重
+    - 复用 tests/web/conftest.py 的 test_root fixture（2 个叶子各 2 张图）
+    - 未安装 playwright 时整模块跳过，不影响纯 Python 测试套件
+
+运行：
+    pytest -q --tb=line tests/web/test_e2e_browser.py
+"""
+from __future__ import annotations
+
+import socket
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+# 未安装 playwright 时跳过整个模块，避免影响无 chromium 环境的测试套件
+pytest.importorskip("playwright")
+from playwright.sync_api import expect  # noqa: E402
+
+
+# ---- live_server fixture ----
+
+
+@pytest.fixture
+def live_server(test_root: Path):
+    """启动真实 uvicorn 服务供浏览器访问。
+
+    在子线程运行（daemon=True 随主进程退出），绑定 127.0.0.1 随机端口。
+    yield base_url，测试结束后通过 should_exit 优雅关闭。
+    与 tests/web/conftest.py 的 client（TestClient，进程内）不同，浏览器
+    需要真实 TCP 端口，故必须起 uvicorn。
+    """
+    try:
+        import uvicorn
+        from manga_translator.web.app import create_app
+    except ImportError as e:
+        pytest.skip(f"web extras 未安装: {e}")
+
+    app = create_app(test_root)
+
+    # 选一个空闲端口，避免并发测试端口冲突
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")
+    server = uvicorn.Server(config)
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+
+    # 等待服务就绪（最长 10s）
+    base_url = f"http://127.0.0.1:{port}"
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+                break
+        except OSError:
+            time.sleep(0.1)
+    else:
+        server.should_exit = True
+        thread.join(timeout=5)
+        pytest.fail("uvicorn 启动超时")
+
+    yield base_url
+
+    server.should_exit = True
+    thread.join(timeout=5)
+
+
+# ---- mock 辅助 ----
+
+
+def _install_extract_mocks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """mock Detector.detect / OCR.recognize 让提取快速成功。
+
+    与 tests/integration/test_v11_e2e_flows.py 的 _install_full_pipeline_mocks
+    保持一致的 mock 模式。extract-only 测试只需 mock 这两个方法；
+    Detector / OCR 构造函数轻量（懒加载，_ensure_loaded 不被调用）。
+    monkeypatch 在类级别打补丁，同进程的 uvicorn 线程同样生效。
+    """
+    from manga_translator.core.detector import Detector, TextRegion
+    from manga_translator.core.ocr import OCR
+    from manga_translator.models.text_block import ORIENTATION_HORIZONTAL
+
+    monkeypatch.setattr(
+        Detector,
+        "detect",
+        lambda self, img: [
+            TextRegion(bbox=(80, 100, 220, 140), orientation=ORIENTATION_HORIZONTAL)
+        ],
+    )
+    monkeypatch.setattr(OCR, "recognize", lambda self, img: "こんにちは")
+
+
+def _start_extract_and_wait_review_layout(page, live_server: str) -> None:
+    """公共流程：打开未提取项目 → 勾选提取后暂停 → 开始 → 等待自动 reload 出现校正界面。
+
+    供两个测试复用。extract 含 mock 很快（<1s），但前端轮询间隔 2s，
+    故等待 #review-layout 可见时给 30s 余量。
+    """
+    page.goto(f"{live_server}/projects/ch1")
+    page.locator(".guide-card").wait_for(state="visible", timeout=10000)
+    assert page.locator("#review-layout").count() == 0
+
+    page.check(
+        '.stage-switch-row[data-stage="extract"] input[data-field="pause_after"]'
+    )
+    page.click("#start-btn")
+    page.locator("#review-layout").wait_for(state="visible", timeout=30000)
+
+
+# ---- 测试 ----
+
+
+def test_first_extract_auto_refreshes_page(
+    page, live_server: str, monkeypatch: pytest.MonkeyPatch
+):
+    """V1.16.6：首次提取完成后页面应自动刷新显示校正界面。
+
+    场景：打开未提取项目（显示引导卡片）→ 勾选提取后暂停 → 点击开始 →
+    提取完成进入 paused → pollProgress 调 refreshProject → 检测到
+    #review-layout 不存在 → location.reload() → 服务端用最新 project 渲染校正界面。
+
+    修复前：extract 完成后页面仍显示引导卡片，必须退出重进项目才刷新。
+    """
+    _install_extract_mocks(monkeypatch)
+    _start_extract_and_wait_review_layout(page, live_server)
+
+    # 验证校正区已加载：2 张缩略图（ch1 有 2 张图）+ 至少 1 个块行（每图 1 块）
+    expect(page.locator(".review-thumb")).to_have_count(2)
+    expect(page.locator(".review-block-row")).not_to_be_empty()
+
+    # 验证已进入暂停态：校正继续按钮可见（resumable 状态）
+    expect(page.locator("#resume-btn")).to_be_visible()
+
+
+def test_refresh_button_updates_review_layout(
+    page, live_server: str, monkeypatch: pytest.MonkeyPatch
+):
+    """V1.16.6：刷新按钮真正刷新 ReviewLayout 内容。
+
+    场景：提取完成暂停后页面已 reload 显示校正界面（块译文为空）→
+    通过 API 给块写入译文 → 点击刷新按钮 → refreshProject 调
+    reviewLayout.render() → 译文 textarea 应显示新值。
+
+    修复前：refreshProject 只更新徽章，window.reviewLayout 从不刷新，
+    点刷新按钮后译文 textarea 仍为空。
+    """
+    import httpx
+
+    _install_extract_mocks(monkeypatch)
+    _start_extract_and_wait_review_layout(page, live_server)
+
+    # 读取首个块 ID（从 DOM data-block-id 属性）
+    first_row = page.locator(".review-block-row").first
+    block_id = first_row.get_attribute("data-block-id")
+    assert block_id, "未读取到 block_id"
+
+    # 确认当前译文为空（extract-only，未翻译）
+    translation_locator = first_row.locator(".review-block-translation")
+    assert translation_locator.input_value() == ""
+
+    # 通过 API 写入译文
+    resp = httpx.patch(
+        f"{live_server}/api/projects/ch1/blocks/{block_id}",
+        json={"translation": "测试刷新译文"},
+        timeout=10,
+    )
+    assert resp.status_code == 200, f"PATCH 块失败: {resp.status_code} {resp.text}"
+
+    # 点击刷新按钮
+    page.click("#refresh-btn")
+
+    # 轮询译文 textarea 直到更新（refreshProject 异步，可能需要一拍）
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        if translation_locator.input_value() == "测试刷新译文":
+            break
+        time.sleep(0.2)
+    assert translation_locator.input_value() == "测试刷新译文", "刷新后译文未更新"
+
+
+def test_pause_beep_function_exists(page, live_server: str):
+    """V1.16.8：验证 playPauseBeep 提示音函数已正确定义并可调用。
+
+    行为验证（暂停时自动刷新）由 test_first_extract_auto_refreshes_page 覆盖；
+    提示音涉及 Web Audio API 真实音频输出，无头浏览器难以可靠断言，
+    故此处仅验证函数存在性与可调用性（语法/定义检查）。
+    """
+    page.goto(f"{live_server}/projects/ch1")
+    page.locator(".guide-card").wait_for(state="visible", timeout=10000)
+
+    # app.js 顶层函数在浏览器 <script> 加载后自动挂到 window
+    func_type = page.evaluate("typeof window.playPauseBeep")
+    assert func_type == "function", f"playPauseBeep 未定义或类型错误: {func_type}"
+
+    # 调用函数不应抛错（AudioContext 在无头浏览器中可能 silent failure，但不报错）
+    page.evaluate("window.playPauseBeep()")
+
+
+def test_delete_record_resets_button_to_start(
+    page, live_server: str, monkeypatch: pytest.MonkeyPatch
+):
+    """V1.16.9：删除记录后按钮应复位为 idle（start 文案="开始"）。
+
+    场景：提取暂停（resumable，resume 可见）→ 模拟中止（pollTimer=null）→
+    点击删除记录 → DELETE 清理 task_manager → reload → pollProgress 查到
+    idle → setActionState('idle') → start 按钮显示"开始"。
+
+    修复前：delete_project_record 未清理 task_manager._tasks[leaf]，reload
+    后 pollProgress 仍查到 cancelled/paused，按钮卡在"重新开始"或"校正继续"。
+    修复后：clear_status 清理任务表，pollProgress 查到 idle，按钮复位为"开始"。
+
+    注：paused 状态下 pollTimer 非 null 会触发 deleteProject 的"任务运行中"
+    拦截，故用 page.evaluate 置 pollTimer=null 模拟已中止状态（cancelled 状态
+    pollTimer 本就为 null），聚焦验证 DELETE → reload → idle 链路。
+    """
+    _install_extract_mocks(monkeypatch)
+    _start_extract_and_wait_review_layout(page, live_server)
+
+    # 暂停态：resume 可见
+    expect(page.locator("#resume-btn")).to_be_visible()
+
+    # 模拟中止后状态（pollTimer=null），让 deleteProject 的 pollTimer 检查通过
+    page.evaluate("pollTimer = null;")
+
+    # 触发删除记录：点击删除按钮 + 自动 accept confirm
+    page.on("dialog", lambda dialog: dialog.accept())
+    page.click("#delete-project-btn")
+
+    # 等待 reload 完成（deleteProject setTimeout 600ms 后 location.reload）
+    page.wait_for_load_state("networkidle", timeout=10000)
+
+    # 验证按钮复位：start 可见且文案为"开始"（idle 状态）
+    start_btn = page.locator("#start-btn")
+    expect(start_btn).to_be_visible()
+    assert start_btn.text_content() == "开始", \
+        f"删除记录后 start 按钮应复位为'开始'，实际: {start_btn.text_content()}"
+    # resume 应隐藏
+    expect(page.locator("#resume-btn")).to_be_hidden()
+
