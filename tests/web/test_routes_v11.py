@@ -104,7 +104,7 @@ def test_batch_start_returns_202_with_batch_id(client, monkeypatch):
         lambda fp: Path("/fake/font.ttf"),
     )
     monkeypatch.setattr(
-        "manga_translator.web.tasks.run_full_pipeline",
+        "manga_translator.web.task_manager.run_full_pipeline",
         lambda *a, **kw: MagicMock(),
     )
     payload = {
@@ -157,7 +157,7 @@ def test_batch_start_and_query_progress(client, monkeypatch):
         lambda fp: Path("/fake/font.ttf"),
     )
     monkeypatch.setattr(
-        "manga_translator.web.tasks.run_full_pipeline",
+        "manga_translator.web.task_manager.run_full_pipeline",
         lambda *a, **kw: MagicMock(),
     )
     payload = {

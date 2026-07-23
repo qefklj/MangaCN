@@ -128,7 +128,7 @@ def test_api_project_logs_returns_content_after_pipeline(client, monkeypatch):
         logging.getLogger("manga_translator").info(log_message)
         return MagicMock()
 
-    monkeypatch.setattr("manga_translator.web.tasks.run_full_pipeline", fake_run)
+    monkeypatch.setattr("manga_translator.web.task_manager.run_full_pipeline", fake_run)
     monkeypatch.setattr(
         "manga_translator.web.tasks._resolve_font",
         lambda fp: Path("/fake/font.ttf"),

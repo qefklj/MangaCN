@@ -189,10 +189,10 @@ def test_web_e2e_full_review_flow(e2e_client: TestClient, monkeypatch: pytest.Mo
     assert block_data["status"] == "reviewed"
     assert block_data["translation"] == "你好世界"
 
-    # 6. mock 嵌字：tasks.py 通过 `from ..pipeline.embed import embed` 导入，
-    #    故 patch 路径为 manga_translator.web.tasks.embed
+    # 6. mock 嵌字：task_manager.py 通过 `from ..pipeline.embed import embed` 导入，
+    #    故 patch 路径为 manga_translator.web.task_manager.embed
     with patch(
-        "manga_translator.web.tasks.embed", side_effect=_make_mock_embed()
+        "manga_translator.web.task_manager.embed", side_effect=_make_mock_embed()
     ):
         # 7. POST /approve 触发嵌字
         resp = e2e_client.post(f"/api/projects/{leaf}/approve", json=cfg)

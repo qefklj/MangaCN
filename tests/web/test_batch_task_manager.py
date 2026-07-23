@@ -62,7 +62,7 @@ def test_batch_task_manager_runs_all_leaves(tmp_path: Path, monkeypatch):
         leaf_paths.append(str(leaf))
 
     # mock run_full_pipeline 快速完成
-    with patch("manga_translator.web.tasks.run_full_pipeline", return_value=MagicMock()):
+    with patch("manga_translator.web.task_manager.run_full_pipeline", return_value=MagicMock()):
         batch_id = btm.start_batch(
             leaf_paths=leaf_paths,
             pipeline_config={
@@ -112,7 +112,7 @@ def test_batch_task_manager_isolates_failures(tmp_path: Path, monkeypatch):
             raise MangaTranslatorError("leaf1 模拟失败")
         return MagicMock()
 
-    with patch("manga_translator.web.tasks.run_full_pipeline", side_effect=fake_run):
+    with patch("manga_translator.web.task_manager.run_full_pipeline", side_effect=fake_run):
         batch_id = btm.start_batch(
             leaf_paths=leaf_paths,
             pipeline_config={
@@ -147,7 +147,7 @@ def test_batch_task_manager_status_pending_initially(tmp_path: Path):
     # 不真正跑流水线：用 barrier 阻塞任务，让 pending 状态可观察
     barrier = threading.Event()
 
-    with patch("manga_translator.web.tasks.run_full_pipeline") as mock_run:
+    with patch("manga_translator.web.task_manager.run_full_pipeline") as mock_run:
         def blocking_run(*args, **kwargs):
             barrier.wait(timeout=2.0)
             return MagicMock()
@@ -194,7 +194,7 @@ def test_batch_task_manager_cancel_batch(tmp_path: Path, monkeypatch):
         barrier.wait(timeout=5.0)
         return MagicMock()
 
-    with patch("manga_translator.web.tasks.run_full_pipeline", side_effect=blocking_run):
+    with patch("manga_translator.web.task_manager.run_full_pipeline", side_effect=blocking_run):
         batch_id = btm.start_batch(
             leaf_paths=leaf_paths,
             pipeline_config={

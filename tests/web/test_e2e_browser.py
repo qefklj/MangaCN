@@ -260,7 +260,7 @@ def test_failed_task_shows_error_modal(
     pollProgress 检测到 failed → classifyError 命中"上下文超限" →
     弹出 #error-modal 显示标题"上下文超限"、建议"请降低设置中的上下文数"。
     """
-    from manga_translator.web import tasks as tasks_mod
+    from manga_translator.web import task_manager as tasks_mod
     from manga_translator.exceptions import MangaTranslatorError
 
     def fake_run_pipeline(*args, **kwargs):

@@ -222,7 +222,7 @@ def test_start_pipeline_accepts_stage_switches(client, monkeypatch):
         lambda fp: _Path("/fake/font.ttf"),
     )
     monkeypatch.setattr(
-        "manga_translator.web.tasks.run_full_pipeline",
+        "manga_translator.web.task_manager.run_full_pipeline",
         fake_run,
     )
     payload = {

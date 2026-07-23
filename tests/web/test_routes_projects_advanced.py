@@ -48,7 +48,7 @@ def test_post_abort_returns_200_when_running(client, monkeypatch):
         barrier.wait(timeout=2.0)
         return MagicMock()
 
-    monkeypatch.setattr("manga_translator.web.tasks.run_full_pipeline", blocking_run)
+    monkeypatch.setattr("manga_translator.web.task_manager.run_full_pipeline", blocking_run)
     monkeypatch.setattr(
         "manga_translator.web.tasks._resolve_font",
         lambda fp: Path("/fake/font.ttf"),
@@ -101,7 +101,7 @@ def test_post_extract_returns_202_when_no_existing_blocks(client, monkeypatch):
         barrier.wait(timeout=2.0)
         return MagicMock()
 
-    monkeypatch.setattr("manga_translator.web.tasks.run_full_pipeline", blocking_run)
+    monkeypatch.setattr("manga_translator.web.task_manager.run_full_pipeline", blocking_run)
     monkeypatch.setattr(
         "manga_translator.web.tasks._resolve_font",
         lambda fp: Path("/fake/font.ttf"),
@@ -123,7 +123,7 @@ def test_post_extract_returns_409_when_running(client, monkeypatch):
         barrier.wait(timeout=2.0)
         return MagicMock()
 
-    monkeypatch.setattr("manga_translator.web.tasks.run_full_pipeline", blocking_run)
+    monkeypatch.setattr("manga_translator.web.task_manager.run_full_pipeline", blocking_run)
     monkeypatch.setattr(
         "manga_translator.web.tasks._resolve_font",
         lambda fp: Path("/fake/font.ttf"),
@@ -170,7 +170,7 @@ def test_post_translate_returns_202_when_extracted(client, monkeypatch, test_roo
         barrier.wait(timeout=2.0)
         return MagicMock()
 
-    monkeypatch.setattr("manga_translator.web.tasks.run_full_pipeline", blocking_run)
+    monkeypatch.setattr("manga_translator.web.task_manager.run_full_pipeline", blocking_run)
     monkeypatch.setattr(
         "manga_translator.web.tasks._resolve_font",
         lambda fp: Path("/fake/font.ttf"),
@@ -209,8 +209,8 @@ def test_post_embed_returns_202_when_awaiting_review(client, monkeypatch, test_r
         "manga_translator.web.tasks._resolve_font",
         lambda fp: Path("/fake/font.ttf"),
     )
-    with patch("manga_translator.web.tasks.embed", return_value=MagicMock()), \
-            patch("manga_translator.web.tasks.load_project", return_value=MagicMock(stage=STAGE_EMBEDDED)):
+    with patch("manga_translator.web.task_manager.embed", return_value=MagicMock()), \
+            patch("manga_translator.web.task_manager.load_project", return_value=MagicMock(stage=STAGE_EMBEDDED)):
         cfg = FULL_CFG
         resp = client.post("/api/projects/ch1/embed", json=cfg)
         assert resp.status_code == 202
@@ -240,7 +240,7 @@ def test_post_resume_translates_from_awaiting_extract_review(client, monkeypatch
         barrier.wait(timeout=2.0)
         return MagicMock()
 
-    monkeypatch.setattr("manga_translator.web.tasks.run_full_pipeline", blocking_run)
+    monkeypatch.setattr("manga_translator.web.task_manager.run_full_pipeline", blocking_run)
     monkeypatch.setattr(
         "manga_translator.web.tasks._resolve_font",
         lambda fp: Path("/fake/font.ttf"),
@@ -264,8 +264,8 @@ def test_post_resume_embeds_from_awaiting_review(client, monkeypatch, test_root:
         "manga_translator.web.tasks._resolve_font",
         lambda fp: Path("/fake/font.ttf"),
     )
-    with patch("manga_translator.web.tasks.embed", return_value=MagicMock()), \
-            patch("manga_translator.web.tasks.load_project", return_value=MagicMock(stage=STAGE_EMBEDDED)):
+    with patch("manga_translator.web.task_manager.embed", return_value=MagicMock()), \
+            patch("manga_translator.web.task_manager.load_project", return_value=MagicMock(stage=STAGE_EMBEDDED)):
         cfg = FULL_CFG
         resp = client.post("/api/projects/ch1/resume", json=cfg)
         assert resp.status_code == 202
@@ -349,7 +349,7 @@ def test_delete_project_returns_409_when_running(client, monkeypatch, test_root:
         barrier.wait(timeout=2.0)
         return MagicMock()
 
-    monkeypatch.setattr("manga_translator.web.tasks.run_full_pipeline", blocking_run)
+    monkeypatch.setattr("manga_translator.web.task_manager.run_full_pipeline", blocking_run)
     monkeypatch.setattr(
         "manga_translator.web.tasks._resolve_font",
         lambda fp: Path("/fake/font.ttf"),

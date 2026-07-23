@@ -190,7 +190,7 @@ def test_e2e_batch_processing_isolates_failures(
         lambda fp: Path("/fake/font.ttf"),
     )
     monkeypatch.setattr(
-        "manga_translator.web.tasks.run_full_pipeline",
+        "manga_translator.web.task_manager.run_full_pipeline",
         fake_run,
     )
 
