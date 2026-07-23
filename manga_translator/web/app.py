@@ -27,7 +27,10 @@ from .routes.config import router as config_router
 from .routes.fs import router as fs_router
 from .routes.images import router as images_router
 from .routes.pages import router as pages_router
-from .routes.projects import router as projects_router
+from .routes.projects_batch import router as projects_batch_router
+from .routes.projects_lifecycle import router as projects_lifecycle_router
+from .routes.projects_reference import router as projects_reference_router
+from .routes.projects_rework import router as projects_rework_router
 from .tasks import BatchTaskManager, TaskManager
 
 logger = logging.getLogger(__name__)
@@ -71,11 +74,14 @@ def create_app(root: Path | None = None) -> FastAPI:
     # root 为 None 时尝试从用户配置恢复（无 --root 启动场景）
     resolved_root = _resolve_initial_root(root)
     app.state.root = resolved_root
-    app.state.task_manager = TaskManager(max_workers=2)
+    # S2-9：max_workers 从配置读取，不再硬编码
+    cfg = load_config()
+    app.state.task_manager = TaskManager(max_workers=cfg.task_max_workers)
     # V1.1：BatchTaskManager 包装 TaskManager 提供批量任务队列
-    # max_workers 默认 2，与 TaskManager 一致；配置化留给后续 Task
     app.state.batch_task_manager = BatchTaskManager(
-        app.state.task_manager, max_workers=2
+        app.state.task_manager,
+        max_workers=cfg.task_max_workers,
+        poll_interval=cfg.batch_poll_interval,
     )
 
     # 模板引擎：Jinja2 渲染 HTML 页面（Task 4 起使用）
@@ -110,10 +116,12 @@ def _resolve_initial_root(root: Path | None) -> Path | None:
 def _register_routes(app: FastAPI) -> None:
     """注册应用路由。
 
-    路由注册顺序敏感：projects_router 含 `/{leaf:path}` 贪婪路由，会吞掉
-    `/api/projects/{leaf}/images/...` 与 `/api/projects/{leaf}/blocks/...`
-    等更具体的路径，因此 images_router / blocks_router 必须先于
-    projects_router 注册，让 Starlette 优先匹配具体路由。
+    路由注册顺序敏感：projects 子路由器中 projects_lifecycle_router 含
+    `/{leaf:path}` 贪婪路由，会吞掉 `/api/projects/{leaf}/images/...` 与
+    `/api/projects/{leaf}/blocks/...` 等更具体的路径，因此 images_router /
+    blocks_router 必须先于 projects_lifecycle_router 注册；projects 4 个子
+    路由器中 lifecycle 必须最后注册，让 batch / rework / reference 子模块的
+    具体子路径优先匹配。
 
     - /api/health：健康检查
     - fs_router：文件系统浏览 API（Task 1，无 root 启动模式下选择目录）
@@ -121,7 +129,10 @@ def _register_routes(app: FastAPI) -> None:
     - pages_router：HTML 页面路由（/ /projects/{leaf}；v1.1.5 日志改为 API + 弹窗）
     - images_router：图像预览 API（Task 6，bbox 叠加预览图）
     - blocks_router：块编辑 API（Task 7）
-    - projects_router：项目 JSON API（/api/projects[/] 与 /api/projects/{leaf}）
+    - projects_batch_router：批量任务 API（/api/projects/batch/...）
+    - projects_rework_router：单图重做 API（reextract / reocr / retranslate / translate-only / embed-only）
+    - projects_reference_router：无字版关联 API（reference-candidates / reference-project）
+    - projects_lifecycle_router：项目生命周期 API（列表/详情/启动/中止/恢复/删除/进度/开关/日志/目录）
     """
     app.include_router(fs_router)
     app.include_router(config_router)
@@ -129,7 +140,11 @@ def _register_routes(app: FastAPI) -> None:
     # 具体子路径路由先于 projects_router 的 {leaf:path} 贪婪匹配注册
     app.include_router(images_router)
     app.include_router(blocks_router)
-    app.include_router(projects_router)
+    # projects 子路由器：具体子路径先于 lifecycle 的 {leaf:path} 贪婪匹配注册
+    app.include_router(projects_batch_router)
+    app.include_router(projects_rework_router)
+    app.include_router(projects_reference_router)
+    app.include_router(projects_lifecycle_router)
 
     @app.get("/api/health")
     def health_check() -> dict:

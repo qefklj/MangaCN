@@ -511,7 +511,7 @@ def test_post_reocr_success_updates_block_text(client, test_root, monkeypatch):
     fake_ocr = MagicMock()
     fake_ocr.recognize = MagicMock(return_value="新识别文本")
     monkeypatch.setattr(
-        "manga_translator.web.routes.projects.get_detector_and_ocr",
+        "manga_translator.web.routes.projects_rework.get_detector_and_ocr",
         lambda: (None, fake_ocr),
     )
 
@@ -540,7 +540,7 @@ def test_post_retranslate_success_updates_block_translation(client, test_root, m
     # S2-4：create_translator 现在用 with 语法，需配置 __enter__ 返回自身
     fake_translator.__enter__.return_value = fake_translator
     monkeypatch.setattr(
-        "manga_translator.web.routes.projects.create_translator",
+        "manga_translator.web.routes.projects_rework.create_translator",
         lambda cfg: fake_translator,
     )
 
@@ -624,18 +624,31 @@ def test_progress_error_detail_none_when_not_failed(client, test_root):
 def test_is_running_check_uses_depends_not_manual():
     """S1-6：is_running 检查应通过 Depends 注入，不再手动 if 检查。
 
-    验证方式：projects.py 与 blocks.py 源码中不应再有
-    'if task_manager.is_running(leaf_path):' 模式（手动检查）。
+    验证方式：projects 4 个子模块（batch/lifecycle/rework/reference）与
+    blocks.py 源码中不应再有 'if task_manager.is_running(leaf_path):' 模式
+    （手动检查）。
     """
     import inspect
-    from manga_translator.web.routes import projects, blocks
+    from manga_translator.web.routes import (
+        blocks,
+        projects_batch,
+        projects_lifecycle,
+        projects_reference,
+        projects_rework,
+    )
 
-    projects_source = inspect.getsource(projects)
     blocks_source = inspect.getsource(blocks)
+    projects_sources = {
+        "projects_batch": inspect.getsource(projects_batch),
+        "projects_lifecycle": inspect.getsource(projects_lifecycle),
+        "projects_reference": inspect.getsource(projects_reference),
+        "projects_rework": inspect.getsource(projects_rework),
+    }
 
     # 不应再有手动 is_running 检查
-    assert "if task_manager.is_running(leaf_path):" not in projects_source, \
-        "projects.py 不应再有手动 is_running 检查，应改用 Depends"
+    for name, source in projects_sources.items():
+        assert "if task_manager.is_running(leaf_path):" not in source, \
+            f"{name}.py 不应再有手动 is_running 检查，应改用 Depends"
     assert "if task_manager.is_running(leaf_path):" not in blocks_source, \
         "blocks.py 不应再有手动 is_running 检查，应改用 Depends"
 

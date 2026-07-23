@@ -217,11 +217,11 @@ def test_reextract_single_image_returns_200(client, extracted_project, monkeypat
         orientation=ORIENTATION_HORIZONTAL,
     )]
     monkeypatch.setattr(
-        "manga_translator.web.routes.projects.get_detector_and_ocr",
+        "manga_translator.web.routes.projects_rework.get_detector_and_ocr",
         lambda: (MagicMock(), MagicMock()),
     )
     monkeypatch.setattr(
-        "manga_translator.web.routes.projects.reextract_image",
+        "manga_translator.web.routes.projects_rework.reextract_image",
         lambda proj, img_path, det, ocr, **kw: proj,
     )
 
@@ -238,11 +238,11 @@ def test_reextract_single_image_returns_200(client, extracted_project, monkeypat
 def test_reextract_all_images_returns_200(client, extracted_project, monkeypatch):
     """POST /api/projects/{leaf}/reextract with all=true 返回 200。"""
     monkeypatch.setattr(
-        "manga_translator.web.routes.projects.get_detector_and_ocr",
+        "manga_translator.web.routes.projects_rework.get_detector_and_ocr",
         lambda: (MagicMock(), MagicMock()),
     )
     monkeypatch.setattr(
-        "manga_translator.web.routes.projects.reextract_all_images",
+        "manga_translator.web.routes.projects_rework.reextract_all_images",
         lambda proj, det, ocr, **kw: proj,
     )
 
