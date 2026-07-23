@@ -260,6 +260,18 @@ class OllamaTranslator:
             logger.warning("Ollama 不可达: %s", e)
             return False
 
+    def list_models(self) -> list[str]:
+        """获取 Ollama 可用模型列表。
+
+        S2-7：供 config.py 的 ollama-models / test-translation-backend 端点复用，
+        消除路由层直接调用 httpx.get 的需求。失败抛 httpx.HTTPError 由调用方捕获。
+        """
+        resp = self._ensure_client().get(
+            f"{self._url}/api/tags", timeout=self._health_check_timeout
+        )
+        resp.raise_for_status()
+        return [m.get("name", "") for m in resp.json().get("models", [])]
+
     def translate_batch(
         self,
         chunk: Chunk,

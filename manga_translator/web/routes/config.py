@@ -375,13 +375,18 @@ def test_ollama(payload: OllamaTestRequest) -> OllamaTestResponse:
 
     只返回 ok 与 message，不返回 models 列表。models 改由
     /config/ollama-models 单独获取，避免测试连接时显示臃肿。
+
+    S2-7：复用 OllamaTranslator.health_check()，消除路由层直接 httpx.get。
     """
+    cfg = load_config()
     try:
-        resp = httpx.get(
-            f"{payload.url}/api/tags", timeout=load_config().http_timeout
-        )
-        resp.raise_for_status()
-        return OllamaTestResponse(ok=True, message="连接成功")
+        with OllamaTranslator(
+            ollama_url=payload.url, health_check_timeout=cfg.http_timeout
+        ) as translator:
+            ok = translator.health_check()
+        if ok:
+            return OllamaTestResponse(ok=True, message="连接成功")
+        return OllamaTestResponse(ok=False, message="连接失败：服务返回非 200")
     except (httpx.HTTPError, OSError) as e:
         return OllamaTestResponse(
             ok=False, message=f"连接失败：{type(e).__name__}: {e}"
@@ -394,12 +399,15 @@ def list_ollama_models(url: str) -> OllamaModelsResponse:
 
     与 test-ollama 分离：test-ollama 只验证连通性（轻量），
     本端点额外返回 models 列表（供下拉填充）。
+
+    S2-7：复用 OllamaTranslator.list_models()，消除路由层直接 httpx.get。
     """
+    cfg = load_config()
     try:
-        resp = httpx.get(f"{url}/api/tags", timeout=load_config().http_timeout)
-        resp.raise_for_status()
-        data = resp.json()
-        models = [m.get("name", "") for m in data.get("models", [])]
+        with OllamaTranslator(
+            ollama_url=url, health_check_timeout=cfg.http_timeout
+        ) as translator:
+            models = translator.list_models()
         return OllamaModelsResponse(ok=True, models=models)
     except (httpx.HTTPError, OSError) as e:
         return OllamaModelsResponse(ok=False, error=f"{type(e).__name__}: {e}")
@@ -469,9 +477,11 @@ def test_translation_backend(
     try:
         if backend == "ollama":
             url = (payload.ollama_url or "http://localhost:11434").rstrip("/")
-            resp = httpx.get(f"{url}/api/tags", timeout=load_config().http_timeout)
-            resp.raise_for_status()
-            models = [m.get("name", "") for m in resp.json().get("models", [])]
+            cfg = load_config()
+            with OllamaTranslator(
+                ollama_url=url, health_check_timeout=cfg.http_timeout
+            ) as translator:
+                models = translator.list_models()
             return TranslationBackendTestResponse(ok=True, models=models)
 
         # OpenAI 兼容 API
@@ -479,16 +489,13 @@ def test_translation_backend(
         if not api_key:
             return TranslationBackendTestResponse(ok=False, error="API Key 未配置")
 
-        translator = OpenAICompatibleTranslator(
+        with OpenAICompatibleTranslator(
             backend=backend,
             api_key=api_key,
             api_base_url=payload.api_base_url or "",
             api_model=payload.api_model or "",
-        )
-        try:
+        ) as translator:
             ok = translator.health_check()
-        finally:
-            translator.close()
 
         if ok:
             return TranslationBackendTestResponse(ok=True)

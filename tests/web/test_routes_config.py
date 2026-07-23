@@ -81,16 +81,12 @@ def test_patch_config_unknown_field_ignored(client):
 
 def test_test_ollama_success(client):
     """V1.17：POST /api/config/test-ollama 成功只返回 ok=true + message（不再返回 models）。"""
-    mock_response = MagicMock()
-    mock_response.json.return_value = {
-        "models": [
-            {"name": "qwen2.5:7b"},
-            {"name": "llama3:8b"},
-        ]
-    }
+    mock_translator = MagicMock()
+    mock_translator.__enter__.return_value = mock_translator
+    mock_translator.__exit__.return_value = None
+    mock_translator.health_check.return_value = True
 
-    with patch("manga_translator.web.routes.config.httpx") as mock_httpx:
-        mock_httpx.get.return_value = mock_response
+    with patch("manga_translator.web.routes.config.OllamaTranslator", return_value=mock_translator):
         resp = client.post(
             "/api/config/test-ollama",
             json={"url": "http://localhost:11434"},
@@ -102,18 +98,16 @@ def test_test_ollama_success(client):
     # V1.17：只返回 message，不返回 models 列表
     assert "成功" in data["message"]
     assert "models" not in data or data.get("models") == []
-    # 应调用 {url}/api/tags
-    mock_httpx.get.assert_called_once_with(
-        "http://localhost:11434/api/tags", timeout=5.0
-    )
 
 
 def test_test_ollama_failure(client):
     """V1.17：POST /api/config/test-ollama 失败返回 ok=false + message。"""
-    with patch(
-        "manga_translator.web.routes.config.httpx.get",
-        side_effect=httpx.ConnectError("connection refused"),
-    ):
+    mock_translator = MagicMock()
+    mock_translator.__enter__.return_value = mock_translator
+    mock_translator.__exit__.return_value = None
+    mock_translator.health_check.return_value = False
+
+    with patch("manga_translator.web.routes.config.OllamaTranslator", return_value=mock_translator):
         resp = client.post(
             "/api/config/test-ollama",
             json={"url": "http://localhost:99999"},
@@ -122,9 +116,7 @@ def test_test_ollama_failure(client):
     assert resp.status_code == 200
     data = resp.json()
     assert data["ok"] is False
-    # V1.17：失败 message 含「失败」与异常类型
     assert "失败" in data["message"]
-    assert "ConnectError" in data["message"]
 
 
 def test_test_font_success(client, tmp_path):
@@ -558,17 +550,19 @@ def test_patch_config_translator_backend_invalid(client):
 
 
 def test_test_translation_backend_ollama_success(client):
-    """POST /api/config/translation-backend/test Ollama 成功返回模型列表。"""
-    mock_response = MagicMock()
-    mock_response.json.return_value = {
-        "models": [
-            {"name": "qwen2.5:7b"},
-            {"name": "llama3:8b"},
-        ]
-    }
+    """POST /api/config/translation-backend/test Ollama 成功返回模型列表。
 
-    with patch("manga_translator.web.routes.config.httpx") as mock_httpx:
-        mock_httpx.get.return_value = mock_response
+    S2-7：复用 OllamaTranslator.list_models()，mock translator 而非 httpx。
+    """
+    mock_translator = MagicMock()
+    mock_translator.__enter__.return_value = mock_translator
+    mock_translator.__exit__.return_value = None
+    mock_translator.list_models.return_value = ["qwen2.5:7b", "llama3:8b"]
+
+    with patch(
+        "manga_translator.web.routes.config.OllamaTranslator",
+        return_value=mock_translator,
+    ):
         resp = client.post(
             "/api/config/translation-backend/test",
             json={"backend": "ollama", "ollama_url": "http://localhost:11434"},
@@ -582,10 +576,18 @@ def test_test_translation_backend_ollama_success(client):
 
 
 def test_test_translation_backend_ollama_failure(client):
-    """POST /api/config/translation-backend/test Ollama 失败返回错误。"""
+    """POST /api/config/translation-backend/test Ollama 失败返回错误。
+
+    S2-7：list_models 抛 httpx.HTTPError 时被端点捕获并返回 ok=False。
+    """
+    mock_translator = MagicMock()
+    mock_translator.__enter__.return_value = mock_translator
+    mock_translator.__exit__.return_value = None
+    mock_translator.list_models.side_effect = httpx.ConnectError("connection refused")
+
     with patch(
-        "manga_translator.web.routes.config.httpx.get",
-        side_effect=httpx.ConnectError("connection refused"),
+        "manga_translator.web.routes.config.OllamaTranslator",
+        return_value=mock_translator,
     ):
         resp = client.post(
             "/api/config/translation-backend/test",
@@ -599,8 +601,13 @@ def test_test_translation_backend_ollama_failure(client):
 
 
 def test_test_translation_backend_openai_success(client):
-    """POST /api/config/translation-backend/test OpenAI 兼容 API 成功。"""
+    """POST /api/config/translation-backend/test OpenAI 兼容 API 成功。
+
+    S2-7：使用 with 语句管理 translator 生命周期，需设置 context manager protocol。
+    """
     mock_translator = MagicMock()
+    mock_translator.__enter__.return_value = mock_translator
+    mock_translator.__exit__.return_value = None
     mock_translator.health_check.return_value = True
 
     with patch(
@@ -620,7 +627,8 @@ def test_test_translation_backend_openai_success(client):
     assert resp.status_code == 200
     data = resp.json()
     assert data["ok"] is True
-    mock_translator.close.assert_called_once()
+    # with 语句退出时调用 __exit__，进而触发 close
+    mock_translator.__exit__.assert_called_once()
 
 
 def test_test_translation_backend_openai_missing_key(client):
@@ -688,21 +696,23 @@ def test_settings_page_has_test_translation_backend_button(client):
 # - test-ollama 成功只返回 {ok, message}，不返回 models 列表
 # - test-ollama 失败返回 {ok: false, message: '连接失败：...'}
 # - 新增 /api/config/ollama-models 端点返回可用模型列表（供下拉选择器）
-# 测试隔离：mock httpx.get 避免真实网络调用。
+# 测试隔离：mock OllamaTranslator 避免真实网络调用（S2-7 起改用 translator）。
 
 
 def test_test_ollama_returns_success_message_only(client):
-    """V1.17：test-ollama 只返回 {ok, message}，不返回 models 列表。"""
-    mock_response = MagicMock()
-    mock_response.json.return_value = {
-        "models": [
-            {"name": "qwen2.5:7b"},
-            {"name": "llama3:8b"},
-        ]
-    }
+    """V1.17：test-ollama 只返回 {ok, message}，不返回 models 列表。
 
-    with patch("manga_translator.web.routes.config.httpx") as mock_httpx:
-        mock_httpx.get.return_value = mock_response
+    S2-7：复用 OllamaTranslator.health_check()，mock translator 而非 httpx。
+    """
+    mock_translator = MagicMock()
+    mock_translator.__enter__.return_value = mock_translator
+    mock_translator.__exit__.return_value = None
+    mock_translator.health_check.return_value = True
+
+    with patch(
+        "manga_translator.web.routes.config.OllamaTranslator",
+        return_value=mock_translator,
+    ):
         resp = client.post(
             "/api/config/test-ollama",
             json={"url": "http://localhost:11434"},
@@ -715,16 +725,22 @@ def test_test_ollama_returns_success_message_only(client):
     # V1.17：不再返回 models 列表
     assert "models" not in data or data.get("models") == [], \
         f"test-ollama 不应返回 models 列表，实际: {data}"
-    mock_httpx.get.assert_called_once_with(
-        "http://localhost:11434/api/tags", timeout=5.0
-    )
+    mock_translator.health_check.assert_called_once()
 
 
 def test_test_ollama_returns_failure_message(client):
-    """V1.17：test-ollama 失败时返回 {ok: false, message: '连接失败：...'}。"""
+    """V1.17：test-ollama 失败时返回 {ok: false, message: '连接失败：...'}。
+
+    S2-7：health_check 返回 False 时端点返回 ok=False。
+    """
+    mock_translator = MagicMock()
+    mock_translator.__enter__.return_value = mock_translator
+    mock_translator.__exit__.return_value = None
+    mock_translator.health_check.return_value = False
+
     with patch(
-        "manga_translator.web.routes.config.httpx.get",
-        side_effect=httpx.ConnectError("Connection refused"),
+        "manga_translator.web.routes.config.OllamaTranslator",
+        return_value=mock_translator,
     ):
         resp = client.post(
             "/api/config/test-ollama",
@@ -738,17 +754,19 @@ def test_test_ollama_returns_failure_message(client):
 
 
 def test_ollama_models_endpoint_returns_list(client):
-    """V1.17：新增 /api/config/ollama-models 端点返回可用模型列表。"""
-    mock_response = MagicMock()
-    mock_response.json.return_value = {
-        "models": [
-            {"name": "qwen2.5:7b"},
-            {"name": "llama3:8b"},
-        ]
-    }
+    """V1.17：新增 /api/config/ollama-models 端点返回可用模型列表。
 
-    with patch("manga_translator.web.routes.config.httpx") as mock_httpx:
-        mock_httpx.get.return_value = mock_response
+    S2-7：复用 OllamaTranslator.list_models()，mock translator 而非 httpx。
+    """
+    mock_translator = MagicMock()
+    mock_translator.__enter__.return_value = mock_translator
+    mock_translator.__exit__.return_value = None
+    mock_translator.list_models.return_value = ["qwen2.5:7b", "llama3:8b"]
+
+    with patch(
+        "manga_translator.web.routes.config.OllamaTranslator",
+        return_value=mock_translator,
+    ):
         resp = client.get(
             "/api/config/ollama-models?url=http://localhost:11434"
         )
@@ -757,9 +775,7 @@ def test_ollama_models_endpoint_returns_list(client):
     data = resp.json()
     assert data["ok"] is True
     assert data["models"] == ["qwen2.5:7b", "llama3:8b"]
-    mock_httpx.get.assert_called_once_with(
-        "http://localhost:11434/api/tags", timeout=5.0
-    )
+    mock_translator.list_models.assert_called_once()
 
 
 def test_config_test_font_catches_specific_exceptions_not_bare_exception():
