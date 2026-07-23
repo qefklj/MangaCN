@@ -117,6 +117,8 @@ class TaskStatus:
     """单个叶子文件夹的任务状态。
 
     progress 字段持有独立 ProgressTracker 实例，供进度轮询 API 读取。
+    V1.17 新增 error_detail：失败时存储原始异常 message（str(e) 全文），
+    供前端错误分类弹窗使用；成功/未启动时为 None。
     """
 
     leaf: Path
@@ -125,6 +127,7 @@ class TaskStatus:
     started_at: str | None = None
     finished_at: str | None = None
     error: str | None = None
+    error_detail: str | None = None  # V1.17：原始异常 message，供前端错误分类
     progress: ProgressTracker = field(default_factory=ProgressTracker)
     cancel_event: threading.Event = field(default_factory=threading.Event)
     future: Any = field(default=None, compare=False, repr=False)
@@ -314,9 +317,11 @@ class TaskManager:
                 logger.warning("保存 cancelled 状态失败 %s: %s", leaf, save_err)
         except (MangaTranslatorError, ProjectIOError, ProjectCorruptedError) as e:
             # 捕获具体业务异常：避免吞未预期错误，同时记入 status.error 供前端展示
+            # V1.17：error_detail 存储原始 str(e)，供前端按关键词分类弹窗
             logger.exception("流水线执行失败: %s", e)
             status.status = "failed"
             status.error = f"{type(e).__name__}: {e}"
+            status.error_detail = str(e)
             # V1.16：保存项目失败状态，确保项目列表仍可见
             try:
                 proj = load_project(leaf)
@@ -399,6 +404,7 @@ class TaskManager:
             logger.exception("嵌字执行失败: %s", e)
             status.status = "failed"
             status.error = f"{type(e).__name__}: {e}"
+            status.error_detail = str(e)
             # V1.16：保存项目失败状态，确保项目列表仍可见
             try:
                 proj = load_project(leaf)

@@ -29,3 +29,23 @@ def test_clear_status_idempotent_for_missing_task():
     tm.clear_status(leaf)
 
     assert leaf not in tm._tasks
+
+
+def test_task_status_stores_error_detail_on_failure():
+    """V1.17：TaskStatus 失败时存储 error_detail（原始异常 message）。"""
+    from pathlib import Path
+    from manga_translator.web.tasks import TaskStatus
+    status = TaskStatus(leaf=Path("/tmp/test"))
+    status.status = "failed"
+    status.error = "MangaTranslatorError: 上下文超限"
+    status.error_detail = "context length exceeded: 4096 > 2048"
+    assert status.error_detail == "context length exceeded: 4096 > 2048"
+    assert status.status == "failed"
+
+
+def test_task_status_error_detail_defaults_none():
+    """V1.17：TaskStatus.error_detail 默认 None，向后兼容。"""
+    from pathlib import Path
+    from manga_translator.web.tasks import TaskStatus
+    status = TaskStatus(leaf=Path("/tmp/test"))
+    assert status.error_detail is None
