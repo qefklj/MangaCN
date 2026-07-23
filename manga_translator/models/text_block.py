@@ -44,6 +44,13 @@ class TextBlock:
 
     id 全局唯一，格式 blk_{image_idx}_{block_idx:03d}，便于排序与翻译回填。
     bbox 为像素坐标 (x1, y1, x2, y2)，左上角原点。
+
+    embed_bbox 用于嵌字阶段：当用户在校对界面手动调整了文字块覆盖区域时，
+    把调整后的 bbox 持久化到 embed_bbox 而非覆盖原 bbox，既保留原始 OCR 区域
+    用于复跑，又让嵌字按用户校正后的位置渲染。
+
+    font_path 用于块级字体覆盖：若非 None，嵌字使用该字体而非全局 font_path，
+    支持同一项目内混排多种字体（如对白用宋体、标题用黑体）。
     """
 
     id: str
@@ -55,11 +62,17 @@ class TextBlock:
     status: str = STATUS_EXTRACTED
     error: str | None = None
     chunk_id: int | None = None
+    # 嵌字时使用的覆盖 bbox；None 表示沿用原 bbox，避免覆盖 OCR 原始区域
+    embed_bbox: tuple[float, float, float, float] | None = None
+    # 块级字体路径；None 表示继承全局 font_path
+    font_path: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        """序列化为可 JSON 化的 dict（bbox 转 list）。"""
+        """序列化为可 JSON 化的 dict（bbox / embed_bbox 转 list）。"""
         d = asdict(self)
         d["bbox"] = list(self.bbox)
+        if self.embed_bbox is not None:
+            d["embed_bbox"] = list(self.embed_bbox)
         return d
 
     @classmethod
@@ -68,6 +81,10 @@ class TextBlock:
         bbox = data.get("bbox")
         if isinstance(bbox, list):
             bbox = tuple(bbox)
+        # embed_bbox 同样兼容 list / tuple，旧 project.json 无该字段时为 None
+        embed_bbox = data.get("embed_bbox")
+        if isinstance(embed_bbox, list):
+            embed_bbox = tuple(embed_bbox)
         return cls(
             id=data["id"],
             image_path=data["image_path"],
@@ -78,6 +95,8 @@ class TextBlock:
             status=data.get("status", STATUS_EXTRACTED),
             error=data.get("error"),
             chunk_id=data.get("chunk_id"),
+            embed_bbox=embed_bbox,
+            font_path=data.get("font_path"),
         )
 
     @property

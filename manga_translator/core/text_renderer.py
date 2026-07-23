@@ -10,12 +10,11 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Sequence
-
+import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from ..exceptions import FontLoadError
-from ..models.text_block import ORIENTATION_HORIZONTAL, ORIENTATION_VERTICAL
+from ..models.text_block import ORIENTATION_VERTICAL
 
 logger = logging.getLogger(__name__)
 
@@ -37,13 +36,27 @@ class TextRenderer:
     """CJK 文字渲染器。
 
     字体在构造时加载一次，进程内复用。
+
+    V1.16 新增描边支持：通过 stroke_width / stroke_color 在构造时配置，
+    PIL draw.text() 的 stroke_width 会让文字向外扩展 stroke_width 像素，
+    故 _fit_horizontal / _fit_vertical 在自适应字号计算可用宽高时扣除
+    2 * stroke_width，避免描边溢出 bbox。
     """
 
-    def __init__(self, font_path: str | Path):
+    def __init__(
+        self,
+        font_path: str | Path,
+        stroke_width: int = 0,
+        stroke_color: tuple[int, int, int] = (255, 255, 255),
+    ):
         self._font_path = Path(font_path)
         if not self._font_path.exists():
             raise FontLoadError(f"字体文件不存在: {self._font_path}")
         self._font_cache: dict[int, ImageFont.FreeTypeFont] = {}
+        # 描边参数：stroke_width=0 表示不描边（向后兼容旧调用方）
+        # stroke_color 默认白色，搭配黑色文字形成「黑字白边」黑白双层效果
+        self._stroke_width = max(0, int(stroke_width))
+        self._stroke_color = stroke_color
 
     def _get_font(self, size: int) -> ImageFont.FreeTypeFont:
         """按字号获取字体（带缓存）。"""
@@ -60,13 +73,19 @@ class TextRenderer:
         bbox: tuple[int, int, int, int],
         text: str,
         orientation: str,
+        text_color: tuple[int, int, int] | None = None,
     ) -> Image.Image:
-        """在 image 的 bbox 区域渲染 text，返回新图像。"""
+        """在 image 的 bbox 区域渲染 text，返回新图像。
+
+        Args:
+            text_color: 文字颜色（RGB）。None 时使用默认黑色。
+        """
         if not text:
             return image.copy()
 
         img = image.convert("RGB").copy()
         draw = ImageDraw.Draw(img)
+        fill_color = text_color if text_color is not None else (0, 0, 0)
 
         x1, y1, x2, y2 = bbox
         width = x2 - x1
@@ -77,8 +96,11 @@ class TextRenderer:
 
         pad_w = int(width * PADDING_RATIO)
         pad_h = int(height * PADDING_RATIO)
-        avail_w = max(1, width - 2 * pad_w)
-        avail_h = max(1, height - 2 * pad_h)
+        # V1.16：描边会向外扩展 stroke_width 像素，左右/上下各扩一处，
+        # 故可用宽高再减去 2 * stroke_width 避免描边溢出 bbox 边界
+        stroke_pad = 2 * self._stroke_width
+        avail_w = max(1, width - 2 * pad_w - stroke_pad)
+        avail_h = max(1, height - 2 * pad_h - stroke_pad)
 
         if orientation == ORIENTATION_VERTICAL:
             font_size, layout = self._fit_vertical(text, avail_w, avail_h)
@@ -100,9 +122,9 @@ class TextRenderer:
         font = self._get_font(font_size)
         # 绘制（layout 为相对坐标，需平移到 bbox 内并居中）
         if orientation == ORIENTATION_VERTICAL:
-            self._draw_vertical(draw, layout, font, x1, y1, pad_w, pad_h, avail_w, avail_h, font_size)
+            self._draw_vertical(draw, layout, font, x1, y1, pad_w, pad_h, avail_w, avail_h, font_size, fill_color)
         else:
-            self._draw_horizontal(draw, layout, font, x1, y1, pad_w, pad_h, avail_w, avail_h, font_size)
+            self._draw_horizontal(draw, layout, font, x1, y1, pad_w, pad_h, avail_w, avail_h, font_size, fill_color)
 
         return img
 
@@ -167,6 +189,7 @@ class TextRenderer:
         pad_w: int, pad_h: int,
         avail_w: int, avail_h: int,
         font_size: int,
+        fill_color: tuple[int, int, int],
     ) -> None:
         """绘制横排文字，在 bbox 内居中。"""
         line_height = int(font_size * LINE_SPACING_RATIO)
@@ -174,11 +197,20 @@ class TextRenderer:
         # 居中起点
         start_y = y1 + pad_h + (avail_h - total_h) // 2
 
+        # V1.16：描边偏移，让文字主体相对描边居中
+        # PIL draw.text 的 stroke_width 向外扩展，故绘制位置需补 stroke_width
+        # 偏移使整个「文字+描边」组合在 bbox 内居中
+        stroke_offset = self._stroke_width
+        text_kwargs: dict = {"font": font, "fill": fill_color}
+        if self._stroke_width > 0:
+            text_kwargs["stroke_width"] = self._stroke_width
+            text_kwargs["stroke_fill"] = self._stroke_color
+
         for i, line in enumerate(lines):
             line_w = self._text_width(font, line)
-            start_x = x1 + pad_w + (avail_w - line_w) // 2
-            y = start_y + i * line_height
-            draw.text((start_x, y), line, font=font, fill=(0, 0, 0))
+            start_x = x1 + pad_w + (avail_w - line_w) // 2 + stroke_offset
+            y = start_y + i * line_height + stroke_offset
+            draw.text((start_x, y), line, **text_kwargs)
 
     # ---- 竖排 ----
 
@@ -251,6 +283,7 @@ class TextRenderer:
         pad_w: int, pad_h: int,
         avail_w: int, avail_h: int,
         font_size: int,
+        fill_color: tuple[int, int, int],
     ) -> None:
         """绘制竖排文字：列从右到左，每列从上到下，整体居中。"""
         col_width = font_size
@@ -259,17 +292,95 @@ class TextRenderer:
         # 列居中起点（最右列的 x 坐标）
         start_x = x1 + pad_w + (avail_w - total_w) // 2 + col_width * (len(columns) - 1)
 
+        # V1.16：描边偏移，与横排保持一致的居中策略
+        stroke_offset = self._stroke_width
+        text_kwargs: dict = {"font": font, "fill": fill_color}
+        if self._stroke_width > 0:
+            text_kwargs["stroke_width"] = self._stroke_width
+            text_kwargs["stroke_fill"] = self._stroke_color
+
         for col_idx, col in enumerate(columns):
             col_h = char_height * len(col)
             start_y = y1 + pad_h + (avail_h - col_h) // 2
             x = start_x - col_idx * col_width
             for ch_idx, ch in enumerate(col):
-                y = start_y + ch_idx * char_height
+                y = start_y + ch_idx * char_height + stroke_offset
                 # 单字居中到列宽
                 ch_w = self._text_width(font, ch)
-                draw.text((x + (col_width - ch_w) // 2, y), ch, font=font, fill=(0, 0, 0))
+                draw.text((x + (col_width - ch_w) // 2 + stroke_offset, y), ch, **text_kwargs)
 
     # ---- 工具 ----
+
+    @staticmethod
+    def _extract_text_color(
+        image: Image.Image,
+        bbox: tuple[int, int, int, int],
+    ) -> tuple[int, int, int]:
+        """从原图 bbox 区域提取文字主色调，排除浅色背景。
+
+        使用 k-means（k=3）对非背景像素聚类，选择最大的非浅色聚类作为文字颜色；
+        若区域过小、像素不足或计算失败则回退黑色。
+        """
+        x1, y1, x2, y2 = bbox
+        width, height = image.size
+        x1 = max(0, min(x1, width))
+        x2 = max(0, min(x2, width))
+        y1 = max(0, min(y1, height))
+        y2 = max(0, min(y2, height))
+
+        if x2 <= x1 or y2 <= y1:
+            return (0, 0, 0)
+
+        try:
+            crop = image.crop((x1, y1, x2, y2)).convert("RGB")
+            arr = np.array(crop, dtype=np.float32)
+        except (OSError, ValueError):
+            return (0, 0, 0)
+
+        pixels = arr.reshape(-1, 3)
+        # 排除白色/浅色背景：三通道均 > 220 视为背景
+        min_channels = pixels.min(axis=1)
+        non_bg = pixels[min_channels <= 220]
+
+        if len(non_bg) < 10:
+            return (0, 0, 0)
+
+        # 降采样以加速并保持确定性
+        sample = non_bg
+        if len(non_bg) > 10000:
+            step = len(non_bg) // 10000
+            sample = non_bg[::step]
+
+        k = 3
+        # 确定性初始化：均匀分布的 k 个样本点
+        init_indices = np.linspace(0, len(sample) - 1, k, dtype=int)
+        centroids = sample[init_indices].copy()
+
+        for _ in range(20):
+            distances = np.linalg.norm(sample[:, np.newaxis] - centroids, axis=2)
+            labels = np.argmin(distances, axis=1)
+            new_centroids = np.array([
+                sample[labels == i].mean(axis=0) if np.any(labels == i) else centroids[i]
+                for i in range(k)
+            ])
+            if np.allclose(centroids, new_centroids, atol=1e-3):
+                break
+            centroids = new_centroids
+
+        # 统计每个聚类大小
+        counts = np.bincount(labels, minlength=k)
+        # 优先选择非浅色的最大聚类（亮度均值 < 200）
+        brightness = centroids.mean(axis=1)
+        dark_mask = brightness < 200
+        if np.any(dark_mask):
+            # 仅考虑非浅色聚类
+            masked_counts = counts * dark_mask
+            chosen = int(np.argmax(masked_counts))
+        else:
+            chosen = int(np.argmax(counts))
+
+        color = tuple(max(0, min(255, int(v))) for v in centroids[chosen])
+        return color  # type: ignore[return-value]
 
     @staticmethod
     def _text_width(font: ImageFont.FreeTypeFont, text: str) -> int:
@@ -286,7 +397,14 @@ def render_text(
     text: str,
     orientation: str,
     font_path: str | Path,
+    text_color: tuple[int, int, int] | None = None,
+    stroke_width: int = 0,
+    stroke_color: tuple[int, int, int] = (255, 255, 255),
 ) -> Image.Image:
-    """便利函数：在 image 的 bbox 渲染 text。"""
-    renderer = TextRenderer(font_path)
-    return renderer.render(image, bbox, text, orientation)
+    """便利函数：在 image 的 bbox 渲染 text。
+
+    V1.16：新增 stroke_width / stroke_color 透传给 TextRenderer 构造函数，
+    默认 stroke_width=0 不描边，向后兼容旧调用方。
+    """
+    renderer = TextRenderer(font_path, stroke_width=stroke_width, stroke_color=stroke_color)
+    return renderer.render(image, bbox, text, orientation, text_color=text_color)

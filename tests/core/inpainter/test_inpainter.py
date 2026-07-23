@@ -1,7 +1,7 @@
 """测试修复后端：white 实现 + 工厂 + 懒导入。
 
-Phase 2 已注册四个后端：white / lama_mpe / lama_large / manga。
-工厂使用函数注册表 + 懒导入，未安装 onnxruntime/torch 时 import 工厂不报错。
+已注册三个后端：white / lama_mpe / lama_large。
+工厂使用函数注册表 + 懒导入，未安装 onnxruntime 时 import 工厂不报错。
 """
 from __future__ import annotations
 
@@ -15,7 +15,6 @@ from PIL import Image
 from manga_translator.core.inpainter import (
     NAME_LAMA_LARGE,
     NAME_LAMA_MPE,
-    NAME_MANGA,
     NAME_WHITE,
     WhiteFillInpainter,
     available_backends,
@@ -115,20 +114,18 @@ def test_create_inpainter_unknown():
 
 
 def test_available_backends_phase2():
-    """Phase 2 四后端全部可用。"""
+    """三个后端全部可用。"""
     backends = available_backends()
     assert NAME_WHITE in backends
     assert NAME_LAMA_MPE in backends
     assert NAME_LAMA_LARGE in backends
-    assert NAME_MANGA in backends
-    assert len(backends) == 4
+    assert len(backends) == 3
 
 
 def test_is_supported():
     assert is_supported(NAME_WHITE)
     assert is_supported(NAME_LAMA_MPE)
     assert is_supported(NAME_LAMA_LARGE)
-    assert is_supported(NAME_MANGA)
     assert not is_supported("nonexistent")
 
 
@@ -151,7 +148,7 @@ def test_backends_registry_uses_lazy_factory_functions():
 
 
 def test_import_factory_does_not_load_optional_submodules():
-    """import factory 时不触发 lama_mpe / lama_large / manga 子模块加载。
+    """import factory 时不触发 lama_mpe / lama_large 子模块加载。
 
     使用 subprocess 启动全新 Python 进程验证，避免测试间 sys.modules 状态污染。
     """
@@ -163,7 +160,6 @@ def test_import_factory_does_not_load_optional_submodules():
         "submodules = ["
         "'manga_translator.core.inpainter.lama_mpe', "
         "'manga_translator.core.inpainter.lama_large', "
-        "'manga_translator.core.inpainter.manga', "
         "]; "
         "missing = [m for m in submodules if m in sys.modules]; "
         "assert not missing, f'不应加载的子模块: {missing}'; "
@@ -192,7 +188,10 @@ def test_create_inpainter_passes_kwargs_to_lama_mpe():
             device="cpu",
         )
     mock_cls.assert_called_once_with(models_dir=Path("/tmp/models"), device="cpu")
-    assert result is fake_instance
+    # V1.16：非 white 后端被 _InpainterWithFallback 包装，验证内部 wrapped 是预期实例
+    from manga_translator.core.inpainter.factory import _InpainterWithFallback
+    assert isinstance(result, _InpainterWithFallback)
+    assert result._wrapped is fake_instance
 
 
 def test_create_inpainter_passes_kwargs_to_lama_large():
@@ -206,18 +205,9 @@ def test_create_inpainter_passes_kwargs_to_lama_large():
             device="cuda",
         )
     mock_cls.assert_called_once_with(models_dir=Path("/tmp/models"), device="cuda")
-    assert result is fake_instance
+    from manga_translator.core.inpainter.factory import _InpainterWithFallback
+    assert isinstance(result, _InpainterWithFallback)
+    assert result._wrapped is fake_instance
 
 
-def test_create_inpainter_passes_kwargs_to_manga():
-    """create_inpainter 应将 kwargs 透传给 MangaInpainter 构造函数。"""
-    fake_instance = object()
-    with patch("manga_translator.core.inpainter.manga.MangaInpainter") as mock_cls:
-        mock_cls.return_value = fake_instance
-        result = create_inpainter(
-            NAME_MANGA,
-            models_dir=Path("/tmp/models"),
-            device="auto",
-        )
-    mock_cls.assert_called_once_with(models_dir=Path("/tmp/models"), device="auto")
-    assert result is fake_instance
+# ---------- fallback 包装器 ----------

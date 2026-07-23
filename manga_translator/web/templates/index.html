@@ -13,38 +13,89 @@
     <span>当前目录：<code>{{ root }}</code></span>
     <button id="change-root-btn-top" type="button" class="nav-button">切换目录</button>
 </div>
+
 <h1>项目列表</h1>
-{% if projects|length == 0 %}
-<p>未发现任何项目</p>
-<p><button onclick="location.reload()">重新扫描</button></p>
-{% else %}
-<table>
-    <thead>
-        <tr>
-            <th>项目</th>
-            <th>状态</th>
-            <th>图片数</th>
-            <th>文字块数</th>
-            <th>错误</th>
-            <th>操作</th>
-        </tr>
-    </thead>
-    <tbody>
-        {% for p in projects %}
-        <tr>
-            <td><a href="/projects/{{ p.leaf }}">{{ p.name }}</a></td>
-            <td><span class="badge badge-{{ p.stage or 'untouched' }}">{{ p.stage or '未处理' }}</span></td>
-            <td>{{ p.image_count }}</td>
-            <td>{{ p.block_count }}</td>
-            <td>{% if p.has_errors %}<span class="error">⚠ {{ p.errors_count }}</span>{% endif %}</td>
-            <td><a href="/projects/{{ p.leaf }}">查看</a></td>
-        </tr>
-        {% endfor %}
-    </tbody>
-</table>
-<p>共 {{ total }} 个项目</p>
+
+{# Task 19: 批量进度总览，启动批量任务时显示 #}
+<div id="batch-progress-container" class="batch-progress-container" hidden>
+    <div class="batch-progress-header">
+        <span id="batch-progress-text">0/0 完成</span>
+        <span id="batch-progress-failed" class="batch-progress-failed" hidden></span>
+        <button id="batch-cancel-btn" type="button" class="danger-button batch-progress-cancel-btn">取消批量</button>
+    </div>
+    <div class="progress-bar">
+        <div id="batch-progress-fill" class="progress-fill"></div>
+    </div>
+</div>
+
+{# Task 19: 批量工具栏，选中 ≥1 项时显示 #}
+{# v1.1.4 Bug 1 重构：把 5 个按钮（批量提取/翻译/嵌字/导出/取消选择）改为
+   「阶段勾选框 + 执行按钮 + 取消选择」形式，与单个项目内的 stage-switches 面板
+   交互风格一致：用户勾选要批量执行哪些阶段，一次性提交，不再逐个按钮触发。 #}
+<div id="batch-toolbar" class="batch-toolbar" hidden>
+    <span id="batch-count-leaves">已选 0 项</span>
+    <div class="batch-stage-switches">
+        <label><input type="checkbox" class="batch-stage-checkbox" data-stage="extract" checked> 批量提取</label>
+        <label><input type="checkbox" class="batch-stage-checkbox" data-stage="translate" checked> 批量翻译</label>
+        <label><input type="checkbox" class="batch-stage-checkbox" data-stage="embed" checked> 批量嵌字</label>
+        <label><input type="checkbox" class="batch-stage-checkbox" data-stage="export" checked> 批量导出</label>
+    </div>
+    <button id="batch-execute-btn" type="button" class="primary-button">执行批量</button>
+    <button type="button" class="ghost-button" id="batch-clear-btn">取消选择</button>
+</div>
+
+{# Task 16/18: 目录树容器 + 顶部检索框 #}
+<div class="project-tree-container">
+    <div class="project-tree-header">
+        <input type="search" id="project-search" class="project-search" placeholder="检索项目名（按文件夹名模糊匹配）..." autocomplete="off" />
+        <button id="refresh-tree-btn" class="refresh-tree-btn" title="刷新项目列表">&#x21bb;</button>
+    </div>
+    <span id="project-search-loading" class="project-search-loading" hidden>检索中...</span>
+    <div id="project-tree" class="project-tree"></div>
+    <div id="empty-state" class="empty-state" hidden>暂无项目，请配置漫画目录或切换目录后重试</div>
+</div>
 {% endif %}
-{% endif %}
+
+<!-- V1.1.2 Task 3：根目录管理 modal -->
+<!-- 为什么独立 modal：多根目录管理解决用户在多个漫画库间切换繁琐的痛点，
+     列表化展示所有挂载根目录 + 一键激活/删除，避免反复走目录浏览器逐层点击 -->
+<div id="roots-manager-modal" class="modal-overlay" hidden>
+    <div id="roots-manager-content" class="modal-content">
+        <div class="modal-toolbar">
+            <h2>根目录管理</h2>
+            <button id="roots-manager-close" type="button" class="ghost-button">关闭</button>
+        </div>
+        <div class="modal-body">
+            <button id="add-root-btn" type="button" class="primary-button">+ 添加新根目录</button>
+            <ul id="roots-list" class="roots-list"></ul>
+            <div id="roots-empty" class="empty-state" hidden>暂无保存的根目录，点击上方按钮添加</div>
+        </div>
+    </div>
+</div>
+
+<!-- V1.1.2 修复 1：删除根目录确认 modal（复选框 + 默认勾选） -->
+<!-- 为什么不用浏览器原生 confirm：原生 confirm 不支持复选框，无法表达「同时清缓存」的可选项；
+     改为内嵌 modal 让用户显式选择是否递归删除 .manga_translator/ 缓存，默认勾选与 spec 一致 -->
+<div id="delete-root-modal" class="modal-overlay" hidden>
+    <div id="delete-root-content" class="modal-content">
+        <div class="modal-toolbar">
+            <h2>确认删除根目录</h2>
+            <button id="delete-root-close" type="button" class="ghost-button">取消</button>
+        </div>
+        <div class="modal-body">
+            <p class="delete-root-warning">该操作将从根目录列表中移除此路径：</p>
+            <p><code id="delete-root-path"></code></p>
+            <label class="delete-root-checkbox-label">
+                <input type="checkbox" id="delete-root-clear-cache" checked>
+                同时清缓存（递归删除该目录下所有 .manga_translator/ 子目录）
+            </label>
+            <div class="delete-root-actions">
+                <button id="delete-root-confirm" type="button" class="danger-button">确认删除</button>
+                <button id="delete-root-cancel" type="button" class="ghost-button">取消</button>
+            </div>
+        </div>
+    </div>
+</div>
 
 {% include "_directory_browser.html" %}
 {% endblock %}

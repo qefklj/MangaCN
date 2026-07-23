@@ -1,36 +1,49 @@
-"""HTML 页面路由：项目列表 / 项目详情 / 日志查看。
+"""HTML 页面路由：项目列表 / 项目详情。
+
+v1.1.5：日志查看已改为项目详情页内弹窗（前端 fetch GET /api/projects/{leaf}/logs），
+原 /projects/{leaf}/logs HTML 路由与 logs.html 模板已移除。
 
 路由注册顺序敏感：
-- /projects/{leaf:path}/logs 必须先于 /projects/{leaf:path} 注册，
-  否则 Starlette 会把 "ch1/logs" 整体当作 leaf 传给 detail 路由。
 - {leaf:path} 允许斜杠，支持嵌套叶子文件夹（如 series/vol1/ch1）。
 """
 from __future__ import annotations
 
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 
 from ...pipeline.utils import discover_leaf_folders
-from ...storage.project_store import load_project, log_path
-from ..deps import validate_leaf
+from ...storage.project_store import load_project
+from ..deps import get_task_manager, validate_leaf
+from ..tasks import TaskManager
 
 router = APIRouter()
 # 模板目录定位：routes/pages.py → ../templates/
 templates = Jinja2Templates(directory=str(Path(__file__).parent.parent / "templates"))
 
 
-def _summarize_project(leaf: Path, root: Path) -> dict:
+def _summarize_project(
+    leaf: Path, root: Path, task_manager: TaskManager | None = None
+) -> dict:
     """构造单个项目的列表行摘要字典。
 
     集中构造避免在 index 路由内堆积逻辑；proj 可能为 None（未提取）。
+
+    task_manager 非 None 时查询实时 task_status 加入返回 dict，
+    供模板按「运行中 / 已暂停 / 失败」等状态渲染徽章或禁用按钮。
+    保持向后兼容：未注入时 task_status 默认 "idle"。
     """
     rel = str(leaf.relative_to(root)).replace("\\", "/")
     proj = load_project(leaf)
     stage = proj.stage if proj else ""
     errors = proj.errors if proj else []
+    # 实时任务状态注入：与 build_project_tree 一致，让前端模板可区分
+    # 「磁盘 stage」与「正在运行」（如 stage=translated 但 task_status=running）
+    task_status = (
+        task_manager.get_status(leaf).status if task_manager is not None else "idle"
+    )
     return {
         "leaf": rel,
         "name": leaf.name,
@@ -39,15 +52,22 @@ def _summarize_project(leaf: Path, root: Path) -> dict:
         "block_count": len(proj.all_blocks()) if proj else 0,
         "has_errors": bool(errors),
         "errors_count": len(errors),
+        "task_status": task_status,
     }
 
 
 @router.get("/", response_class=HTMLResponse)
-def index(request: Request):
+def index(
+    request: Request,
+    task_manager: TaskManager = Depends(get_task_manager),
+):
     """项目列表页：扫描 root 下所有叶子文件夹并展示状态。
 
     独立运行模式下 root 可能为 None（用户尚未在浏览器内选择目录），
     此时渲染空列表 + root_configured=False，前端据此显示目录选择入口。
+
+    V1.1 Task 8：注入 task_manager 让 _summarize_project 把实时 task_status
+    加入项目摘要 dict，供模板按状态渲染徽章。
     """
     root = getattr(request.app.state, "root", None)
     if root is None:
@@ -59,7 +79,9 @@ def index(request: Request):
         })
 
     leaves = discover_leaf_folders(root)
-    projects = [_summarize_project(leaf, root) for leaf in leaves]
+    projects = [
+        _summarize_project(leaf, root, task_manager) for leaf in leaves
+    ]
     # Starlette 1.x 新签名：TemplateResponse(request, name, context)
     # context 无需再放 request，框架自动注入
     return templates.TemplateResponse(request, "index.html", {
@@ -78,24 +100,6 @@ def settings_page(request: Request):
     路由本身不传配置上下文，保持模板渲染与配置读取解耦。
     """
     return templates.TemplateResponse(request, "settings.html", {})
-
-
-@router.get("/projects/{leaf:path}/logs", response_class=HTMLResponse)
-def project_logs(leaf: str, request: Request, leaf_path: Path = Depends(validate_leaf)):
-    """日志查看页（最近 200 行）。
-
-    截断尾部 200 行避免大日志卡死浏览器；log 文件不存在时返回空列表。
-    """
-    log_file = log_path(leaf_path)
-    lines: list[str] = []
-    if log_file.exists():
-        # errors=replace 容忍日志中偶发的非 UTF-8 字节，避免渲染崩溃
-        with log_file.open("r", encoding="utf-8", errors="replace") as f:
-            lines = f.readlines()[-200:]
-    return templates.TemplateResponse(request, "logs.html", {
-        "leaf": leaf,
-        "lines": lines,
-    })
 
 
 @router.get("/projects/{leaf:path}", response_class=HTMLResponse)

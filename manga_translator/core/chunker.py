@@ -1,13 +1,13 @@
-"""翻译分块策略：将所有文字块按上下文窗口大小切分。
+"""翻译分块策略：将所有文字块按动态预算切分。
 
 策略：
-    1. 估算总 token 数（日中字符 ≈ 1 token，简单近似）
-    2. 若全部 ≤ context_size 的 80% → 单块翻译
-    3. 否则按图片顺序贪心分块，每块 ≤ context_size 的 60%
-       （留 40% 给 prompt 模板 + 前文摘要 + 输出）
+    1. 使用注入的 ``TokenCounterProtocol`` 实测每个块的 token 数
+    2. ``effective_input_budget = chunk_input_budget - summary_budget``
+    3. 贪心分块：每块 input ≤ ``effective_input_budget``
+    4. 若 ``chunk_input_budget <= 0`` 抛 ``ValueError``（提示用户在设置页保存 context_size 触发预算重算）
 
-前文摘要由 translator 在每块翻译后生成，传给下一块作为上下文。
-本模块只负责切分，不负责摘要生成。
+预算计算（``chunk_input_budget`` / ``summary_budget``）由 ``budget`` 模块负责，
+本模块只负责按预算切分，不负责摘要生成。
 """
 from __future__ import annotations
 
@@ -15,18 +15,12 @@ import logging
 from dataclasses import dataclass, field
 
 from ..models.text_block import TextBlock
+from .budget import TokenCounterProtocol
 
 logger = logging.getLogger(__name__)
 
-# 单块最多使用上下文窗口的比例（留余量给 prompt/摘要/输出）
-SINGLE_CHUNK_RATIO = 0.8
-MULTI_CHUNK_RATIO = 0.6
-
-# 摘要预留 token 数（前文摘要约 200 字）
-SUMMARY_RESERVE_TOKENS = 250
-
-# prompt 模板固定开销（粗估）
-PROMPT_OVERHEAD_TOKENS = 200
+# 每块在 prompt 中以 {"id": "...", "text": "..."} 形式存在的 JSON 结构开销（粗估）
+JSON_OVERHEAD_TOKENS = 20
 
 
 @dataclass
@@ -43,10 +37,13 @@ class Chunk:
 
 
 def estimate_tokens(text: str) -> int:
-    """估算文本 token 数。
+    """估算文本 token 数（粗略近似，无外部依赖）。
 
-    日中字符 ≈ 1 token，ASCII 字符 ≈ 0.25 token（4 字符 1 token）。
-    这是粗略近似，避免引入 tiktoken 依赖；后续可替换为精确 tokenizer。
+    日中字符 ≈ 1 token，ASCII 字符 ≈ 0.25 token（4 字符 1 token，向下取整）。
+    这是粗略近似，避免引入 tiktoken 依赖。
+
+    保留作为公共工具函数；新代码应优先使用 ``budget.RoughEstimateCounter``
+    或注入的 ``TokenCounterProtocol`` 进行实测。
     """
     if not text:
         return 0
@@ -59,45 +56,81 @@ def estimate_blocks_tokens(blocks: list[TextBlock]) -> int:
     """估算所有块的原文 token 总数（含每块 JSON 包装开销）。"""
     total = 0
     for b in blocks:
-        # 每块在 prompt 中以 {"id": "...", "text": "..."} 形式存在
-        total += estimate_tokens(b.id) + estimate_tokens(b.text) + 20  # 20 为 JSON 结构开销
+        total += estimate_tokens(b.id) + estimate_tokens(b.text) + JSON_OVERHEAD_TOKENS
     return total
+
+
+def _count_block_tokens(block: TextBlock, counter: TokenCounterProtocol) -> int:
+    """使用注入的计数器实测单个块的 token 数（含 JSON 包装开销）。
+
+    Args:
+        block: 待计数的文字块。
+        counter: 实现 ``TokenCounterProtocol`` 的计数器。
+
+    Returns:
+        ``counter.count(block.id) + counter.count(block.text) + JSON_OVERHEAD_TOKENS``。
+    """
+    return counter.count(block.id) + counter.count(block.text) + JSON_OVERHEAD_TOKENS
 
 
 def split_chunks(
     blocks: list[TextBlock],
-    context_size: int,
+    chunk_input_budget: int,
+    summary_budget: int,
+    token_counter: TokenCounterProtocol,
 ) -> list[Chunk]:
-    """将文字块列表切分为翻译分块。
+    """将文字块列表切分为翻译分块（基于动态预算）。
 
-    context_size 为 LLM 上下文窗口大小（tokens）。
-    返回的 Chunk 列表按图片顺序排列，索引从 0 开始。
+    Args:
+        blocks: 待切分的文字块列表，按图片顺序排列。
+        chunk_input_budget: 单 chunk 输入 token 上限（由 budget 模块计算）。
+        summary_budget: 前文摘要预留 token 数（从 ``chunk_input_budget`` 中扣除）。
+        token_counter: token 计数器（实现 ``TokenCounterProtocol``），
+            用于实测每个块的 token 数（block.id + block.text + JSON 包装开销）。
+
+    Returns:
+        ``Chunk`` 列表，按图片顺序排列，索引从 0 开始。
+
+    Raises:
+        ValueError: 当 ``chunk_input_budget <= 0`` 时抛出，提示用户在设置页
+            保存 context_size 触发预算重算；当 ``effective_input_budget <= 0``
+            （即 ``summary_budget >= chunk_input_budget``）时也抛出。
     """
     if not blocks:
         return []
 
-    effective_context = max(512, context_size - PROMPT_OVERHEAD_TOKENS - SUMMARY_RESERVE_TOKENS)
-    single_limit = int(effective_context * SINGLE_CHUNK_RATIO)
-    multi_limit = int(effective_context * MULTI_CHUNK_RATIO)
+    if chunk_input_budget <= 0:
+        # 旧配置或未触发预算计算：直接抛错，避免静默回退到错误行为
+        raise ValueError(
+            "chunk_input_budget=0，请在设置页保存 context_size 触发预算重算"
+        )
 
-    total_tokens = estimate_blocks_tokens(blocks)
+    effective_input_budget = chunk_input_budget - summary_budget
+    if effective_input_budget <= 0:
+        raise ValueError(
+            f"effective_input_budget={effective_input_budget} <= 0 "
+            f"(chunk_input_budget={chunk_input_budget}, "
+            f"summary_budget={summary_budget})，请增大 context_size 或减小摘要预留"
+        )
+
+    total_tokens = sum(_count_block_tokens(b, token_counter) for b in blocks)
     logger.info(
-        "分块：总 token 估算 %d，上下文窗口 %d，单块阈值 %d，多块阈值 %d",
-        total_tokens, context_size, single_limit, multi_limit,
+        "分块：总 token %d，chunk_input_budget %d，summary_budget %d，effective %d",
+        total_tokens, chunk_input_budget, summary_budget, effective_input_budget,
     )
 
     # 单块即可容纳
-    if total_tokens <= single_limit:
+    if total_tokens <= effective_input_budget:
         return [Chunk(index=0, blocks=list(blocks), token_estimate=total_tokens)]
 
-    # 多块切分：贪心按顺序累加，超过 multi_limit 即开新块
+    # 多块切分：贪心按顺序累加，超过 effective_input_budget 即开新块
     chunks: list[Chunk] = []
     current_blocks: list[TextBlock] = []
     current_tokens = 0
 
     for block in blocks:
-        block_tokens = estimate_tokens(block.id) + estimate_tokens(block.text) + 20
-        if current_blocks and current_tokens + block_tokens > multi_limit:
+        block_tokens = _count_block_tokens(block, token_counter)
+        if current_blocks and current_tokens + block_tokens > effective_input_budget:
             chunks.append(Chunk(
                 index=len(chunks),
                 blocks=current_blocks,

@@ -2,7 +2,7 @@
 
 测试策略：
     - TestClient 包装 create_app，复用真实路由栈
-    - mock Detector / OCR / Translator / embed 全部成功路径
+    - mock Detector / OCR / OllamaTranslator / embed 全部成功路径
     - 主动轮询 /progress 最多 30 秒，每次 0.5 秒
     - 验证：列表 → start → paused → PATCH → approve → done → 详情页
 
@@ -22,7 +22,7 @@ from PIL import Image, ImageDraw
 
 from manga_translator.core.detector import Detector, TextRegion
 from manga_translator.core.ocr import OCR
-from manga_translator.core.translator import Translator
+from manga_translator.core.translator import OllamaTranslator
 from manga_translator.exceptions import MangaTranslatorError
 from manga_translator.models.text_block import (
     ORIENTATION_HORIZONTAL,
@@ -47,7 +47,7 @@ def _create_test_manga(folder: Path, count: int = 2) -> list[Path]:
 
 
 def _install_full_mocks(monkeypatch: pytest.MonkeyPatch) -> None:
-    """mock Detector/OCR/Translator 全部成功路径。
+    """mock Detector/OCR/OllamaTranslator 全部成功路径。
 
     集中放置以减少重复，便于新测试用例维护。与
     tests/integration/test_full_pipeline.py::_install_full_pipeline_mocks
@@ -61,13 +61,13 @@ def _install_full_mocks(monkeypatch: pytest.MonkeyPatch) -> None:
         ],
     )
     monkeypatch.setattr(OCR, "recognize", lambda self, img: "こんにちは")
-    monkeypatch.setattr(Translator, "health_check", lambda self: True)
+    monkeypatch.setattr(OllamaTranslator, "health_check", lambda self: True)
     monkeypatch.setattr(
-        Translator,
+        OllamaTranslator,
         "translate_batch",
         lambda self, chunk, previous_summary="": {b.id: "你好" for b in chunk.blocks},
     )
-    monkeypatch.setattr(Translator, "summarize", lambda self, c, t: "摘要")
+    monkeypatch.setattr(OllamaTranslator, "summarize", lambda self, c, t: "摘要")
 
 
 def _poll_until(
@@ -153,9 +153,16 @@ def test_web_e2e_full_review_flow(e2e_client: TestClient, monkeypatch: pytest.Mo
     }
 
     # 1. GET / 列表页含目标项目
+    # V1.1 Task 16 改造后首页改为目录树组件，项目数据由 JS 异步拉取，
+    # HTML 模板不再包含 leaf 字面量；改为先验证 HTML 可访问，
+    # 再通过 /api/projects 验证目标 leaf 已被后端识别。
     resp = e2e_client.get("/")
     assert resp.status_code == 200
-    assert "test_manga" in resp.text
+    assert 'id="project-tree"' in resp.text
+    resp = e2e_client.get("/api/projects")
+    assert resp.status_code == 200
+    leaves = [p["leaf"] for p in resp.json()["projects"]]
+    assert leaf in leaves
 
     # 2. POST /start 启动流水线
     resp = e2e_client.post(f"/api/projects/{leaf}/start", json=cfg)
@@ -228,7 +235,7 @@ def test_web_e2e_failure_recovery(e2e_client: TestClient, monkeypatch: pytest.Mo
         ],
     )
     monkeypatch.setattr(OCR, "recognize", lambda self, img: "こんにちは")
-    monkeypatch.setattr(Translator, "health_check", lambda self: True)
+    monkeypatch.setattr(OllamaTranslator, "health_check", lambda self: True)
 
     # 翻译：第一次抛业务异常，第二次成功
     call_count = {"translate": 0}
@@ -239,8 +246,8 @@ def test_web_e2e_failure_recovery(e2e_client: TestClient, monkeypatch: pytest.Mo
             raise MangaTranslatorError("Ollama connection refused")
         return {b.id: "你好" for b in chunk.blocks}
 
-    monkeypatch.setattr(Translator, "translate_batch", fail_then_succeed)
-    monkeypatch.setattr(Translator, "summarize", lambda self, c, t: "摘要")
+    monkeypatch.setattr(OllamaTranslator, "translate_batch", fail_then_succeed)
+    monkeypatch.setattr(OllamaTranslator, "summarize", lambda self, c, t: "摘要")
 
     # 第一次 start：应进入 failed
     resp = e2e_client.post(f"/api/projects/{leaf}/start", json=cfg)

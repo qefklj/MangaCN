@@ -14,7 +14,6 @@ from rich.table import Table
 from .. import __version__
 from ..config import (
     INPAINTER_LAMA_LARGE,
-    INPAINTER_MANGA,
     INPAINTER_OPTIONS,
     INPAINTER_WHITE,
     OPTIMIZER_OPTIONS,
@@ -29,7 +28,6 @@ from ..config import (
 # available_backends 用于其他校验场景；回退到 white 的旧逻辑已移除（Phase 2）
 from ..core.image_optimizer import ImageOptimizer, OptimizerConfig
 from ..core.inpainter import available_backends
-from ..core.translator import Translator
 from ..exceptions import MangaTranslatorError
 from ..models.text_block import ORIENTATION_AUTO, ORIENTATION_HORIZONTAL, ORIENTATION_VERTICAL
 from ..pipeline.embed import embed as embed_stage
@@ -173,23 +171,25 @@ def translate(
     if recursive:
         leaves = discover_leaf_folders(folder)
         console.print(f"发现 {len(leaves)} 个叶子文件夹")
-        translator = Translator(ollama_url=ollama_url, model=model)
-        try:
-            for leaf in leaves:
-                project = load_project(leaf)
-                if project is None:
-                    console.print(f"[yellow]跳过 {leaf}（未提取）[/yellow]")
-                    continue
-                console.print(f"\n[bold]翻译 {leaf}[/bold]")
-                translate_stage(project, ollama_url, model, context_size, translator=translator, progress=progress)
-        finally:
-            translator.close()
+        for leaf in leaves:
+            project = load_project(leaf)
+            if project is None:
+                console.print(f"[yellow]跳过 {leaf}（未提取）[/yellow]")
+                continue
+            console.print(f"\n[bold]翻译 {leaf}[/bold]")
+            translate_stage(
+                project, ollama_url, model, context_size,
+                progress=progress,
+            )
     else:
         project = load_project(folder)
         if project is None:
             console.print(f"[red]错误：{folder} 未提取，请先运行 extract[/red]")
             raise typer.Exit(1)
-        translate_stage(project, ollama_url, model, context_size, progress=progress)
+        translate_stage(
+            project, ollama_url, model, context_size,
+            progress=progress,
+        )
 
     console.print("[green]翻译完成[/green]")
 

@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from PIL import Image, ImageDraw, ImageFont
 
 from ...models.text_block import TextBlock
-from ...storage.project_store import load_project, output_dir
+from ...storage.project_store import load_project
 from ..deps import validate_leaf
 
 router = APIRouter(prefix="/api/projects", tags=["images"])
@@ -134,7 +134,7 @@ def embedded_image(
     img_path: str,
     leaf_path: Path = Depends(validate_leaf),
 ):
-    """返回嵌字后的图片（从 output/ 目录读取）。
+    """返回嵌字后的图片（原图同目录下 _cn 后缀文件）。
 
     用于嵌字前后对比。若嵌字图不存在，返回 404。
     """
@@ -145,8 +145,9 @@ def embedded_image(
     except ValueError:
         raise HTTPException(status_code=400, detail="图片路径越界")
 
-    out_dir = output_dir(leaf_path)
-    out_img = out_dir / img_path
+    img_path_obj = Path(img_path)
+    cn_name = f"{img_path_obj.stem}_cn{img_path_obj.suffix}"
+    out_img = leaf_path / cn_name
     if not out_img.exists():
         raise HTTPException(status_code=404, detail="嵌字图片尚未生成，请先运行嵌字")
 

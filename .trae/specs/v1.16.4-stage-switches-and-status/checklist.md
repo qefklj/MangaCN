@@ -1,0 +1,12 @@
+- [x] 阶段开关 7 个勾选状态（4 enabled + 3 pause_after）保存到 localStorage（key: stageSwitches），不按项目区分
+- [x] 批量操作勾选状态保存到 localStorage（key: batchStageSwitches）
+- [x] 首次使用（无 localStorage）时使用 HTML 默认值
+- [x] 项目详情页初始化时根据真实 task_status 设置按钮状态
+- [x] 重进暂停项目时显示"校正继续"按钮
+- [x] 重进运行中项目时启动进度轮询
+- [x] 状态徽章显示中文（refreshProject + pollProgress）
+- [x] 嵌字结束后页面完整刷新（块表、徽章、按钮）
+- [x] 阶段开关 change 事件正确写入 localStorage
+- [x] 批量勾选 change 事件正确写入 localStorage
+- [x] startPipeline 从 localStorage 读取阶段开关状态
+- [x] 全量测试通过（611 passed, exit 0）

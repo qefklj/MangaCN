@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from manga_translator.core.text_renderer import TextRenderer
 from manga_translator.exceptions import FontLoadError
@@ -27,9 +27,6 @@ def test_render_horizontal_basic(available_font_path):
     result = renderer.render(img, bbox, "你好世界", ORIENTATION_HORIZONTAL)
     assert result.size == (300, 200)
 
-    # 渲染后中心区域应有黑色像素
-    center = result.getpixel((150, 100))
-    # 中心应该是文字（黑色）或背景（白色），渲染后至少部分变化
     # 检查 bbox 区域内是否存在黑色像素
     has_black = False
     for x in range(60, 240, 5):
@@ -122,3 +119,181 @@ def test_render_long_text_in_small_bbox(available_font_path):
     # 小 bbox
     result = renderer.render(img, (80, 90, 120, 110), long_text, ORIENTATION_HORIZONTAL)
     assert result.size == (200, 200)  # 不崩溃
+
+
+def test_extract_text_color_black_text_on_white():
+    """黑色文字在白色背景上应提取为接近黑色。"""
+    img = Image.new("RGB", (200, 100), (255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle((50, 30, 150, 70), fill=(0, 0, 0))
+
+    color = TextRenderer._extract_text_color(img, (50, 30, 150, 70))
+    # 允许聚类/抗锯齿带来的少量偏差
+    assert all(channel < 30 for channel in color), f"期望接近黑色，得到 {color}"
+
+
+def test_extract_text_color_red_text_on_white():
+    """红色文字在白色背景上应提取为接近红色。"""
+    img = Image.new("RGB", (200, 100), (255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle((50, 30, 150, 70), fill=(255, 0, 0))
+
+    color = TextRenderer._extract_text_color(img, (50, 30, 150, 70))
+    assert color[0] > 200 and color[1] < 50 and color[2] < 50, f"期望接近红色，得到 {color}"
+
+
+def test_extract_text_color_falls_back_to_black_on_all_white():
+    """区域全为浅色背景时，应回退为默认黑色。"""
+    img = Image.new("RGB", (100, 100), (255, 255, 255))
+
+    color = TextRenderer._extract_text_color(img, (10, 10, 90, 90))
+    assert color == (0, 0, 0)
+
+
+def test_extract_text_color_falls_back_to_black_on_invalid_bbox():
+    """无效 bbox（宽或高为 0）应回退为默认黑色。"""
+    img = Image.new("RGB", (100, 100), (255, 255, 255))
+
+    color = TextRenderer._extract_text_color(img, (50, 50, 50, 90))
+    assert color == (0, 0, 0)
+
+
+def test_render_uses_text_color(available_font_path):
+    """传入 text_color 时应使用该颜色绘制文字。"""
+    if available_font_path is None:
+        pytest.skip("无可用 CJK 字体")
+
+    renderer = TextRenderer(available_font_path)
+    img = Image.new("RGB", (300, 200), (255, 255, 255))
+    bbox = (50, 50, 250, 150)
+
+    result = renderer.render(img, bbox, "红", ORIENTATION_HORIZONTAL, text_color=(255, 0, 0))
+
+    # bbox 内应出现红色像素
+    has_red = False
+    for x in range(60, 240, 5):
+        for y in range(60, 140, 5):
+            pixel = result.getpixel((x, y))
+            if pixel[0] > 200 and pixel[1] < 50 and pixel[2] < 50:
+                has_red = True
+                break
+        if has_red:
+            break
+    assert has_red, "传入 text_color=(255,0,0) 后应在 bbox 内出现红色文字像素"
+
+
+# ==== V1.16：描边支持测试 ====
+
+
+def test_renderer_stroke_width_default_zero(available_font_path):
+    """构造时不传 stroke_width 应默认为 0（不描边），向后兼容旧调用方。"""
+    if available_font_path is None:
+        pytest.skip("无可用 CJK 字体")
+
+    renderer = TextRenderer(available_font_path)
+    assert renderer._stroke_width == 0
+    assert renderer._stroke_color == (255, 255, 255)
+
+
+def test_renderer_stroke_width_negative_clamped_to_zero(available_font_path):
+    """负数 stroke_width 应被钳制为 0，避免 PIL 抛异常。"""
+    if available_font_path is None:
+        pytest.skip("无可用 CJK 字体")
+
+    renderer = TextRenderer(available_font_path, stroke_width=-5)
+    assert renderer._stroke_width == 0
+
+
+def test_render_with_stroke_produces_both_fill_and_stroke_pixels(available_font_path):
+    """描边渲染：bbox 内应同时出现黑色文字与白色描边像素。
+
+    黑字白边构成黑白双层效果，在任何背景色上都清晰可见。
+    使用纯灰背景（128,128,128）便于区分黑色与白色像素。
+    """
+    if available_font_path is None:
+        pytest.skip("无可用 CJK 字体")
+
+    renderer = TextRenderer(
+        available_font_path,
+        stroke_width=2,
+        stroke_color=(255, 255, 255),
+    )
+    img = Image.new("RGB", (300, 200), (128, 128, 128))
+    bbox = (50, 50, 250, 150)
+
+    result = renderer.render(
+        img, bbox, "你好", ORIENTATION_HORIZONTAL, text_color=(0, 0, 0),
+    )
+
+    # 应在 bbox 内出现黑色（文字）与白色（描边）像素
+    has_black = False
+    has_white = False
+    for x in range(55, 245, 3):
+        for y in range(55, 145, 3):
+            pixel = result.getpixel((x, y))
+            if pixel == (0, 0, 0):
+                has_black = True
+            elif pixel == (255, 255, 255):
+                has_white = True
+            if has_black and has_white:
+                break
+        if has_black and has_white:
+            break
+    assert has_black, "描边渲染后应在 bbox 内出现黑色文字像素"
+    assert has_white, "描边渲染后应在 bbox 边缘出现白色描边像素"
+
+
+def test_render_with_stroke_does_not_exceed_bbox(available_font_path):
+    """描边宽度应在字号自适应中考虑，避免溢出 bbox 边界。"""
+    if available_font_path is None:
+        pytest.skip("无可用 CJK 字体")
+
+    renderer = TextRenderer(
+        available_font_path,
+        stroke_width=3,
+        stroke_color=(255, 255, 255),
+    )
+    # 小 bbox + 描边：可用宽高 = bbox 宽高 - 2*pad - 2*stroke_width
+    img = Image.new("RGB", (200, 200), (255, 255, 255))
+    bbox = (50, 80, 150, 120)  # 宽 100，高 40
+
+    # 不应抛异常（描边已被纳入自适应计算）
+    result = renderer.render(
+        img, bbox, "你好", ORIENTATION_HORIZONTAL, text_color=(0, 0, 0),
+    )
+    assert result.size == (200, 200)
+
+
+def test_render_vertical_with_stroke(available_font_path):
+    """竖排渲染也应支持描边。"""
+    if available_font_path is None:
+        pytest.skip("无可用 CJK 字体")
+
+    renderer = TextRenderer(
+        available_font_path,
+        stroke_width=2,
+        stroke_color=(255, 255, 255),
+    )
+    img = Image.new("RGB", (300, 200), (128, 128, 128))
+    bbox = (100, 20, 200, 180)
+
+    result = renderer.render(
+        img, bbox, "你好", ORIENTATION_VERTICAL, text_color=(0, 0, 0),
+    )
+    assert result.size == (300, 200)
+    # 竖排描边同样应出现黑色与白色像素
+    has_black = False
+    has_white = False
+    for x in range(105, 195, 3):
+        for y in range(25, 175, 3):
+            pixel = result.getpixel((x, y))
+            if pixel == (0, 0, 0):
+                has_black = True
+            elif pixel == (255, 255, 255):
+                has_white = True
+            if has_black and has_white:
+                break
+        if has_black and has_white:
+            break
+    assert has_black, "竖排描边渲染后应出现黑色文字像素"
+    assert has_white, "竖排描边渲染后应出现白色描边像素"

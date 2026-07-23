@@ -48,8 +48,8 @@ def test_lama_mpe_name():
 
 
 def test_lama_mpe_model_constants():
-    """MODEL_FILENAME 与 URL 应正确指向 lama_mpe.onnx。"""
-    assert LaMaMpeInpainter.MODEL_FILENAME == "lama_mpe.onnx"
+    """MODEL_FILENAME 应指向 lama_fp32.onnx，URL 保留原始下载地址。"""
+    assert LaMaMpeInpainter.MODEL_FILENAME == "lama_fp32.onnx"
     assert "lama_mpe" in LaMaMpeInpainter.MODEL_URL
     assert LaMaMpeInpainter.MODEL_URL.endswith("lama_mpe.onnx")
 
@@ -66,7 +66,7 @@ def test_lama_mpe_ensure_model_skips_existing(tmp_path: Path):
     models_dir = tmp_path / "models"
     inpainting_dir = models_dir / "inpainting"
     inpainting_dir.mkdir(parents=True)
-    weight_path = inpainting_dir / "lama_mpe.onnx"
+    weight_path = inpainting_dir / "lama_fp32.onnx"
     weight_path.write_bytes(b"fake-onnx-bytes")
 
     inpainter = LaMaMpeInpainter(models_dir=models_dir)
@@ -82,7 +82,7 @@ def test_lama_mpe_ensure_model_downloads_when_missing(tmp_path: Path):
     """权重不存在时调用 download_weight。"""
     models_dir = tmp_path / "models"
     inpainter = LaMaMpeInpainter(models_dir=models_dir)
-    expected_path = models_dir / "inpainting" / "lama_mpe.onnx"
+    expected_path = models_dir / "inpainting" / "lama_fp32.onnx"
 
     def _fake_download(url, dest, sha256=None):
         """模拟下载：创建文件并返回路径。"""
@@ -220,7 +220,7 @@ def test_lama_mpe_device_passed_to_pick_providers(tmp_path: Path):
     inpainter = LaMaMpeInpainter(models_dir=tmp_path, device="cuda")
 
     # 预置权重文件避免下载
-    weight = tmp_path / "inpainting" / "lama_mpe.onnx"
+    weight = tmp_path / "inpainting" / "lama_fp32.onnx"
     weight.parent.mkdir(parents=True, exist_ok=True)
     weight.write_bytes(b"fake")
 

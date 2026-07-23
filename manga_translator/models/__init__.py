@@ -1,10 +1,18 @@
-"""数据模型层：TextBlock、ImageRecord、TranslationMeta、Project。"""
+"""数据模型层：TextBlock、ImageRecord、TranslationMeta、Project、StageSwitch。"""
 from .project import (
     DEFAULT_CONTEXT_SIZE,
     DEFAULT_OLLAMA_URL,
     ImageRecord,
     Project,
     TranslationMeta,
+)
+from .stage import (
+    KNOWN_STAGE_KEYS,
+    STAGE_KEY_EMBED,
+    STAGE_KEY_EXTRACT,
+    STAGE_KEY_EXPORT,
+    STAGE_KEY_TRANSLATE,
+    StageSwitch,
 )
 from .text_block import (
     ORIENTATION_AUTO,
@@ -28,6 +36,12 @@ __all__ = [
     "ImageRecord",
     "TranslationMeta",
     "Project",
+    "StageSwitch",
+    "KNOWN_STAGE_KEYS",
+    "STAGE_KEY_EXTRACT",
+    "STAGE_KEY_TRANSLATE",
+    "STAGE_KEY_EMBED",
+    "STAGE_KEY_EXPORT",
     "DEFAULT_CONTEXT_SIZE",
     "DEFAULT_OLLAMA_URL",
     "ORIENTATION_AUTO",

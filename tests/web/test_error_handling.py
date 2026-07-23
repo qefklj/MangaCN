@@ -6,7 +6,7 @@
 - 项目不存在返回 404（validate_leaf 校验）
 - 块 PATCH 空体返回 422（路由内显式 422）
 - 路径穿越返回 400（validate_leaf 拒绝含 .. 的 leaf）
-- logs 路由限制最近 200 行
+- logs API 限制最近 200 行（v1.1.5 改为 JSON 端点）
 """
 from __future__ import annotations
 
@@ -100,9 +100,11 @@ def test_path_traversal_returns_400(client):
 
 
 def test_logs_route_limits_to_200_lines(client):
-    """logs 路由限制最近 200 行。
+    """logs API 限制最近 200 行。
 
-    写入 300 行日志，验证 HTML 只渲染最后 200 行（line 100 到 line 299）。
+    v1.1.5：原 HTML 路由 /projects/{leaf}/logs 已移除，改为 API
+    GET /api/projects/{leaf}/logs 返回 JSON {leaf, lines: [...]}。
+    写入 300 行日志，验证 lines 仅含最后 200 行（line 100 到 line 299）。
     """
     root = client.app.state.root
     leaf = root / "ch1"
@@ -112,10 +114,13 @@ def test_logs_route_limits_to_200_lines(client):
         for i in range(300):
             f.write(f"line {i}\n")
 
-    resp = client.get("/projects/ch1/logs")
+    resp = client.get("/api/projects/ch1/logs")
     assert resp.status_code == 200
-    html = resp.text
+    data = resp.json()
+    assert data["leaf"] == "ch1"
+    lines = data["lines"]
     # [-200:] 取最后 200 行：line 100 到 line 299
-    assert "line 299" in html
-    assert "line 100" in html
-    assert "line 99" not in html  # 超出 200 行的早期行不应出现
+    assert len(lines) == 200
+    assert "line 299" in lines[-1]
+    assert "line 100" in lines[0]
+    assert all("line 99" not in ln for ln in lines)  # 超出 200 行的早期行不应出现

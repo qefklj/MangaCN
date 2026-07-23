@@ -17,7 +17,7 @@ from PIL import Image, ImageDraw
 
 from manga_translator.core.detector import Detector, TextRegion
 from manga_translator.core.ocr import OCR
-from manga_translator.core.translator import Translator
+from manga_translator.core.translator import OllamaTranslator
 from manga_translator.exceptions import MangaTranslatorError
 from manga_translator.models.text_block import (
     ORIENTATION_HORIZONTAL,
@@ -37,17 +37,17 @@ def _create_test_manga(folder: Path, count: int = 1) -> None:
 
 
 def _install_success_mocks(monkeypatch) -> None:
-    """mock Detector / OCR / Translator 为成功路径。"""
+    """mock Detector / OCR / OllamaTranslator 为成功路径。"""
     monkeypatch.setattr(Detector, "detect", lambda self, img: [
         TextRegion(bbox=(80, 100, 220, 140), orientation=ORIENTATION_HORIZONTAL)
     ])
     monkeypatch.setattr(OCR, "recognize", lambda self, img: "こんにちは")
-    monkeypatch.setattr(Translator, "health_check", lambda self: True)
+    monkeypatch.setattr(OllamaTranslator, "health_check", lambda self: True)
     monkeypatch.setattr(
-        Translator, "translate_batch",
+        OllamaTranslator, "translate_batch",
         lambda self, chunk, previous_summary="": {b.id: "你好" for b in chunk.blocks},
     )
-    monkeypatch.setattr(Translator, "summarize", lambda self, c, t: "摘要")
+    monkeypatch.setattr(OllamaTranslator, "summarize", lambda self, c, t: "摘要")
 
 
 def _mock_embed_success(project, **_kwargs):
@@ -112,7 +112,7 @@ def test_run_batch_continues_on_single_failure(tmp_path: Path, monkeypatch):
             raise MangaTranslatorError("first fails")
         return {b.id: "你好" for b in chunk.blocks}
 
-    monkeypatch.setattr(Translator, "translate_batch", fail_first)
+    monkeypatch.setattr(OllamaTranslator, "translate_batch", fail_first)
 
     from manga_translator.pipeline.runner import run_batch
     projects = run_batch(
@@ -202,7 +202,7 @@ def test_run_full_pipeline_translate_generic_exception(
     _install_success_mocks(monkeypatch)
     # 覆盖 translate_batch：抛非 MangaTranslatorError
     monkeypatch.setattr(
-        Translator, "translate_batch",
+        OllamaTranslator, "translate_batch",
         lambda self, chunk, previous_summary="": (_ for _ in ()).throw(ValueError("bad payload")),
     )
 

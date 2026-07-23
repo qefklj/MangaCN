@@ -1,9 +1,9 @@
-"""LaMa_mpe ONNX 修复后端：漫画文字擦除最优（52MB）。
+"""LaMa fp32 ONNX 修复后端：漫画文字擦除（~200MB）。
 
-LaMa_mpe 是 manga-image-translator 项目的默认后端，专为漫画文字擦除微调，
-含 Mask Prompt Encoding。体积仅 52MB，GPU 1-2秒/图，CPU 5-15秒/图。
+LaMa fp32 基于 big-lama 衍生，fp32 精度，通用修复能力强。
+输入尺寸 512×512，GPU 1-3秒/图，CPU 10-30秒/图。
 
-权重来源：HuggingFace manga-image-translator/lama_mpe
+权重来源：本地 .models/inpainting/lama_fp32.onnx
 """
 from __future__ import annotations
 
@@ -11,13 +11,13 @@ from ._lama_base import _OnnxLaMaInpainter
 
 
 class LaMaMpeInpainter(_OnnxLaMaInpainter):
-    """LaMa_mpe 修复后端（漫画文字擦除首选）。"""
+    """LaMa fp32 修复后端（漫画文字擦除）。"""
 
     name = "lama_mpe"
     MODEL_URL = (
         "https://huggingface.co/manga-image-translator/lama_mpe/"
         "resolve/main/lama_mpe.onnx"
     )
-    MODEL_FILENAME = "lama_mpe.onnx"
-    # SHA256 留空：首次下载后可填入校验值，避免权重被篡改时静默通过
+    MODEL_FILENAME = "lama_fp32.onnx"
     MODEL_SHA256: str | None = None
+    INPUT_SIZE = (512, 512)

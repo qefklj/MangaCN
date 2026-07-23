@@ -28,7 +28,7 @@ from .routes.fs import router as fs_router
 from .routes.images import router as images_router
 from .routes.pages import router as pages_router
 from .routes.projects import router as projects_router
-from .tasks import TaskManager
+from .tasks import BatchTaskManager, TaskManager
 
 logger = logging.getLogger(__name__)
 
@@ -40,11 +40,18 @@ _STATIC_DIR = _MODULE_DIR / "static"
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
-    """应用生命周期：关闭时回收 TaskManager 线程池，避免资源泄漏。"""
+    """应用生命周期：关闭时回收 TaskManager / BatchTaskManager 线程池，避免资源泄漏。"""
     yield
     task_manager: TaskManager | None = getattr(app.state, "task_manager", None)
     if task_manager is not None:
         task_manager.shutdown()
+    # BatchTaskManager 持有独立线程池，需单独关闭；其 shutdown 不会取消
+    # 正在运行的 leaf 任务（由 TaskManager.cancel / shutdown 接管）
+    batch_task_manager: BatchTaskManager | None = getattr(
+        app.state, "batch_task_manager", None
+    )
+    if batch_task_manager is not None:
+        batch_task_manager.shutdown()
 
 
 def create_app(root: Path | None = None) -> FastAPI:
@@ -65,6 +72,11 @@ def create_app(root: Path | None = None) -> FastAPI:
     resolved_root = _resolve_initial_root(root)
     app.state.root = resolved_root
     app.state.task_manager = TaskManager(max_workers=2)
+    # V1.1：BatchTaskManager 包装 TaskManager 提供批量任务队列
+    # max_workers 默认 2，与 TaskManager 一致；配置化留给后续 Task
+    app.state.batch_task_manager = BatchTaskManager(
+        app.state.task_manager, max_workers=2
+    )
 
     # 模板引擎：Jinja2 渲染 HTML 页面（Task 4 起使用）
     app.state.templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
@@ -106,7 +118,7 @@ def _register_routes(app: FastAPI) -> None:
     - /api/health：健康检查
     - fs_router：文件系统浏览 API（Task 1，无 root 启动模式下选择目录）
     - config_router：配置管理 API（Task 2，root 切换 + 配置读写 + 测试 API）
-    - pages_router：HTML 页面路由（/ /projects/{leaf} /projects/{leaf}/logs）
+    - pages_router：HTML 页面路由（/ /projects/{leaf}；v1.1.5 日志改为 API + 弹窗）
     - images_router：图像预览 API（Task 6，bbox 叠加预览图）
     - blocks_router：块编辑 API（Task 7）
     - projects_router：项目 JSON API（/api/projects[/] 与 /api/projects/{leaf}）

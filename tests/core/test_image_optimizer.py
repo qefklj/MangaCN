@@ -9,7 +9,6 @@ import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-import pytest
 from PIL import Image
 
 from manga_translator.core.image_optimizer import (
@@ -267,7 +266,6 @@ def test_optimize_webp_invokes_cwebp(tmp_path: Path):
     """WebP 优化应调用 cwebp 输出到临时文件后替换。"""
     img_path = tmp_path / "test.webp"
     Image.new("RGB", (50, 50), (0, 0, 255)).save(img_path, "WEBP")
-    original_bytes = img_path.read_bytes()
 
     tool_path = tmp_path / "cwebp.exe"
     tool_path.write_bytes(b"fake")
@@ -292,6 +290,46 @@ def test_optimize_webp_invokes_cwebp(tmp_path: Path):
     cmd = mock_run.call_args[0][0]
     assert "-q" in cmd
     assert "90" in cmd
+
+
+def test_optimize_jpeg_lossless_skips_compression(tmp_path: Path):
+    """lossless 模式下 JPEG 应跳过 jpegoptim，直接返回原路径。"""
+    img_path = tmp_path / "test.jpg"
+    Image.new("RGB", (50, 50), (255, 0, 0)).save(img_path, "JPEG")
+    original_bytes = img_path.read_bytes()
+
+    tool_path = tmp_path / "jpegoptim.exe"
+    tool_path.write_bytes(b"fake")
+
+    cfg = _make_config(mode=MODE_LOSSLESS, tools_dir=tmp_path)
+    opt = ImageOptimizer(cfg)
+
+    with patch.object(opt, "_run_subprocess") as mock_run:
+        result = opt.optimize(img_path)
+
+    assert result == img_path
+    assert img_path.read_bytes() == original_bytes
+    mock_run.assert_not_called()
+
+
+def test_optimize_webp_lossless_skips_compression(tmp_path: Path):
+    """lossless 模式下 WebP 应跳过 cwebp，直接返回原路径。"""
+    img_path = tmp_path / "test.webp"
+    Image.new("RGB", (50, 50), (0, 0, 255)).save(img_path, "WEBP")
+    original_bytes = img_path.read_bytes()
+
+    tool_path = tmp_path / "cwebp.exe"
+    tool_path.write_bytes(b"fake")
+
+    cfg = _make_config(mode=MODE_LOSSLESS, tools_dir=tmp_path)
+    opt = ImageOptimizer(cfg)
+
+    with patch.object(opt, "_run_subprocess") as mock_run:
+        result = opt.optimize(img_path)
+
+    assert result == img_path
+    assert img_path.read_bytes() == original_bytes
+    mock_run.assert_not_called()
 
 
 # ---------- 失败容忍 ----------

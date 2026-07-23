@@ -13,9 +13,17 @@ from pathlib import Path
 from ..core.detector import Detector
 from ..core.image_optimizer import ImageOptimizer
 from ..core.ocr import OCR
-from ..core.translator import Translator
+from ..config import AppConfig
+from ..core.translator import TranslatorBackend
 from ..exceptions import MangaTranslatorError, PipelineCancelled
 from ..models.project import Project
+from ..models.stage import (
+    STAGE_KEY_EMBED,
+    STAGE_KEY_EXTRACT,
+    STAGE_KEY_EXPORT,
+    STAGE_KEY_TRANSLATE,
+    StageSwitch,
+)
 from ..models.text_block import (
     STAGE_AWAITING_REVIEW,
     STAGE_AWAITING_EXTRACT_REVIEW,
@@ -42,7 +50,7 @@ def run_full_pipeline(
     orientation_override: str | None = None,
     detector: Detector | None = None,
     ocr: OCR | None = None,
-    translator: Translator | None = None,
+    translator: TranslatorBackend | None = None,
     progress: ProgressTracker | None = None,
     resume: bool = True,
     # Phase 2 新增参数：透传至 embed()
@@ -55,8 +63,22 @@ def run_full_pipeline(
     extract_checkpoint: bool = False,
     embed_checkpoint: bool = False,
     cancel_event: threading.Event | None = None,
+    # V1.1 新增：阶段开关与暂停控制
+    # stage_switches 的 key 取值见 models.stage.KNOWN_STAGE_KEYS，
+    # value 为 StageSwitch；None 或 key 缺失视为 enabled=True，保持向后兼容
+    stage_switches: dict[str, StageSwitch] | None = None,
+    # pause_after 的 key 同 stage_switches，value 为 bool；True 表示该阶段后暂停
+    # 与 stage_switches[key].pause_after 同义，两者同时给出时由本函数决定优先级：
+    # pause_after 显式传入时优先生效，避免两套暂停语义冲突
+    pause_after: dict[str, bool] | None = None,
+    # Task 5 新增：多翻译后端配置；None 时 translate() 用 ollama_url/model 兜底
+    config: AppConfig | None = None,
+    # V1.16 新增：嵌字描边与无字版项目透传
+    # stroke_width 默认 0 不描边；stroke_color 默认白色，构成「黑字白边」双层效果
+    stroke_width: int = 0,
+    stroke_color: tuple[int, int, int] = (255, 255, 255),
 ) -> Project:
-    """对单个叶子文件夹执行全流程：提取 → 翻译 → 嵌字。
+    """对单个叶子文件夹执行全流程：提取 → 翻译 → 嵌字 → 导出。
 
     Args:
         leaf_folder: 叶子文件夹路径
@@ -77,11 +99,50 @@ def run_full_pipeline(
         extract_checkpoint: True 则提取完成后暂停在 awaiting_extract_review，等待人工校正 OCR 后再继续
         embed_checkpoint: True 则嵌字完成后暂停在 awaiting_embed_review，等待人工调整位置后再重嵌
         cancel_event: 外部取消事件，设置后流水线将抛出 PipelineCancelled
+        stage_switches: V1.1 阶段开关，控制各阶段是否执行；None 保持原有全流程行为
+        pause_after: V1.1 阶段后暂停配置，控制各阶段完成后是否暂停返回；None 时由旧 checkpoints 参数推导
 
     Returns:
         最终的 Project
     """
     leaf_folder = Path(leaf_folder)
+
+    # 兼容旧 checkpoints 参数：自动转换为 pause_after
+    # 旧调用方仍传 extract_checkpoint/review_checkpoint/embed_checkpoint，
+    # 此处统一转换为 pause_after 字典，避免后续逻辑重复判断两套参数；
+    # 仅在 pause_after 未显式传入且至少一个 checkpoint 为 True 时转换，
+    # 保证旧调用方行为不变，新调用方优先使用 pause_after
+    if pause_after is None and (extract_checkpoint or review_checkpoint or embed_checkpoint):
+        pause_after = {
+            STAGE_KEY_EXTRACT: extract_checkpoint,
+            STAGE_KEY_TRANSLATE: review_checkpoint,
+            STAGE_KEY_EMBED: embed_checkpoint,
+        }
+
+    # 阶段开关辅助函数：stage_switches 为 None 或 key 缺失时视为 enabled=True
+    # 这样旧调用方（stage_switches=None）行为与原版完全一致
+    def _stage_enabled(key: str) -> bool:
+        if stage_switches is None:
+            return True
+        switch = stage_switches.get(key)
+        return switch is None or switch.enabled
+
+    def _should_pause(key: str) -> bool:
+        # 优先检查独立的 pause_after 参数（旧调用方路径）
+        if pause_after is not None and pause_after.get(key, False):
+            return True
+        # 回退检查 stage_switches[key].pause_after
+        # 前端 buildStageSwitchesFromUI() 把 pause_after 配置放在 stage_switches 内部，
+        # 路由层将空 dict pause_after 转为 None，故必须从 stage_switches 读取才能生效
+        if stage_switches is not None:
+            switch = stage_switches.get(key)
+            if switch is not None and switch.pause_after:
+                return True
+        return False
+
+    # 将取消事件绑定到 progress，使 extract/translate/embed 循环能感知取消信号
+    if progress is not None and cancel_event is not None:
+        progress.set_cancel_event(cancel_event)
 
     # 续做：加载已有项目
     project: Project | None = None
@@ -89,106 +150,169 @@ def run_full_pipeline(
         project = load_project(leaf_folder)
 
     # 阶段1：提取
-    if project is None or not project.images or project.stage == "" or not _has_blocks(project):
-        if project is not None and not _has_blocks(project):
-            logger.info("项目 blocks 为空，将重新提取")
-        logger.info("=== 阶段1：提取 %s ===", leaf_folder)
-        try:
-            project = extract(
-                leaf_folder,
-                orientation_override=orientation_override,
-                detector=detector,
-                ocr=ocr,
-                progress=progress,
-                force=project is None,
-            )
-        except PipelineCancelled:
-            project.stage = STAGE_CANCELLED
-            save_project(project, leaf_folder)
-            raise
-        except MangaTranslatorError as e:
-            # 业务异常：记录到项目错误清单供 Web 端展示，断点续做
-            _record_pipeline_error(project, "extracting", e, leaf_folder)
-            raise
-        except Exception as e:
-            # 未预期异常：同样持久化以便排查
-            _record_pipeline_error(project, "extracting", e, leaf_folder)
-            raise
+    # extract 被禁用时保留现有 project.json 不动；若项目未提取过则后续阶段
+    # 因缺少 blocks 自然跳过（translate 需 extracted 块，embed 需 translated 块）
+    if _stage_enabled(STAGE_KEY_EXTRACT):
+        if project is None or not project.images or project.stage == "" or not _has_blocks(project):
+            if project is not None and not _has_blocks(project):
+                logger.info("项目 blocks 为空，将重新提取")
+            logger.info("=== 阶段1：提取 %s ===", leaf_folder)
+            try:
+                project = extract(
+                    leaf_folder,
+                    orientation_override=orientation_override,
+                    detector=detector,
+                    ocr=ocr,
+                    progress=progress,
+                    force=project is None,
+                )
+            except PipelineCancelled:
+                project.stage = STAGE_CANCELLED
+                save_project(project, leaf_folder)
+                raise
+            except MangaTranslatorError as e:
+                # 业务异常：记录到项目错误清单供 Web 端展示，断点续做
+                _record_pipeline_error(project, "extracting", e, leaf_folder)
+                raise
+            except Exception as e:
+                # 未预期异常：同样持久化以便排查
+                _record_pipeline_error(project, "extracting", e, leaf_folder)
+                raise
+        else:
+            logger.info("跳过提取阶段（已有 %d 张图）", len(project.images))
     else:
-        logger.info("跳过提取阶段（已有 %d 张图）", len(project.images))
+        # extract 阶段被禁用：保留现有 project.json 不动
+        # 若项目未提取过，后续 translate/embed 阶段会因缺少 blocks 而跳过
+        logger.info("extract 阶段已禁用，跳过提取")
+        if project is None:
+            logger.warning(
+                "extract 阶段被禁用且项目 %s 未提取过，后续阶段将无内容可处理",
+                leaf_folder,
+            )
 
     # 提取检查点：提取完成后暂停，由用户校正 OCR 后再继续
-    if extract_checkpoint:
+    if _should_pause(STAGE_KEY_EXTRACT):
         logger.info("提取完成，暂停在提取检查点")
-        project.stage = STAGE_AWAITING_EXTRACT_REVIEW
-        save_project(project, leaf_folder)
+        if project is not None:
+            project.stage = STAGE_AWAITING_EXTRACT_REVIEW
+            save_project(project, leaf_folder)
         return project
 
     # 阶段2：翻译
-    if project.stage == "" or project.stage == "extracted" or project.stage == STAGE_AWAITING_EXTRACT_REVIEW or _has_pending_translation(project):
-        logger.info("=== 阶段2：翻译 %s ===", leaf_folder)
-        try:
-            project = translate(
-                project,
-                ollama_url=ollama_url,
-                model=model,
-                context_size=context_size,
-                translator=translator,
-                progress=progress,
-            )
-        except PipelineCancelled:
-            project.stage = STAGE_CANCELLED
-            save_project(project, leaf_folder)
-            raise
-        except MangaTranslatorError as e:
-            _record_pipeline_error(project, "translating", e, leaf_folder)
-            raise
-        except Exception as e:
-            _record_pipeline_error(project, "translating", e, leaf_folder)
-            raise
+    # translate 被禁用时保留 translation 为空（不自动用原文填充），
+    # embed 阶段遇到空翻译块因 status != STATUS_TRANSLATED 自然跳过
+    if _stage_enabled(STAGE_KEY_TRANSLATE):
+        if project is not None and (
+            project.stage == ""
+            or project.stage == "extracted"
+            or project.stage == STAGE_AWAITING_EXTRACT_REVIEW
+            or _has_pending_translation(project)
+        ):
+            logger.info("=== 阶段2：翻译 %s ===", leaf_folder)
+            try:
+                project = translate(
+                    project,
+                    ollama_url=ollama_url,
+                    model=model,
+                    context_size=context_size,
+                    translator=translator,
+                    progress=progress,
+                    config=config,
+                )
+            except PipelineCancelled:
+                project.stage = STAGE_CANCELLED
+                save_project(project, leaf_folder)
+                raise
+            except MangaTranslatorError as e:
+                _record_pipeline_error(project, "translating", e, leaf_folder)
+                raise
+            except Exception as e:
+                _record_pipeline_error(project, "translating", e, leaf_folder)
+                raise
+        else:
+            logger.info("跳过翻译阶段（stage=%s）", project.stage if project else "None")
     else:
-        logger.info("跳过翻译阶段（stage=%s）", project.stage)
+        # translate 阶段被禁用：保留 translation 为空
+        # spec 明确要求「跳过翻译」时 translation 保留为空，嵌字阶段遇到空翻译跳过该块
+        logger.info("translate 阶段已禁用，跳过翻译（保留 translation 为空）")
 
     # 校对检查点：翻译完成后暂停，由 Web 端校对通过后再触发嵌字
-    if review_checkpoint:
+    if _should_pause(STAGE_KEY_TRANSLATE):
         logger.info("翻译完成，暂停在校对检查点")
-        project.stage = STAGE_AWAITING_REVIEW
-        save_project(project, leaf_folder)
+        if project is not None:
+            project.stage = STAGE_AWAITING_REVIEW
+            save_project(project, leaf_folder)
         return project
 
     # 阶段3：嵌字
-    if project.stage not in ("embedded", STAGE_AWAITING_EMBED_REVIEW) or _has_pending_embedding(project):
-        logger.info("=== 阶段3：嵌字 %s ===", leaf_folder)
-        try:
-            project = embed(
-                project,
-                font_path=font_path,
-                inpainter_name=inpainter_name,
-                progress=progress,
-                inpainter_device=inpainter_device,
-                inpainter_models_dir=inpainter_models_dir,
-                optimizer=optimizer,
-                output_format=output_format,
-            )
-        except PipelineCancelled:
-            project.stage = STAGE_CANCELLED
-            save_project(project, leaf_folder)
-            raise
-        except MangaTranslatorError as e:
-            _record_pipeline_error(project, "embedding", e, leaf_folder)
-            raise
-        except Exception as e:
-            _record_pipeline_error(project, "embedding", e, leaf_folder)
-            raise
+    # embed 被禁用时不生成导出图，project.stage 保持在翻译后状态
+    if _stage_enabled(STAGE_KEY_EMBED):
+        if project is not None and (
+            project.stage not in ("embedded", STAGE_AWAITING_EMBED_REVIEW)
+            or _has_pending_embedding(project)
+        ):
+            logger.info("=== 阶段3：嵌字 %s ===", leaf_folder)
+            # V1.16：加载无字版项目（若 project.reference_project_path 已配置）
+            # 无字版模式下 embed() 自动跳过 inpaint 与 _extract_text_color，
+            # 并从无字版项目读取同名图片作为嵌字底图
+            reference_project = _load_reference_project(project)
+            try:
+                project = embed(
+                    project,
+                    font_path=font_path,
+                    inpainter_name=inpainter_name,
+                    progress=progress,
+                    inpainter_device=inpainter_device,
+                    inpainter_models_dir=inpainter_models_dir,
+                    optimizer=optimizer,
+                    output_format=output_format,
+                    cancel_event=cancel_event,
+                    reference_project=reference_project,
+                    stroke_width=stroke_width,
+                    stroke_color=stroke_color,
+                    export_cfg=config,
+                )
+            except PipelineCancelled:
+                project.stage = STAGE_CANCELLED
+                save_project(project, leaf_folder)
+                raise
+            except MangaTranslatorError as e:
+                _record_pipeline_error(project, "embedding", e, leaf_folder)
+                raise
+            except Exception as e:
+                _record_pipeline_error(project, "embedding", e, leaf_folder)
+                raise
+        else:
+            logger.info("跳过嵌字阶段（stage=%s）", project.stage if project else "None")
     else:
-        logger.info("跳过嵌字阶段（stage=%s）", project.stage)
+        # embed 阶段被禁用：不生成导出图
+        logger.info("embed 阶段已禁用，跳过嵌字（不生成导出图）")
 
     # 嵌字检查点：嵌字完成后暂停，由用户调整位置后再重嵌
-    if embed_checkpoint:
+    if _should_pause(STAGE_KEY_EMBED):
         logger.info("嵌字完成，暂停在嵌字检查点")
-        project.stage = STAGE_AWAITING_EMBED_REVIEW
-        save_project(project, leaf_folder)
+        if project is not None:
+            project.stage = STAGE_AWAITING_EMBED_REVIEW
+            save_project(project, leaf_folder)
         return project
+
+    # 阶段4：导出
+    # V1.1：export 阶段控制最终输出文件夹的生成（按 export_dir 命名规则拷贝嵌字图）
+    # 当前 embed 已直接输出到原图同目录（_cn 后缀），独立的导出步骤（复制到 export_dir 路径）
+    # 由后续 Task 实现完整逻辑；此处先建立阶段开关检查点，保证 stage_switches
+    # 中 export key 能被识别并生效，避免后续 Task 改动 runner 控制流
+    #
+    # 日志使用 debug 而非 info：placeholder 阶段无实际工作，info 级别会在测试
+    # 结束后线程仍在执行时触发 logging I/O 错误（caplog handler 已关闭）；
+    # 显式禁用时仍用 info 提示用户跳过了导出
+    if _stage_enabled(STAGE_KEY_EXPORT):
+        logger.debug("=== 阶段4：导出 %s ===", leaf_folder)
+        # TODO: 调用 storage.project_store.export_dir(project.root_path, cfg)
+        #       生成导出路径，将 _cn 嵌字图复制到导出路径。具体实现由后续 Task 完成。
+        logger.debug("导出阶段完成（当前为 placeholder，embed 已直接输出到原图同目录）")
+    else:
+        # export 阶段被禁用：不进行最终导出（保留 _cn 嵌字图在原图同目录）
+        logger.info("export 阶段已禁用，跳过导出（不输出最终文件夹）")
 
     return project
 
@@ -207,6 +331,50 @@ def _record_pipeline_error(
     save_project(project, leaf_folder)
 
 
+def _load_reference_project(project: Project) -> Project | None:
+    """V1.16：根据 project.reference_project_path 加载无字版项目。
+
+    reference_project_path 为 None 或空字符串时返回 None（不启用无字版模式）。
+    路径可以是绝对路径，也可以是相对于当前项目 root_path 的相对路径；
+    路径不存在或加载失败时记录 warning 并返回 None，避免阻塞主流水线
+    （用户可能在配置后移动/删除了无字版项目目录）。
+
+    Args:
+        project: 当前项目（已加载的 Project 实例）
+
+    Returns:
+        无字版项目的 Project 实例，或 None 表示不启用无字版模式
+    """
+    ref_path_str = project.reference_project_path
+    if not ref_path_str:
+        return None
+
+    ref_path = Path(ref_path_str)
+    if not ref_path.is_absolute():
+        # 相对路径基于当前项目 root_path 解析
+        ref_path = Path(project.root_path) / ref_path
+
+    if not ref_path.is_dir():
+        logger.warning(
+            "无字版项目目录不存在: %s（项目 %s），回退原图嵌字",
+            ref_path, project.root_path,
+        )
+        return None
+
+    ref_proj = load_project(ref_path)
+    if ref_proj is None:
+        logger.warning(
+            "无字版项目未提取过（无 project.json）: %s，回退原图嵌字",
+            ref_path,
+        )
+        return None
+
+    logger.info(
+        "启用无字版模式：从 %s 读取嵌字底图", ref_path,
+    )
+    return ref_proj
+
+
 def run_batch(
     root: str | Path,
     *,
@@ -223,6 +391,8 @@ def run_batch(
     inpainter_models_dir: Path | None = None,
     optimizer: ImageOptimizer | None = None,
     output_format: str = "keep",
+    # Task 5 新增：多翻译后端配置
+    config: AppConfig | None = None,
 ) -> list[Project]:
     """递归发现所有叶子文件夹，批量执行全流程。
 
@@ -281,6 +451,7 @@ def run_batch(
                 inpainter_models_dir=inpainter_models_dir,
                 optimizer=optimizer,
                 output_format=output_format,
+                config=config,
             )
             projects.append(project)
         except MangaTranslatorError as e:
@@ -299,8 +470,21 @@ def _has_blocks(project: Project) -> bool:
 
 
 def _has_pending_translation(project: Project) -> bool:
-    """是否有块需要翻译（extracted 或 failed）。"""
-    return any(b.status in ("extracted", "failed") for b in project.all_blocks())
+    """是否有块需要翻译。
+
+    判定条件与 translate 阶段的 pending 收集逻辑保持一致：
+        - extracted/failed：常规待翻译
+        - translation 为空且状态非完成态（translated/embedded/approved）：
+          覆盖用户手动改状态（如 reviewed）但译文仍空的场景
+    """
+    return any(
+        b.status in ("extracted", "failed")
+        or (
+            not b.translation
+            and b.status not in ("translated", "embedded", "approved")
+        )
+        for b in project.all_blocks()
+    )
 
 
 def _has_pending_embedding(project: Project) -> bool:

@@ -7,9 +7,14 @@ from unittest.mock import MagicMock, patch
 import httpx
 import pytest
 
+from manga_translator.core.budget import RoughEstimateCounter, TokenCounterProtocol
 from manga_translator.core.chunker import Chunk
-from manga_translator.core.translator import Translator
-from manga_translator.exceptions import OllamaConnectionError, TranslationError
+from manga_translator.core.translator import (
+    OllamaTranslator,
+    _parse_translation_json,
+    create_translator,
+)
+from manga_translator.exceptions import ConfigError, OllamaConnectionError, TranslationError
 from manga_translator.models.text_block import TextBlock
 
 
@@ -32,7 +37,7 @@ def _mock_response(content: str, status: int = 200) -> MagicMock:
 
 def test_translate_batch_success():
     """正常翻译：LLM 返回 JSON 数组，应正确解析。"""
-    translator = Translator("http://localhost:11434", "test-model")
+    translator = OllamaTranslator("http://localhost:11434", "test-model")
     blocks = [_make_block(0, "こんにちは"), _make_block(1, "ありがとう")]
     chunk = Chunk(index=0, blocks=blocks)
 
@@ -51,7 +56,7 @@ def test_translate_batch_success():
 
 def test_translate_batch_with_summary():
     """带前文摘要的翻译：prompt 中应包含摘要。"""
-    translator = Translator("http://localhost:11434", "test-model")
+    translator = OllamaTranslator("http://localhost:11434", "test-model")
     blocks = [_make_block(0)]
     chunk = Chunk(index=0, blocks=blocks)
 
@@ -71,7 +76,7 @@ def test_translate_batch_with_summary():
 
 def test_translate_batch_parses_json_with_surrounding_text():
     """LLM 输出含多余文本时，应提取 JSON 数组。"""
-    translator = Translator()
+    translator = OllamaTranslator()
     blocks = [_make_block(0)]
     chunk = Chunk(index=0, blocks=blocks)
 
@@ -86,9 +91,12 @@ def test_translate_batch_parses_json_with_surrounding_text():
 
 
 def test_translate_batch_invalid_json_raises():
-    """LLM 输出无法解析时抛 TranslationError。"""
-    translator = Translator()
-    blocks = [_make_block(0)]
+    """LLM 输出无法解析且多块场景抛 TranslationError。
+
+    V1.16.6：单块场景已有容错（直接当译文用），此处用多块场景验证抛错路径。
+    """
+    translator = OllamaTranslator()
+    blocks = [_make_block(0), _make_block(1)]
     chunk = Chunk(index=0, blocks=blocks)
 
     mock_resp = _mock_response("这不是 JSON")
@@ -101,7 +109,7 @@ def test_translate_batch_invalid_json_raises():
 
 def test_translate_batch_connection_error():
     """连接失败抛 OllamaConnectionError（不重试）。"""
-    translator = Translator("http://nonexistent:11434")
+    translator = OllamaTranslator("http://nonexistent:11434")
     blocks = [_make_block(0)]
     chunk = Chunk(index=0, blocks=blocks)
 
@@ -113,7 +121,7 @@ def test_translate_batch_connection_error():
 
 def test_translate_batch_retries_on_timeout():
     """超时后应重试，最终成功。"""
-    translator = Translator()
+    translator = OllamaTranslator()
     blocks = [_make_block(0)]
     chunk = Chunk(index=0, blocks=blocks)
 
@@ -131,7 +139,7 @@ def test_translate_batch_retries_on_timeout():
 
 def test_translate_batch_max_retries_exceeded():
     """超过最大重试次数后抛 TranslationError。"""
-    translator = Translator()
+    translator = OllamaTranslator()
     blocks = [_make_block(0)]
     chunk = Chunk(index=0, blocks=blocks)
 
@@ -143,7 +151,7 @@ def test_translate_batch_max_retries_exceeded():
 
 
 def test_health_check_ok():
-    translator = Translator()
+    translator = OllamaTranslator()
     mock_resp = MagicMock(spec=httpx.Response)
     mock_resp.status_code = 200
 
@@ -153,7 +161,7 @@ def test_health_check_ok():
 
 
 def test_health_check_fail():
-    translator = Translator("http://nonexistent:11434")
+    translator = OllamaTranslator("http://nonexistent:11434")
 
     with patch.object(httpx.Client, "get", side_effect=httpx.ConnectError("refused")):
         assert translator.health_check() is False
@@ -162,7 +170,7 @@ def test_health_check_fail():
 
 def test_summarize_success():
     """摘要生成应返回 LLM 输出。"""
-    translator = Translator()
+    translator = OllamaTranslator()
     blocks = [_make_block(0, "こんにちは")]
     chunk = Chunk(index=0, blocks=blocks)
     translations = {"blk_000_000": "你好"}
@@ -177,22 +185,36 @@ def test_summarize_success():
 
 
 def test_translate_batch_empty_content_raises():
-    """LLM 返回空内容抛 TranslationError。"""
-    translator = Translator()
+    """LLM 返回空内容抛 TranslationError，错误信息含 done_reason/eval_count 便于诊断。"""
+    translator = OllamaTranslator("http://localhost:11434", "test-model")
     blocks = [_make_block(0)]
     chunk = Chunk(index=0, blocks=blocks)
 
-    mock_resp = _mock_response("")
+    # 构造带 done_reason / eval_count 的空 content 响应（模拟 Ollama 真实返回）
+    mock_resp = MagicMock(spec=httpx.Response)
+    mock_resp.status_code = 200
+    mock_resp.json.return_value = {
+        "message": {"content": ""},
+        "done_reason": "stop",
+        "eval_count": 0,
+        "prompt_eval_count": 50,
+        "total_duration": 2000000000,
+    }
+    mock_resp.text = ""
 
     with patch.object(httpx.Client, "post", return_value=mock_resp):
-        with pytest.raises(TranslationError, match="内容为空"):
+        with pytest.raises(TranslationError, match="done_reason=stop") as exc_info:
             translator.translate_batch(chunk)
+    # 错误信息包含诊断字段与模型名，便于用户排查
+    msg = str(exc_info.value)
+    assert "eval_count=0" in msg
+    assert "test-model" in msg
     translator.close()
 
 
 def test_translate_batch_non_200_status_raises():
     """非 200 状态码抛 TranslationError 并触发重试。"""
-    translator = Translator()
+    translator = OllamaTranslator()
     blocks = [_make_block(0)]
     chunk = Chunk(index=0, blocks=blocks)
 
@@ -218,7 +240,7 @@ def test_parse_translations_filters_unknown_ids():
     ])
     mock_resp = _mock_response(llm_output)
 
-    translator = Translator()
+    translator = OllamaTranslator()
     with patch.object(httpx.Client, "post", return_value=mock_resp):
         result = translator.translate_batch(chunk)
 
@@ -230,6 +252,261 @@ def test_parse_translations_filters_unknown_ids():
 
 def test_translator_context_manager():
     """上下文管理器应正确关闭客户端。"""
-    with Translator() as translator:
+    with OllamaTranslator() as translator:
         assert translator._client is None  # 懒加载
     # 退出后应已清理
+
+
+# ---- V1.2 一次性预算计算测试 ----
+
+
+def test_translator_num_predict_calculated_from_context_size():
+    """num_predict 应在构造时按 floor(context_size * 0.5) 一次性计算。
+
+    V1.16.8：NUM_PREDICT_RATIO 从 0.3 提到 0.5。
+    """
+    translator = OllamaTranslator(context_size=8192)
+    # floor(8192 * 0.5) = 4096
+    assert translator._num_predict == 4096
+    translator.close()
+
+
+def test_translator_chunk_input_budget_calculated_from_context_size():
+    """chunk_input_budget 应在构造时按 floor(context_size * 0.4) 一次性计算。"""
+    translator = OllamaTranslator(context_size=8192)
+    # floor(8192 * 0.4) = floor(3276.8) = 3276
+    assert translator._chunk_input_budget == 3276
+    translator.close()
+
+
+def test_translator_default_token_counter():
+    """不传 token_counter 时应默认使用 RoughEstimateCounter。"""
+    translator = OllamaTranslator()
+    assert isinstance(translator._token_counter, RoughEstimateCounter)
+    translator.close()
+
+
+def test_translator_custom_token_counter():
+    """传入自定义 token_counter 时应被采用。"""
+    mock_counter = MagicMock(spec=TokenCounterProtocol)
+    translator = OllamaTranslator(token_counter=mock_counter)
+    assert translator._token_counter is mock_counter
+    translator.close()
+
+
+def test_translator_summarize_uses_override():
+    """summarize() 应将 summary_budget 作为 num_predict_override 传入 _call_ollama。"""
+    translator = OllamaTranslator()
+    blocks = [_make_block(0, "こんにちは")]
+    chunk = Chunk(index=0, blocks=blocks)
+    translations = {"blk_000_000": "你好"}
+
+    with patch.object(translator, "_call_ollama", return_value="摘要内容") as mock_call:
+        translator.summarize(chunk, translations)
+
+    # summarize 默认 summary_budget=400
+    assert mock_call.called
+    # _call_ollama(prompt, system, temperature, num_predict_override)
+    call_kwargs = mock_call.call_args
+    # 第 4 个位置参数或 num_predict_override 关键字
+    override = call_kwargs.kwargs.get("num_predict_override")
+    if override is None:
+        override = call_kwargs.args[3] if len(call_kwargs.args) >= 4 else None
+    assert override == 400
+    translator.close()
+
+
+def test_translator_call_ollama_without_override_uses_default():
+    """_call_ollama 不传 override 时，options.num_predict 应为 self._num_predict。"""
+    translator = OllamaTranslator(context_size=8192)
+    # floor(8192 * 0.5) = 4096（V1.16.8：NUM_PREDICT_RATIO 从 0.3 提到 0.5）
+    assert translator._num_predict == 4096
+
+    mock_resp = _mock_response("some content")
+    with patch.object(httpx.Client, "post", return_value=mock_resp) as mock_post:
+        translator._call_ollama("prompt", "system", 0.3)
+
+    body = mock_post.call_args.kwargs["json"]
+    assert body["options"]["num_predict"] == 4096
+    translator.close()
+
+
+def test_translator_call_ollama_with_override():
+    """_call_ollama 传入 override 时，options.num_predict 应为 override 值。"""
+    translator = OllamaTranslator(context_size=8192)
+
+    mock_resp = _mock_response("some content")
+    with patch.object(httpx.Client, "post", return_value=mock_resp) as mock_post:
+        translator._call_ollama("prompt", "system", 0.3, num_predict_override=200)
+
+    body = mock_post.call_args.kwargs["json"]
+    assert body["options"]["num_predict"] == 200
+    translator.close()
+
+
+def _mock_chat_400_template_error() -> MagicMock:
+    """构造 /api/chat 因 chat template 解析失败返回 400 的 mock 响应。"""
+    resp = MagicMock(spec=httpx.Response)
+    resp.status_code = 400
+    resp.text = '{"error":"Unable to generate parser for this template. Automatic parser generation failed"}'
+    resp.json.return_value = {"error": resp.text}
+    return resp
+
+
+def _mock_generate_response(content: str) -> MagicMock:
+    """构造 /api/generate 成功响应（response 字段而非 message.content）。"""
+    resp = MagicMock(spec=httpx.Response)
+    resp.status_code = 200
+    resp.json.return_value = {"response": content}
+    resp.text = content
+    return resp
+
+
+def test_translator_call_ollama_falls_back_to_generate_on_template_error():
+    """_call_ollama 在 chat template 解析失败时应自动回退到 /api/generate。"""
+    translator = OllamaTranslator("http://localhost:11434", "test-model", context_size=8192)
+
+    chat_400 = _mock_chat_400_template_error()
+    generate_ok = _mock_generate_response("回退生成内容")
+    responses = [chat_400, generate_ok]
+
+    def _fake_post(url, json=None, **kwargs):
+        return responses.pop(0)
+
+    with patch.object(httpx.Client, "post", side_effect=_fake_post) as mock_post:
+        result = translator._call_ollama("prompt", "system", 0.3)
+
+    assert result == "回退生成内容"
+    # 第一次调用 /api/chat，第二次回退到 /api/generate
+    assert mock_post.call_count == 2
+    assert "/api/chat" in str(mock_post.call_args_list[0])
+    assert "/api/generate" in str(mock_post.call_args_list[1])
+    translator.close()
+
+
+def test_translator_call_ollama_no_fallback_on_other_400():
+    """_call_ollama 对非 template 解析的 400 错误应正常抛出，不回退。"""
+    translator = OllamaTranslator("http://localhost:11434", "test-model", context_size=8192)
+
+    resp_400 = MagicMock(spec=httpx.Response)
+    resp_400.status_code = 400
+    resp_400.text = '{"error":"model not found"}'
+    resp_400.json.return_value = {"error": "model not found"}
+
+    with patch.object(httpx.Client, "post", return_value=resp_400):
+        with pytest.raises(TranslationError, match="非 200"):
+            translator._call_ollama("prompt", "system", 0.3)
+    translator.close()
+
+
+def test_translator_call_ollama_generate_parses_response_field():
+    """_call_ollama_generate 应正确解析 /api/generate 返回的 response 字段。"""
+    translator = OllamaTranslator("http://localhost:11434", "test-model", context_size=8192)
+
+    mock_resp = _mock_generate_response("生成结果")
+    with patch.object(httpx.Client, "post", return_value=mock_resp) as mock_post:
+        result = translator._call_ollama_generate("prompt", "system", 0.3, 4096)
+
+    assert result == "生成结果"
+    body = mock_post.call_args.kwargs["json"]
+    # /api/generate 用 prompt 字段而非 messages
+    assert "prompt" in body
+    assert "messages" not in body
+    assert body["options"]["num_predict"] == 4096
+    translator.close()
+
+
+def test_call_ollama_logs_current_model():
+    """V1.16.6：_call_ollama 应记录当前使用的模型名，便于排查切换不生效问题。"""
+    translator = OllamaTranslator("http://localhost:11434", "my-model:7b", context_size=8192)
+
+    chat_200 = MagicMock(spec=httpx.Response)
+    chat_200.status_code = 200
+    chat_200.json.return_value = {"message": {"content": "ok"}}
+    chat_200.text = '{"message": {"content": "ok"}}'
+
+    with patch.object(httpx.Client, "post", return_value=chat_200):
+        with patch.object(translator, "_log_model_in_use") as mock_log:
+            translator._call_ollama("prompt", "system", 0.3)
+
+    mock_log.assert_called_once_with("my-model:7b")
+    translator.close()
+
+
+# ---- V1.16.6 单块容错解析测试 ----
+
+
+def test_parse_translation_json_single_block_plain_text_fallback():
+    """V1.16.6：单块场景下 LLM 返回纯文本译文时，容错作为该块译文。"""
+    result = _parse_translation_json("啊，你们两人回来了", {"blk_000_000"})
+    assert result == {"blk_000_000": "啊，你们两人回来了"}
+
+
+def test_parse_translation_json_single_block_strips_translation_prefix():
+    """单块容错应过滤「译文：」「翻译：」前缀。"""
+    result = _parse_translation_json("译文：回来了", {"blk_001"})
+    assert result == {"blk_001": "回来了"}
+
+
+def test_parse_translation_json_single_block_strips_explanatory_tail():
+    """单块容错应截断 LLM 解释性尾注（首个空行后内容）。"""
+    raw = "啊，你们两人回来了\n\n以上是翻译内容，请查收。"
+    result = _parse_translation_json(raw, {"blk_001"})
+    assert result == {"blk_001": "啊，你们两人回来了"}
+
+
+def test_parse_translation_json_multi_block_no_fallback():
+    """多块场景下 LLM 返回纯文本时仍抛 TranslationError（无法可靠匹配）。"""
+    with pytest.raises(TranslationError, match="无法解析"):
+        _parse_translation_json("啊，你们两人回来了", {"blk_001", "blk_002"})
+
+
+# ---- V1.1.5 Task 5：多翻译后端工厂 ----
+
+
+def test_create_translator_ollama():
+    """create_translator 对 ollama 后端返回 OllamaTranslator。"""
+    from manga_translator.config import AppConfig
+
+    cfg = AppConfig(translator_backend="ollama")
+    translator = create_translator(cfg)
+    assert isinstance(translator, OllamaTranslator)
+    translator.close()
+
+
+def test_create_translator_openai_compatible_backends():
+    """create_translator 对 OpenAI 兼容后端返回 OpenAICompatibleTranslator。"""
+    from manga_translator.config import AppConfig
+    from manga_translator.core.api_translator import OpenAICompatibleTranslator
+
+    for backend in ("deepseek", "qwen", "gpt", "kimi"):
+        cfg = AppConfig(
+            translator_backend=backend,
+            api_key="sk-test",
+            api_base_url="https://api.example.com/v1",
+            api_model="test-model",
+        )
+        translator = create_translator(cfg)
+        assert isinstance(translator, OpenAICompatibleTranslator), backend
+        assert translator._backend == backend
+        translator.close()
+
+
+def test_create_translator_unsupported_backend_raises():
+    """create_translator 遇到不支持的 backend 时抛 ConfigError。"""
+    from manga_translator.config import AppConfig
+
+    cfg = AppConfig(translator_backend="unknown")
+    with pytest.raises(ConfigError, match="不支持的翻译后端"):
+        create_translator(cfg)
+
+
+def test_create_translator_passes_token_counter():
+    """create_translator 应将 token_counter 注入到后端实现。"""
+    from manga_translator.config import AppConfig
+
+    counter = RoughEstimateCounter()
+    cfg = AppConfig(translator_backend="ollama")
+    translator = create_translator(cfg, token_counter=counter)
+    assert translator._token_counter is counter
+    translator.close()

@@ -1,6 +1,7 @@
 """pytest 共享 fixture。"""
 from __future__ import annotations
 
+import logging
 import sys
 from pathlib import Path
 from typing import Iterator
@@ -11,6 +12,35 @@ from PIL import Image
 # 让 src 可导入（开发模式下）
 ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT))
+
+
+@pytest.fixture(autouse=True)
+def _reset_manga_translator_logger():
+    """每个测试前后清理 manga_translator logger 的 handler，避免跨测试累积。
+
+    背景：``setup_logging`` 会向 ``manga_translator`` logger 添加 FileHandler，
+    每个测试用例的 ``tmp_path`` 不同导致幂等性检查（按路径比对）无法命中，
+    handler 在测试间累积，使一条日志被写入多个文件并冒泡到 stderr。
+    本 fixture 在测试结束后清空 handler，下一次 ``setup_logging`` 重新添加，
+    既保证日志写入功能正常，又消除「测试时工作台大量重复输出」的问题。
+    """
+    logger = logging.getLogger("manga_translator")
+    saved_handlers = list(logger.handlers)
+    saved_propagate = logger.propagate
+    # 测试开始前清空：上一轮测试可能已添加 handler 未被清理
+    for h in list(logger.handlers):
+        logger.removeHandler(h)
+    yield
+    # 测试结束后清空：避免本测试添加的 handler 影响后续测试
+    for h in list(logger.handlers):
+        try:
+            h.close()
+        except OSError:
+            pass
+        logger.removeHandler(h)
+    # 恢复初始 handler 与 propagate 状态（多数情况下都是空 + True）
+    logger.handlers = saved_handlers
+    logger.propagate = saved_propagate
 
 
 @pytest.fixture
@@ -89,3 +119,6 @@ def available_font_path() -> Path | None:
         return resolve_font_path(None)
     except Exception:
         return None
+
+
+
