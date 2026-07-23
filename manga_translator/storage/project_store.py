@@ -24,10 +24,9 @@ from typing import TYPE_CHECKING, Any, Protocol
 from ..exceptions import ProjectCorruptedError, ProjectIOError
 from ..models.project import Project
 from ..models.text_block import SUPPORTED_IMAGE_EXTS
-# infrastructure 层 import web/schemas 是 V1.1 显式允许的特例：
-# TreeNode 是纯结构定义（无 FastAPI 依赖），让 storage 直接构造 TreeNode
-# 可避免路由层再做一次 dict→TreeNode 的转换，降低重复代码。
-from ..web.schemas import TreeNode
+# S1-1：TreeNode 已迁移到 models/tree.py，消除 storage→web 反向依赖。
+# storage 层直接 import models 层的数据模型构造项目树。
+from ..models.tree import TreeNode
 
 if TYPE_CHECKING:
     # 仅用于类型检查，运行时不导入，避免 storage → web → storage 循环依赖

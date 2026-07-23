@@ -1,6 +1,5 @@
-"""infrastructure 层：封装外部依赖（transformers、HTTP 客户端等）。
+"""infrastructure 层：预留层，未来用于封装外部服务适配器。
 
-依赖方向（AGENTS.md）：本层实现 ``core`` 层定义的接口，
-``core`` 层不直接 import 本层；上层（application / interfaces）
-通过依赖注入将本层实例传入 ``core``。
+S1-2：当前为空占位。外部调用（OCR、翻译、图像优化）直接在 core 层实现。
+未来如需抽离远程 OCR API、云存储等适配器，可在此层实现。
 """

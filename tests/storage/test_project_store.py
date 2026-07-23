@@ -493,3 +493,19 @@ def test_export_dir_strips_prefix_leading_spaces(tmp_path: Path):
     result = export_dir(leaf, FakeCfg())
     assert result.name == "lead漫画", "prefix 开头空格应被 strip"
     assert not result.name.startswith(" "), "dir_name 不应以空格开头"
+
+
+def test_storage_does_not_import_web_schemas():
+    """S1-1：storage 层不应 import web.schemas，消除反向依赖。
+
+    验证方式：检查 storage.project_store 模块的源码不包含
+    'from ..web.schemas import' 或 'web.schemas'。
+    """
+    import inspect
+    from manga_translator.storage import project_store
+
+    source = inspect.getsource(project_store)
+    assert "from ..web.schemas import" not in source, \
+        "storage 不应反向依赖 web.schemas"
+    assert "web.schemas" not in source, \
+        "storage 源码中不应出现 web.schemas 引用"
