@@ -393,9 +393,12 @@ def export_dir(leaf_path: str | Path, cfg) -> Path:
         return Path(leaf_path)
     prefix = getattr(cfg, "export_prefix", "") or ""
     suffix = getattr(cfg, "export_suffix", "") or ""
-    # V1.16.9：rstrip dir_name 尾部空格，防御配置层漏 rstrip 与 API 直接传参。
-    # Windows 目录名末尾空格会被 mkdir 自动 strip，但 pathlib 拼接路径保留
-    # 原始空格，导致 save_image 写入路径与实际目录不一致 → FileNotFoundError。
-    # 保留前导空格（设计意图：与原目录名分隔，如 "原名 [klj机翻]"）。
-    dir_name = f"{prefix}{Path(leaf_path).name}{suffix}".rstrip()
+    # V1.16.10：strip dir_name 首尾空格，防御配置层漏处理与 API 直接传参。
+    # - 尾部空格：Windows 目录名末尾空格会被 mkdir 自动 strip，但 pathlib
+    #   拼接保留原始空格，save_image 写入路径与实际目录不一致 → FileNotFoundError
+    # - 开头空格：资源管理器显示目录名时会 strip 开头空格，prefix 开头空格
+    #   不可见，用户体验差（看起来前缀没生效）
+    # strip 仅去首尾，不影响中间空格（suffix 前导空格作为原名与后缀的分隔，
+    # 资源管理器正常显示目录名中间空格）。
+    dir_name = f"{prefix}{Path(leaf_path).name}{suffix}".strip()
     return Path(leaf_path).parent / dir_name

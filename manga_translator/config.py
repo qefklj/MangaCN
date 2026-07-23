@@ -149,16 +149,23 @@ class AppConfig:
     extra: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        """V1.16.9：rstrip 导出目录前后缀的尾部空格。
+        """V1.16.10：strip 前缀首尾空格、rstrip 后缀尾部空格。
 
-        Windows 文件系统不允许目录名末尾空格，mkdir 会自动 strip 末尾空格创建目录，
-        但 Python pathlib 拼接路径保留原始空格字符串，导致 save_image 写入路径与
-        实际目录不一致 → FileNotFoundError。
+        两类空格问题：
+        1. 后缀尾部空格 → FileNotFoundError：Windows 文件系统不允许目录名末尾
+           空格，mkdir 自动 strip 末尾空格创建目录，但 pathlib 拼接路径保留
+           原始空格字符串，save_image 写入路径与实际目录不一致。
+        2. 前缀开头空格 → 资源管理器不显示：Windows 资源管理器显示目录名时
+           会 strip 开头空格，导致 prefix 开头空格不可见，用户体验差
+           （看起来前缀没生效）。
 
-        使用 rstrip（仅去尾部）而非 strip，保留前导空格作为目录名分隔的设计意图，
-        如 "原名 [klj机翻]" 中 " [klj机翻]" 前导空格分隔原名与后缀标记。
+        处理策略：
+        - export_prefix：strip() 去掉首尾空格（prefix 紧贴原名，无分隔需求）
+        - export_suffix：rstrip() 仅去尾部空格，保留前导空格作为目录名分隔
+          （如 "原名 [klj机翻]" 中前导空格分隔原名与后缀标记，资源管理器
+          正常显示目录名中间空格）
         """
-        self.export_prefix = self.export_prefix.rstrip()
+        self.export_prefix = self.export_prefix.strip()
         self.export_suffix = self.export_suffix.rstrip()
 
     def to_dict(self) -> dict[str, Any]:

@@ -473,3 +473,23 @@ def test_export_dir_no_change_for_clean_values(tmp_path: Path):
     leaf.mkdir()
     result = export_dir(leaf, FakeCfg())
     assert result.name == "漫画 [klj机翻]"
+
+
+def test_export_dir_strips_prefix_leading_spaces(tmp_path: Path):
+    """V1.16.10：export_dir 防御层 strip dir_name 开头空格。
+
+    prefix 开头空格会成为 dir_name 开头空格，资源管理器显示时不显示，
+    用户体验差（看起来前缀没生效）。防御层 strip 去掉开头空格。
+    """
+    from manga_translator.storage.project_store import export_dir
+
+    class FakeCfg:
+        use_legacy_output_dir = False
+        export_prefix = " lead"  # 开头带空格
+        export_suffix = ""
+
+    leaf = tmp_path / "漫画"
+    leaf.mkdir()
+    result = export_dir(leaf, FakeCfg())
+    assert result.name == "lead漫画", "prefix 开头空格应被 strip"
+    assert not result.name.startswith(" "), "dir_name 不应以空格开头"

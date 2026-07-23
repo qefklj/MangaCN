@@ -210,11 +210,21 @@ def test_app_config_rstrips_export_prefix_trailing_spaces():
     assert cfg.export_prefix == "prefix"
 
 
-def test_app_config_rstrip_preserves_leading_spaces():
-    """V1.16.9：rstrip 仅去尾部空格，前导空格保留作为目录名分隔。"""
+def test_app_config_strips_prefix_and_rstrips_suffix():
+    """V1.16.10：prefix strip 首尾空格，suffix rstrip 尾部空格保留前导。
+
+    prefix 无分隔需求，首尾空格全去；suffix 前导空格作为原名与后缀的分隔
+    （如 "原名 [klj机翻]"），资源管理器正常显示中间空格，故保留。
+    """
     cfg = AppConfig(export_prefix=" lead ", export_suffix=" tail ")
-    assert cfg.export_prefix == " lead"
-    assert cfg.export_suffix == " tail"
+    assert cfg.export_prefix == "lead", "prefix 首尾空格都应去掉"
+    assert cfg.export_suffix == " tail", "suffix 仅去尾部空格，前导保留"
+
+
+def test_app_config_strips_prefix_leading_spaces():
+    """V1.16.10：prefix 开头空格也要去掉（资源管理器不显示开头空格）。"""
+    cfg = AppConfig(export_prefix=" lead")
+    assert cfg.export_prefix == "lead", "prefix 开头空格应被 strip"
 
 
 def test_app_config_rstrip_no_change_for_clean_values():
