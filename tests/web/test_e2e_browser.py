@@ -317,3 +317,83 @@ def test_project_list_uncheck_resets_count_to_zero(
         assert "已选 0 项" in count_el.text_content(), \
             f"取消勾选后应归零，实际: {count_el.text_content()}"
 
+
+def _install_translate_mocks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """mock OllamaTranslator 让翻译快速成功。
+
+    与 tests/integration/test_web_e2e.py 的 mock 模式一致：health_check 返回 True
+    避免连接真实 Ollama；translate_batch 直接回填译文；summarize 占位（单 chunk
+    场景不会被调用，但提供安全签名以防 chunker 拆分多块）。
+    """
+    from manga_translator.core.translator import OllamaTranslator
+
+    monkeypatch.setattr(OllamaTranslator, "health_check", lambda self: True)
+    monkeypatch.setattr(
+        OllamaTranslator,
+        "translate_batch",
+        lambda self, chunk, previous_summary="": {b.id: "你好" for b in chunk.blocks},
+    )
+    monkeypatch.setattr(
+        OllamaTranslator,
+        "summarize",
+        lambda self, c, t, summary_budget=400: "摘要",
+    )
+
+
+def test_block_buttons_visible_after_translate_pause_and_refresh(
+    page, live_server: str, monkeypatch: pytest.MonkeyPatch
+):
+    """V1.17：翻译阶段结束暂停后，单块 OCR/翻译/删除按钮应可见；
+
+    手动点刷新按钮后按钮仍应可见（不消失）。
+
+    场景：启动翻译（mock 快速完成进入 paused）→ 暂停后按钮应可见 →
+    模拟 readonly 卡在 true 的陈旧状态（用户在翻译运行中刷新页面、pollTimer
+    未观察到 running→paused 跳变时即出现此状态，正是用户反馈「刷新后按钮消失」
+    的真实触发条件）→ 点击 #refresh-btn 刷新 → 按钮仍应可见。
+
+    根因：refreshProject() 不根据 task_status 调用 setReadonly，render() 用陈旧
+    this.readonly 值渲染；renderSidebar() 在 readonly=false 时不显式恢复按钮
+    display。修复后 refreshProject 据 task_status 同步 readonly，按钮显隐正确。
+    """
+    _install_extract_mocks(monkeypatch)
+    _install_translate_mocks(monkeypatch)
+
+    page.goto(f"{live_server}/projects/ch1")
+    page.locator(".guide-card").wait_for(state="visible", timeout=10000)
+
+    # 勾选翻译后暂停，启动流水线
+    page.check(
+        '.stage-switch-row[data-stage="translate"] input[data-field="pause_after"]'
+    )
+    page.click("#start-btn")
+
+    # 等待翻译暂停（review-layout 出现 + resume 按钮可见）
+    page.locator("#review-layout").wait_for(state="visible", timeout=30000)
+    page.locator("#resume-btn").wait_for(state="visible", timeout=10000)
+
+    # 验证单块按钮可见（删除按钮作为代表）
+    block_row = page.locator(".review-block-row").first
+    expect(block_row).to_be_visible()
+    del_btn = block_row.locator("button").filter(has_text="删除")
+    expect(del_btn).to_be_visible()
+
+    # 模拟 readonly 卡在 true 的陈旧状态：用户在翻译运行中刷新页面后，pollTimer
+    # 未启动，无法观察到 running→paused 跳变，reviewLayout.readonly 停留在 true
+    # （pollProgress 一次性查询 running 时 setReadonly(true)）。此即「刷新后按钮
+    # 消失」的触发条件：refreshProject 不同步 readonly，render() 用陈旧
+    # readonly=true 渲染导致单块按钮被隐藏。
+    page.evaluate(
+        "() => { if (window.reviewLayout) { window.reviewLayout.readonly = true; }"
+        " window.lastReviewReadonly = true; }"
+    )
+
+    # 点击刷新按钮
+    page.click("#refresh-btn")
+    page.wait_for_timeout(1000)
+
+    # 刷新后按钮仍应可见（refreshProject 应据 task_status=paused 同步 readonly=false）
+    block_row = page.locator(".review-block-row").first
+    del_btn = block_row.locator("button").filter(has_text="删除")
+    expect(del_btn).to_be_visible(), "刷新后单块按钮不应消失"
+

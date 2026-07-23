@@ -394,6 +394,15 @@ async function refreshProject() {
                 ? window.reviewLayout.selectedImage.path : null;
             window.reviewLayout.selectedImage =
                 data.images.find(i => i.path === currentPath) || data.images[0] || null;
+            // V1.17：render() 前同步 readonly 状态，避免用陈旧 this.readonly 渲染
+            // 导致单块按钮显隐与 task_status 不一致（翻译暂停后点刷新按钮按钮消失）。
+            // 复用已获取的 data.task_status，无需二次请求 /progress；不走
+            // lastReviewReadonly 缓存，保证每次刷新都按后端真实状态校正。
+            // setReadonly 内部会 renderSidebar()，随后的 render() 再渲染一次；
+            // 双重渲染开销可忽略（块行数通常很少），优先保证正确性。
+            const isRunning = data.task_status === 'running';
+            window.lastReviewReadonly = isRunning;
+            window.reviewLayout.setReadonly(isRunning);
             window.reviewLayout.render();
         }
 
@@ -4115,10 +4124,10 @@ class ReviewLayout {
             // 删除按钮
             const delBtn = node.querySelector('.delete-block-btn');
             delBtn.dataset.blockId = block.id;
-            if (this.readonly) {
-                delBtn.disabled = true;
-                delBtn.style.display = 'none';
-            }
+            // V1.17：readonly 状态显式控制 disabled 与 display，避免节点复用或
+            // 陈旧 this.readonly 残留导致按钮显隐与 task_status 不一致。
+            delBtn.disabled = this.readonly;
+            delBtn.style.display = this.readonly ? 'none' : '';
             // Task 10：绑定 click 事件，调用抽取出的 _deleteBlock 方法
             // （与 Del 键快捷删除复用同一逻辑）；delBtn 是 template.content.cloneNode
             // 后的实例，必须在 list.appendChild 前绑定，否则事件丢失
@@ -4128,12 +4137,10 @@ class ReviewLayout {
             // 避免任务运行中触发单块重算与流水线竞争
             const reocrBtn = node.querySelector('.reocr-block-btn');
             const retranslateBtn = node.querySelector('.retranslate-block-btn');
-            if (this.readonly) {
-                reocrBtn.disabled = true;
-                retranslateBtn.disabled = true;
-                reocrBtn.style.display = 'none';
-                retranslateBtn.style.display = 'none';
-            }
+            reocrBtn.disabled = this.readonly;
+            retranslateBtn.disabled = this.readonly;
+            reocrBtn.style.display = this.readonly ? 'none' : '';
+            retranslateBtn.style.display = this.readonly ? 'none' : '';
             reocrBtn.addEventListener('click', () => this.reocrBlock(block.id));
             retranslateBtn.addEventListener('click', () => this.retranslateBlock(block.id));
 
