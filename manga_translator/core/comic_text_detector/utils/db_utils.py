@@ -5,7 +5,9 @@ from shapely.geometry import Polygon
 from collections import namedtuple
 import torch
 import warnings
-warnings.filterwarnings('ignore')
+# S2-8：原模块级 warnings.filterwarnings('ignore') 已移除，
+# 改为在 detector.py 调用边界用 with warnings.catch_warnings() 局部抑制，
+# 避免污染整个进程的 warnings 配置。
 
 
 def iou_rotate(box_a, box_b, method='union'):

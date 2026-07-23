@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import urllib.error
 import urllib.request
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -76,12 +77,16 @@ class Detector:
 
             model_path = self._resolve_model_path()
             logger.info("使用本地模型: %s", model_path)
-            self._model = CTDTextDetector(
-                model_path=str(model_path),
-                input_size=self._input_size,
-                device=device,
-                act='leaky',
-            )
+            # S2-8：局部抑制 comic_text_detector 内部 torch 的 DeprecationWarning，
+            # 不污染进程级 warnings 配置
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore')
+                self._model = CTDTextDetector(
+                    model_path=str(model_path),
+                    input_size=self._input_size,
+                    device=device,
+                    act='leaky',
+                )
         # CTDTextDetector 初始化可能抛：OSError(模型文件不可读)、
         # RuntimeError(torch 模型加载失败)、ImportError(依赖缺失)、
         # ValueError(参数无效)
@@ -146,7 +151,10 @@ class Detector:
         img_bgr = cv2.cvtColor(arr, cv2.COLOR_RGB2BGR)
 
         try:
-            _mask, _mask_refined, blk_list = self._model(img_bgr)
+            # S2-8：局部抑制 comic_text_detector 推理过程中的 DeprecationWarning
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore')
+                _mask, _mask_refined, blk_list = self._model(img_bgr)
         # 模型推理可能抛：RuntimeError(torch 推理失败)、
         # ValueError(输入形状错误)、AttributeError(模型未加载)
         except (RuntimeError, ValueError, AttributeError) as e:
