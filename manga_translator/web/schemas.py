@@ -286,7 +286,18 @@ class OllamaTestRequest(BaseModel):
 
 
 class OllamaTestResponse(BaseModel):
-    """Ollama 连通性测试响应体。"""
+    """V1.17：Ollama 连通性测试响应体（简化）。
+
+    只返回 ok 与 message，不再返回 models 列表（models 改由
+    /config/ollama-models 端点单独获取，供模型下拉选择器使用）。
+    """
+
+    ok: bool
+    message: str
+
+
+class OllamaModelsResponse(BaseModel):
+    """V1.17：Ollama 可用模型列表响应体（供模型下拉选择器）。"""
 
     ok: bool
     models: list[str] = []

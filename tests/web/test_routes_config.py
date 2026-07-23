@@ -37,6 +37,11 @@ def test_get_config_returns_defaults(client):
     assert data["inpainter_device"] == "auto"
     assert data["output_format"] == "keep"
     assert data["orientation_override"] is None
+    # V1.1.5：多翻译后端默认字段
+    assert data["translator_backend"] == "ollama"
+    assert data["api_key"] == ""
+    assert data["api_base_url"] == ""
+    assert data["api_model"] == ""
 
 
 def test_patch_config_partial_update(client):
@@ -75,7 +80,7 @@ def test_patch_config_unknown_field_ignored(client):
 
 
 def test_test_ollama_success(client):
-    """POST /api/config/test-ollama 成功返回 ok=true + 模型列表。"""
+    """V1.17：POST /api/config/test-ollama 成功只返回 ok=true + message（不再返回 models）。"""
     mock_response = MagicMock()
     mock_response.json.return_value = {
         "models": [
@@ -94,9 +99,9 @@ def test_test_ollama_success(client):
     assert resp.status_code == 200
     data = resp.json()
     assert data["ok"] is True
-    assert "qwen2.5:7b" in data["models"]
-    assert "llama3:8b" in data["models"]
-    assert data["error"] is None
+    # V1.17：只返回 message，不返回 models 列表
+    assert "成功" in data["message"]
+    assert "models" not in data or data.get("models") == []
     # 应调用 {url}/api/tags
     mock_httpx.get.assert_called_once_with(
         "http://localhost:11434/api/tags", timeout=5.0
@@ -104,9 +109,11 @@ def test_test_ollama_success(client):
 
 
 def test_test_ollama_failure(client):
-    """POST /api/config/test-ollama 失败返回 ok=false + error。"""
-    with patch("manga_translator.web.routes.config.httpx") as mock_httpx:
-        mock_httpx.get.side_effect = httpx.ConnectError("connection refused")
+    """V1.17：POST /api/config/test-ollama 失败返回 ok=false + message。"""
+    with patch(
+        "manga_translator.web.routes.config.httpx.get",
+        side_effect=httpx.ConnectError("connection refused"),
+    ):
         resp = client.post(
             "/api/config/test-ollama",
             json={"url": "http://localhost:99999"},
@@ -115,8 +122,9 @@ def test_test_ollama_failure(client):
     assert resp.status_code == 200
     data = resp.json()
     assert data["ok"] is False
-    assert data["models"] == []
-    assert "ConnectError" in data["error"]
+    # V1.17：失败 message 含「失败」与异常类型
+    assert "失败" in data["message"]
+    assert "ConnectError" in data["message"]
 
 
 def test_test_font_success(client, tmp_path):
@@ -235,3 +243,520 @@ def test_get_root_returns_unconfigured_when_none(client_no_root):
     data = resp.json()
     assert data["configured"] is False
     assert data["root"] is None
+
+
+# ---- V1.3 Task 2：多根目录 CRUD 端点测试 ----
+#
+# 测试覆盖 GET / POST / DELETE / activate 四个端点的核心行为：
+# - 列表展示含 leaf_count 与 is_active
+# - 添加去重 + 限长 + 设为 active
+# - 删除支持 clear_cache 与 active 自动切换
+# - 激活会移到首位
+# 测试隔离：mock load_config/save_config 避免读写用户真实配置文件；
+# 用 tmp_path 构造临时根目录避免污染真实文件系统。
+
+
+def test_get_roots_empty(client):
+    """无 web_roots 时返回空列表，active=None。"""
+    cfg = AppConfig()
+    cfg.web_roots = []
+    cfg.web_root = ""
+    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
+        resp = client.get("/api/roots")
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["roots"] == []
+    assert data["active"] is None
+
+
+def test_get_roots_list(client, tmp_path):
+    """3 个根目录时正确返回，含 leaf_count 与 is_active。"""
+    # 构造 3 个根目录：r1 含 2 个叶子，r2 含 1 个叶子，r3 不存在
+    r1 = tmp_path / "r1"
+    (r1 / "ch1").mkdir(parents=True)
+    (r1 / "ch2").mkdir(parents=True)
+    from PIL import Image
+
+    for ch in ("ch1", "ch2"):
+        Image.new("RGB", (10, 10)).save(r1 / ch / "page_001.jpg", "JPEG")
+
+    r2 = tmp_path / "r2"
+    (r2 / "leaf").mkdir(parents=True)
+    Image.new("RGB", (10, 10)).save(r2 / "leaf" / "page_001.jpg", "JPEG")
+
+    r3 = tmp_path / "nonexistent"
+
+    cfg = AppConfig()
+    cfg.web_roots = [str(r1), str(r2), str(r3)]
+    cfg.web_root = str(r2)
+
+    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
+        resp = client.get("/api/roots")
+
+    assert resp.status_code == 200
+    data = resp.json()
+    roots = data["roots"]
+    assert len(roots) == 3
+
+    # r1：存在 + 2 叶子 + 非 active
+    assert roots[0]["path"] == str(r1)
+    assert roots[0]["configured"] is True
+    assert roots[0]["leaf_count"] == 2
+    assert roots[0]["is_active"] is False
+
+    # r2：存在 + 1 叶子 + active
+    assert roots[1]["path"] == str(r2)
+    assert roots[1]["configured"] is True
+    assert roots[1]["leaf_count"] == 1
+    assert roots[1]["is_active"] is True
+
+    # r3：不存在 + 0 叶子 + 非 active
+    assert roots[2]["path"] == str(r3)
+    assert roots[2]["configured"] is False
+    assert roots[2]["leaf_count"] == 0
+    assert roots[2]["is_active"] is False
+
+    assert data["active"] == str(r2)
+
+
+def test_post_roots_add_deduplicate(client, tmp_path):
+    """添加已存在的路径应去重，新条目置于首位。"""
+    r1 = tmp_path / "r1"
+    r1.mkdir()
+    r2 = tmp_path / "r2"
+    r2.mkdir()
+
+    # 初始 web_roots 已含 r1（位于首位）和 r2
+    cfg = AppConfig()
+    cfg.web_roots = [str(r1), str(r2)]
+    cfg.web_root = str(r1)
+
+    with patch("manga_translator.web.routes.config.load_config", return_value=cfg), \
+         patch("manga_translator.web.routes.config.save_config"):
+        # 再次添加 r2（已存在），应被移到首位
+        resp = client.post("/api/roots", json={"path": str(r2)})
+
+    assert resp.status_code == 200
+    data = resp.json()
+    roots = data["roots"]
+    # r2 移到首位，r1 顺移到第二；总长度仍为 2（已去重）
+    assert roots[0]["path"] == str(r2.resolve())
+    assert roots[1]["path"] == str(r1.resolve())
+    assert len(roots) == 2
+    # active 同步为新添加的 r2
+    assert data["active"] == str(r2.resolve())
+
+
+def test_post_roots_invalid_path(client, tmp_path):
+    """不存在的路径返回 400。"""
+    nonexistent = tmp_path / "does_not_exist"
+
+    cfg = AppConfig()
+    with patch("manga_translator.web.routes.config.load_config", return_value=cfg), \
+         patch("manga_translator.web.routes.config.save_config"):
+        resp = client.post("/api/roots", json={"path": str(nonexistent)})
+
+    assert resp.status_code == 400
+
+
+def test_delete_root(client, tmp_path):
+    """删除一个根目录，列表中相应移除。"""
+    r1 = tmp_path / "r1"
+    r1.mkdir()
+    r2 = tmp_path / "r2"
+    r2.mkdir()
+
+    cfg = AppConfig()
+    cfg.web_roots = [str(r1), str(r2)]
+    cfg.web_root = str(r1)
+
+    with patch("manga_translator.web.routes.config.load_config", return_value=cfg), \
+         patch("manga_translator.web.routes.config.save_config"):
+        resp = client.delete(f"/api/roots/{r1}")
+
+    assert resp.status_code == 200
+    data = resp.json()
+    roots = data["roots"]
+    # 仅剩 r2，且因删除的是 active 自动切换到 r2
+    assert len(roots) == 1
+    assert roots[0]["path"] == str(r2)
+    assert roots[0]["is_active"] is True
+    assert data["active"] == str(r2)
+
+
+def test_delete_root_with_clear_cache(client, tmp_path):
+    """删除并清缓存，验证 .manga_translator/ 子目录被删除但 _cn 嵌字图保留。"""
+    r1 = tmp_path / "r1"
+    (r1 / "ch1").mkdir(parents=True)
+    cache_dir = r1 / "ch1" / ".manga_translator"
+    cache_dir.mkdir()
+    (cache_dir / "cache.json").write_text("{}")
+    cn_file = r1 / "ch1" / "result_cn.jpg"
+    cn_file.write_bytes(b"fake")
+
+    cfg = AppConfig()
+    cfg.web_roots = [str(r1)]
+    cfg.web_root = str(r1)
+
+    with patch("manga_translator.web.routes.config.load_config", return_value=cfg), \
+         patch("manga_translator.web.routes.config.save_config"):
+        resp = client.delete(f"/api/roots/{r1}?clear_cache=true")
+
+    assert resp.status_code == 200
+    # .manga_translator/ 已被删除
+    assert not cache_dir.exists()
+    # _cn 嵌字图与原图保留
+    assert cn_file.exists()
+
+
+def test_activate_root(client, tmp_path):
+    """激活一个根目录，更新 active 状态并移到首位。"""
+    r1 = tmp_path / "r1"
+    r1.mkdir()
+    r2 = tmp_path / "r2"
+    r2.mkdir()
+    r3 = tmp_path / "r3"
+    r3.mkdir()
+
+    cfg = AppConfig()
+    cfg.web_roots = [str(r1), str(r2), str(r3)]
+    cfg.web_root = str(r1)
+
+    with patch("manga_translator.web.routes.config.load_config", return_value=cfg), \
+         patch("manga_translator.web.routes.config.save_config"):
+        resp = client.post(f"/api/roots/{r3}/activate")
+
+    assert resp.status_code == 200
+    data = resp.json()
+    roots = data["roots"]
+    # r3 移到首位并设为 active
+    assert roots[0]["path"] == str(r3)
+    assert roots[0]["is_active"] is True
+    assert data["active"] == str(r3)
+    # r1 不再是 active
+    assert roots[1]["path"] == str(r1)
+    assert roots[1]["is_active"] is False
+    # 列表长度保持不变（仅重排）
+    assert len(roots) == 3
+
+
+def test_activate_nonexistent_root(client, tmp_path):
+    """激活不在列表的路径返回 404。"""
+    r1 = tmp_path / "r1"
+    r1.mkdir()
+    not_listed = tmp_path / "not_listed"
+    not_listed.mkdir()
+
+    cfg = AppConfig()
+    cfg.web_roots = [str(r1)]
+    cfg.web_root = str(r1)
+
+    with patch("manga_translator.web.routes.config.load_config", return_value=cfg), \
+         patch("manga_translator.web.routes.config.save_config"):
+        resp = client.post(f"/api/roots/{not_listed}/activate")
+
+    assert resp.status_code == 404
+
+
+# ---- V1.1.5 Task 5：多翻译后端配置 API ----
+
+
+def test_get_translation_backend_config(client):
+    """GET /api/config/translation-backend 返回翻译后端配置子集。"""
+    cfg = AppConfig(
+        translator_backend="deepseek",
+        ollama_url="http://localhost:11434",
+        ollama_model="qwen2.5:7b",
+        api_key="sk-test",
+        api_base_url="https://api.example.com/v1",
+        api_model="deepseek-chat",
+    )
+    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
+        resp = client.get("/api/config/translation-backend")
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["translator_backend"] == "deepseek"
+    assert data["ollama_url"] == "http://localhost:11434"
+    assert data["model"] == "qwen2.5:7b"
+    assert data["api_key"] == "sk-test"
+    assert data["api_base_url"] == "https://api.example.com/v1"
+    assert data["api_model"] == "deepseek-chat"
+
+
+def test_post_translation_backend_config(client):
+    """POST /api/config/translation-backend 保存并返回更新后的配置。"""
+    cfg = AppConfig()
+    with patch("manga_translator.web.routes.config.load_config", return_value=cfg), \
+         patch("manga_translator.web.routes.config.save_config") as mock_save:
+        resp = client.post(
+            "/api/config/translation-backend",
+            json={
+                "translator_backend": "qwen",
+                "ollama_url": "http://127.0.0.1:11434",
+                "model": "qwen-max",
+                "api_key": "sk-qwen",
+                "api_base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                "api_model": "qwen-max",
+            },
+        )
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["translator_backend"] == "qwen"
+    assert data["ollama_url"] == "http://127.0.0.1:11434"
+    assert data["model"] == "qwen-max"
+    assert data["api_key"] == "sk-qwen"
+    assert data["api_base_url"] == "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    assert data["api_model"] == "qwen-max"
+
+    saved_cfg = mock_save.call_args.args[0]
+    assert saved_cfg.translator_backend == "qwen"
+    assert saved_cfg.ollama_url == "http://127.0.0.1:11434"
+    assert saved_cfg.ollama_model == "qwen-max"
+    assert saved_cfg.api_key == "sk-qwen"
+
+
+def test_post_translation_backend_config_partial_update(client):
+    """POST 仅更新部分字段时，其他字段保持原值。"""
+    cfg = AppConfig(translator_backend="deepseek", api_key="sk-old")
+    with patch("manga_translator.web.routes.config.load_config", return_value=cfg), \
+         patch("manga_translator.web.routes.config.save_config"):
+        resp = client.post(
+            "/api/config/translation-backend",
+            json={"api_key": "sk-new"},
+        )
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["translator_backend"] == "deepseek"
+    assert data["api_key"] == "sk-new"
+
+
+def test_post_translation_backend_config_invalid_backend(client):
+    """POST 不支持的 translator_backend 返回 400。"""
+    cfg = AppConfig()
+    with patch("manga_translator.web.routes.config.load_config", return_value=cfg), \
+         patch("manga_translator.web.routes.config.save_config"):
+        resp = client.post(
+            "/api/config/translation-backend",
+            json={"translator_backend": "unknown"},
+        )
+
+    assert resp.status_code == 400
+
+
+def test_patch_config_translator_backend_invalid(client):
+    """PATCH /api/config 传不支持的 translator_backend 返回 400。"""
+    cfg = AppConfig()
+    with patch("manga_translator.web.routes.config.load_config", return_value=cfg), \
+         patch("manga_translator.web.routes.config.save_config"):
+        resp = client.patch("/api/config", json={"translator_backend": "bad_backend"})
+
+    assert resp.status_code == 400
+
+
+def test_test_translation_backend_ollama_success(client):
+    """POST /api/config/translation-backend/test Ollama 成功返回模型列表。"""
+    mock_response = MagicMock()
+    mock_response.json.return_value = {
+        "models": [
+            {"name": "qwen2.5:7b"},
+            {"name": "llama3:8b"},
+        ]
+    }
+
+    with patch("manga_translator.web.routes.config.httpx") as mock_httpx:
+        mock_httpx.get.return_value = mock_response
+        resp = client.post(
+            "/api/config/translation-backend/test",
+            json={"backend": "ollama", "ollama_url": "http://localhost:11434"},
+        )
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["ok"] is True
+    assert "qwen2.5:7b" in data["models"]
+    assert "llama3:8b" in data["models"]
+
+
+def test_test_translation_backend_ollama_failure(client):
+    """POST /api/config/translation-backend/test Ollama 失败返回错误。"""
+    with patch(
+        "manga_translator.web.routes.config.httpx.get",
+        side_effect=httpx.ConnectError("connection refused"),
+    ):
+        resp = client.post(
+            "/api/config/translation-backend/test",
+            json={"backend": "ollama", "ollama_url": "http://localhost:99999"},
+        )
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["ok"] is False
+    assert "ConnectError" in data["error"]
+
+
+def test_test_translation_backend_openai_success(client):
+    """POST /api/config/translation-backend/test OpenAI 兼容 API 成功。"""
+    mock_translator = MagicMock()
+    mock_translator.health_check.return_value = True
+
+    with patch(
+        "manga_translator.web.routes.config.OpenAICompatibleTranslator",
+        return_value=mock_translator,
+    ):
+        resp = client.post(
+            "/api/config/translation-backend/test",
+            json={
+                "backend": "deepseek",
+                "api_key": "sk-test",
+                "api_base_url": "https://api.deepseek.com/v1",
+                "api_model": "deepseek-chat",
+            },
+        )
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["ok"] is True
+    mock_translator.close.assert_called_once()
+
+
+def test_test_translation_backend_openai_missing_key(client):
+    """POST /api/config/translation-backend/test OpenAI 兼容 API 缺 Key 返回错误。"""
+    resp = client.post(
+        "/api/config/translation-backend/test",
+        json={"backend": "deepseek"},
+    )
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["ok"] is False
+    assert "API Key" in data["error"]
+
+
+def test_test_translation_backend_invalid_backend(client):
+    """POST /api/config/translation-backend/test 不支持的 backend 返回错误。"""
+    resp = client.post(
+        "/api/config/translation-backend/test",
+        json={"backend": "unknown"},
+    )
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["ok"] is False
+    assert "不支持" in data["error"]
+
+
+# ---- V1.1.5 Task 5：设置页 HTML 断言 ----
+
+
+def test_settings_page_has_translation_backend_select(client):
+    """GET /settings 渲染的 HTML 含翻译后端下拉框。"""
+    resp = client.get("/settings")
+    assert resp.status_code == 200
+    html = resp.text
+    assert 'id="cfg-translator-backend"' in html
+    assert 'value="ollama"' in html
+    assert 'value="deepseek"' in html
+
+
+def test_settings_page_has_api_config_section(client):
+    """GET /settings 渲染的 HTML 含 API 后端配置区域（默认隐藏）。"""
+    resp = client.get("/settings")
+    assert resp.status_code == 200
+    html = resp.text
+    assert 'id="api-config"' in html
+    assert 'id="cfg-api-key"' in html
+    assert 'id="cfg-api-base-url"' in html
+    assert 'id="cfg-api-model"' in html
+
+
+def test_settings_page_has_test_translation_backend_button(client):
+    """GET /settings 渲染的 HTML 含翻译后端测试按钮。"""
+    resp = client.get("/settings")
+    assert resp.status_code == 200
+    html = resp.text
+    assert 'id="test-translation-backend-btn"' in html
+    assert "测试连接" in html
+
+
+# ---- V1.17 Task 7：test-ollama 简化 + 模型下拉选择器 ----
+#
+# 测试覆盖：
+# - test-ollama 成功只返回 {ok, message}，不返回 models 列表
+# - test-ollama 失败返回 {ok: false, message: '连接失败：...'}
+# - 新增 /api/config/ollama-models 端点返回可用模型列表（供下拉选择器）
+# 测试隔离：mock httpx.get 避免真实网络调用。
+
+
+def test_test_ollama_returns_success_message_only(client):
+    """V1.17：test-ollama 只返回 {ok, message}，不返回 models 列表。"""
+    mock_response = MagicMock()
+    mock_response.json.return_value = {
+        "models": [
+            {"name": "qwen2.5:7b"},
+            {"name": "llama3:8b"},
+        ]
+    }
+
+    with patch("manga_translator.web.routes.config.httpx") as mock_httpx:
+        mock_httpx.get.return_value = mock_response
+        resp = client.post(
+            "/api/config/test-ollama",
+            json={"url": "http://localhost:11434"},
+        )
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["ok"] is True
+    assert "成功" in data["message"]
+    # V1.17：不再返回 models 列表
+    assert "models" not in data or data.get("models") == [], \
+        f"test-ollama 不应返回 models 列表，实际: {data}"
+    mock_httpx.get.assert_called_once_with(
+        "http://localhost:11434/api/tags", timeout=5.0
+    )
+
+
+def test_test_ollama_returns_failure_message(client):
+    """V1.17：test-ollama 失败时返回 {ok: false, message: '连接失败：...'}。"""
+    with patch(
+        "manga_translator.web.routes.config.httpx.get",
+        side_effect=httpx.ConnectError("Connection refused"),
+    ):
+        resp = client.post(
+            "/api/config/test-ollama",
+            json={"url": "http://localhost:11434"},
+        )
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["ok"] is False
+    assert "失败" in data["message"]
+
+
+def test_ollama_models_endpoint_returns_list(client):
+    """V1.17：新增 /api/config/ollama-models 端点返回可用模型列表。"""
+    mock_response = MagicMock()
+    mock_response.json.return_value = {
+        "models": [
+            {"name": "qwen2.5:7b"},
+            {"name": "llama3:8b"},
+        ]
+    }
+
+    with patch("manga_translator.web.routes.config.httpx") as mock_httpx:
+        mock_httpx.get.return_value = mock_response
+        resp = client.get(
+            "/api/config/ollama-models?url=http://localhost:11434"
+        )
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["ok"] is True
+    assert data["models"] == ["qwen2.5:7b", "llama3:8b"]
+    mock_httpx.get.assert_called_once_with(
+        "http://localhost:11434/api/tags", timeout=5.0
+    )

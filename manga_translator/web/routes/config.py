@@ -3,10 +3,16 @@
 提供：
 - GET  /api/root：查询当前项目根目录
 - POST /api/root：切换项目根目录（同时持久化到用户配置）
+- GET  /api/roots：列出所有挂载根目录（V1.3 Task 2）
+- POST /api/roots：新增根目录并设为 active（V1.3 Task 2）
+- DELETE /api/roots/{path}：移除根目录，可选清缓存（V1.3 Task 2）
+- POST /api/roots/{path}/activate：激活某个根目录（V1.3 Task 2）
 - GET  /api/config：读取完整应用配置
 - PATCH /api/config：增量更新应用配置
 - POST /api/config/test-ollama：测试 Ollama 服务连通性并返回模型列表
 - POST /api/config/test-font：测试字体文件可加载性
+- GET  /api/config/export：读取导出命名配置（Task 14）
+- PUT  /api/config/export：更新导出命名配置并持久化（Task 14）
 
 字段映射（API 字段名 ↔ AppConfig 字段名）：
     ollama_url ↔ ollama_url
@@ -18,25 +24,50 @@
     inpainter_device ↔ inpainter_device
     output_format ↔ output_format
     orientation_override ↔ orientation_override
+    export_prefix ↔ export_prefix        # V1.1
+    export_suffix ↔ export_suffix        # V1.1
+
+ExportConfig 独立子资源字段映射（Task 14）：
+    prefix ↔ export_prefix
+    suffix ↔ export_suffix
 """
 from __future__ import annotations
 
+import os
+import shutil
 from pathlib import Path
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request
 from PIL import ImageFont
 
-from ...config import load_config, save_config
+from ...config import BACKEND_OPTIONS, load_config, save_config
+from ...core.api_translator import OpenAICompatibleTranslator
+from ...core.translator import (
+    OllamaTranslator,
+    create_translator,
+)
+from ...exceptions import ConfigError, TranslationError
+from ...pipeline.utils import discover_leaf_folders
 from ..schemas import (
     ConfigResponse,
     ConfigUpdate,
+    ExportConfig,
+    ExportConfigUpdate,
     FontTestRequest,
     FontTestResponse,
+    OllamaModelsResponse,
     OllamaTestRequest,
     OllamaTestResponse,
+    RootCreateRequest,
+    RootEntry,
+    RootListResponse,
     RootResponse,
     RootUpdate,
+    TranslationBackendConfig,
+    TranslationBackendConfigUpdate,
+    TranslationBackendTestRequest,
+    TranslationBackendTestResponse,
 )
 
 router = APIRouter(prefix="/api", tags=["config"])
@@ -47,12 +78,17 @@ _FIELD_MAP: dict[str, str] = {
     "model": "ollama_model",
 }
 
+# web_roots 最大长度，超出截断尾部，避免历史列表无限增长
+# 20 项足够覆盖常用漫画目录切换历史，超过则丢弃最旧条目
+_MAX_WEB_ROOTS = 20
+
 
 def _config_to_response(cfg) -> ConfigResponse:
     """将 AppConfig 转换为 ConfigResponse。
 
     font_path 在 AppConfig 中为空字符串表示「使用内置字体」，
     API 层统一转为 None 让前端可识别为「未指定」。
+    V1.1 导出命名三字段直接透传，AppConfig 与 ConfigResponse 同名同类型。
     """
     return ConfigResponse(
         ollama_url=cfg.ollama_url,
@@ -64,6 +100,13 @@ def _config_to_response(cfg) -> ConfigResponse:
         inpainter_device=cfg.inpainter_device,
         output_format=cfg.output_format,
         orientation_override=cfg.orientation_override,
+        export_prefix=cfg.export_prefix,
+        export_suffix=cfg.export_suffix,
+        # V1.1.5：多翻译后端配置
+        translator_backend=cfg.translator_backend,
+        api_key=cfg.api_key,
+        api_base_url=cfg.api_base_url,
+        api_model=cfg.api_model,
     )
 
 
@@ -98,6 +141,199 @@ def set_root(payload: RootUpdate, request: Request) -> RootResponse:
     return RootResponse(root=str(path), configured=True)
 
 
+# ---- V1.3 Task 2：多根目录 CRUD（/api/roots）----
+#
+# 与 /api/root（单数）并存：
+# - /api/root 保留向后兼容，仅管理 active root（web_root）
+# - /api/roots 管理 web_roots 列表（多根挂载），并自动同步 active root
+# 路径比较统一用 os.path.normcase(Path.resolve(...)) 处理 Windows 大小写与
+# 相对/绝对路径差异，避免同一目录因大小写或分隔符不同被识别为两个条目。
+
+
+def _norm_path(p: str | Path) -> str:
+    """规范化路径用于比较：resolve + normcase。
+
+    resolve() 解析符号链接与相对路径，normcase 处理 Windows 盘符大小写
+    （C:\\ 与 c:\\ 视为同一路径），保证后续列表去重与 active 匹配稳定。
+    """
+    return os.path.normcase(str(Path(p).resolve()))
+
+
+def _build_roots_response(
+    web_roots: list[str],
+    active: str,
+    request: Request,
+) -> RootListResponse:
+    """根据 AppConfig 的 web_roots / web_root 构造列表响应。
+
+    - 不存在的路径仍列出（让用户能删除），但 configured=False 且 leaf_count=0
+    - active 为空字符串时响应 active=None，前端据此提示未选择根目录
+    - 文件系统扫描可能耗时，由 FastAPI 同步路由 def 自动调度到线程池执行
+    """
+    active_norm = _norm_path(active) if active else ""
+    entries: list[RootEntry] = []
+    for raw in web_roots:
+        path = Path(raw)
+        # 路径存在且是目录才扫描叶子；否则 configured=False 且 leaf_count=0
+        if path.is_dir():
+            configured = True
+            try:
+                leaf_count = len(discover_leaf_folders(path))
+            except (OSError, PermissionError):
+                # 扫描过程中目录可能被删除或无权限，按 0 处理而非中断整列表
+                leaf_count = 0
+        else:
+            configured = False
+            leaf_count = 0
+        entries.append(
+            RootEntry(
+                path=raw,
+                configured=configured,
+                leaf_count=leaf_count,
+                is_active=bool(active_norm) and _norm_path(raw) == active_norm,
+            )
+        )
+    return RootListResponse(roots=entries, active=active or None)
+
+
+def _persist_roots(
+    cfg,
+    request: Request,
+) -> None:
+    """持久化 cfg 到 user 级配置并同步 app.state.root。
+
+    集中此逻辑避免每个端点重复写「保存 + 同步运行时」两步：
+    - save_config 写入 ~/.manga_translator/config.toml
+    - app.state.root 跟随 cfg.web_root：空字符串 → None（独立运行模式）
+    """
+    save_config(cfg, target="user")
+    if cfg.web_root:
+        request.app.state.root = Path(cfg.web_root)
+    else:
+        request.app.state.root = None
+
+
+@router.get("/roots", response_model=RootListResponse)
+def list_roots(request: Request) -> RootListResponse:
+    """列出所有挂载的根目录及叶子数量。
+
+    实时扫描每个根目录计算 leaf_count；不存在的根目录仍列出但 configured=False。
+    """
+    cfg = load_config()
+    return _build_roots_response(cfg.web_roots, cfg.web_root, request)
+
+
+@router.post("/roots", response_model=RootListResponse)
+def add_root(
+    payload: RootCreateRequest,
+    request: Request,
+) -> RootListResponse:
+    """新增根目录并设为 active。
+
+    - 路径不存在或不是目录 → 400
+    - 加入 web_roots 首位（去重：若已存在先移除）
+    - 同步 web_root 为该路径
+    - 限长 20 项，超出截断尾部
+    - 更新 app.state.root
+    """
+    path = Path(payload.path).resolve()
+    if not path.exists() or not path.is_dir():
+        raise HTTPException(status_code=400, detail="路径不存在或不是目录")
+
+    cfg = load_config()
+    path_str = str(path)
+    path_norm = _norm_path(path)
+
+    # 去重：移除已存在的同一目录条目（normcase 处理 Windows 大小写）
+    cfg.web_roots = [r for r in cfg.web_roots if _norm_path(r) != path_norm]
+    cfg.web_roots.insert(0, path_str)
+    # 限长截断尾部，保留最近使用的 20 项
+    cfg.web_roots = cfg.web_roots[:_MAX_WEB_ROOTS]
+    cfg.web_root = path_str
+
+    _persist_roots(cfg, request)
+    return _build_roots_response(cfg.web_roots, cfg.web_root, request)
+
+
+@router.delete("/roots/{path:path}", response_model=RootListResponse)
+def delete_root(
+    path: str,
+    request: Request,
+    clear_cache: bool = False,
+) -> RootListResponse:
+    """移除根目录，可选清缓存。
+
+    - path resolve 后与 web_roots 中的项匹配（Windows 大小写不敏感）
+    - 不存在 → 404
+    - clear_cache=True：递归删除该 root 下所有 .manga_translator/ 子目录
+      （只删 .manga_translator/，保留原图与 _cn 嵌字图）
+    - 若删除的是 active：自动切换到 web_roots[0] 或置空
+    - 持久化到 user 级配置并同步 app.state.root
+    """
+    target_norm = _norm_path(path)
+    cfg = load_config()
+
+    # 找到要删除的条目原始字符串（web_roots 中存的是原始路径，可能大小写不同）
+    matched_raw: str | None = None
+    for raw in cfg.web_roots:
+        if _norm_path(raw) == target_norm:
+            matched_raw = raw
+            break
+    if matched_raw is None:
+        raise HTTPException(status_code=404, detail="根目录不在列表中")
+
+    # clear_cache：递归遍历该 root，删除所有 .manga_translator/ 子目录
+    # 注意只删 .manga_translator/，不删 _cn 嵌字图与原图
+    if clear_cache:
+        root_path = Path(matched_raw)
+        if root_path.is_dir():
+            for cache_dir in root_path.rglob(".manga_translator"):
+                if cache_dir.is_dir():
+                    shutil.rmtree(cache_dir, ignore_errors=False)
+
+    # 从 web_roots 移除
+    cfg.web_roots = [r for r in cfg.web_roots if r != matched_raw]
+
+    # 若删除的是 active：自动切换或置空
+    if cfg.web_root and _norm_path(cfg.web_root) == target_norm:
+        if cfg.web_roots:
+            cfg.web_root = cfg.web_roots[0]
+        else:
+            cfg.web_root = ""
+
+    _persist_roots(cfg, request)
+    return _build_roots_response(cfg.web_roots, cfg.web_root, request)
+
+
+@router.post("/roots/{path:path}/activate", response_model=RootListResponse)
+def activate_root(path: str, request: Request) -> RootListResponse:
+    """激活某个根目录（移到首位并设为 active）。
+
+    - path 必须在 web_roots 中，否则 404
+    - 把 path 移至 web_roots 首位
+    - 设为 web_root
+    - 持久化到 user 级配置并同步 app.state.root
+    """
+    target_norm = _norm_path(path)
+    cfg = load_config()
+
+    matched_raw: str | None = None
+    for raw in cfg.web_roots:
+        if _norm_path(raw) == target_norm:
+            matched_raw = raw
+            break
+    if matched_raw is None:
+        raise HTTPException(status_code=404, detail="根目录不在列表中")
+
+    # 移到首位：先移除再插入，保留原始路径字符串（用户视角的路径形式）
+    cfg.web_roots = [r for r in cfg.web_roots if r != matched_raw]
+    cfg.web_roots.insert(0, matched_raw)
+    cfg.web_root = matched_raw
+
+    _persist_roots(cfg, request)
+    return _build_roots_response(cfg.web_roots, cfg.web_root, request)
+
+
 @router.get("/config", response_model=ConfigResponse)
 def get_config() -> ConfigResponse:
     """返回完整应用配置。"""
@@ -115,6 +351,14 @@ def update_config(payload: ConfigUpdate) -> ConfigResponse:
     """
     cfg = load_config()
     data = payload.model_dump(exclude_unset=True)
+
+    # 校验 translator_backend 合法性
+    if "translator_backend" in data and data["translator_backend"] not in BACKEND_OPTIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"不支持的翻译后端: {data['translator_backend']}",
+        )
+
     for api_field, value in data.items():
         cfg_field = _FIELD_MAP.get(api_field, api_field)
         if hasattr(cfg, cfg_field):
@@ -127,18 +371,130 @@ def update_config(payload: ConfigUpdate) -> ConfigResponse:
 
 @router.post("/config/test-ollama", response_model=OllamaTestResponse)
 def test_ollama(payload: OllamaTestRequest) -> OllamaTestResponse:
-    """测试 Ollama 服务连通性。
+    """V1.17：测试 Ollama 服务连通性（简化）。
 
-    调用 {url}/api/tags 接口，成功则返回模型名列表。
+    只返回 ok 与 message，不返回 models 列表。models 改由
+    /config/ollama-models 单独获取，避免测试连接时显示臃肿。
     """
     try:
         resp = httpx.get(f"{payload.url}/api/tags", timeout=5.0)
         resp.raise_for_status()
+        return OllamaTestResponse(ok=True, message="连接成功")
+    except (httpx.HTTPError, OSError) as e:
+        return OllamaTestResponse(
+            ok=False, message=f"连接失败：{type(e).__name__}: {e}"
+        )
+
+
+@router.get("/config/ollama-models", response_model=OllamaModelsResponse)
+def list_ollama_models(url: str) -> OllamaModelsResponse:
+    """V1.17：获取 Ollama 可用模型列表（供设置页模型下拉选择器）。
+
+    与 test-ollama 分离：test-ollama 只验证连通性（轻量），
+    本端点额外返回 models 列表（供下拉填充）。
+    """
+    try:
+        resp = httpx.get(f"{url}/api/tags", timeout=5.0)
+        resp.raise_for_status()
         data = resp.json()
         models = [m.get("name", "") for m in data.get("models", [])]
-        return OllamaTestResponse(ok=True, models=models)
-    except Exception as e:
-        return OllamaTestResponse(ok=False, error=f"{type(e).__name__}: {e}")
+        return OllamaModelsResponse(ok=True, models=models)
+    except (httpx.HTTPError, OSError) as e:
+        return OllamaModelsResponse(ok=False, error=f"{type(e).__name__}: {e}")
+
+
+# ---- V1.1.5 Task 5：多翻译后端配置 ----
+
+
+@router.get("/config/translation-backend", response_model=TranslationBackendConfig)
+def get_translation_backend_config() -> TranslationBackendConfig:
+    """返回当前翻译后端配置子集。"""
+    cfg = load_config()
+    return TranslationBackendConfig(
+        translator_backend=cfg.translator_backend,
+        ollama_url=cfg.ollama_url,
+        model=cfg.ollama_model,
+        api_key=cfg.api_key,
+        api_base_url=cfg.api_base_url,
+        api_model=cfg.api_model,
+    )
+
+
+@router.post("/config/translation-backend", response_model=TranslationBackendConfig)
+def update_translation_backend_config(
+    payload: TranslationBackendConfigUpdate,
+) -> TranslationBackendConfig:
+    """保存翻译后端配置子集。
+
+    - 仅更新 payload 中显式提供的字段（exclude_unset=True）
+    - ``model`` 映射到 AppConfig.ollama_model
+    - 持久化到用户级配置
+    """
+    cfg = load_config()
+    data = payload.model_dump(exclude_unset=True)
+
+    if "translator_backend" in data and data["translator_backend"] not in BACKEND_OPTIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"不支持的翻译后端: {data['translator_backend']}",
+        )
+
+    field_map = {"model": "ollama_model"}
+    for api_field, value in data.items():
+        cfg_field = field_map.get(api_field, api_field)
+        if hasattr(cfg, cfg_field):
+            setattr(cfg, cfg_field, value)
+    save_config(cfg, target="user")
+
+    return get_translation_backend_config()
+
+
+@router.post("/config/translation-backend/test", response_model=TranslationBackendTestResponse)
+def test_translation_backend(
+    payload: TranslationBackendTestRequest,
+) -> TranslationBackendTestResponse:
+    """测试翻译后端连通性。
+
+    - Ollama：调用 ``/api/tags``，返回模型列表
+    - OpenAI 兼容 API：调用 ``GET /v1/models`` 验证 Key 与 Base URL
+    """
+    backend = payload.backend
+    if backend not in BACKEND_OPTIONS:
+        return TranslationBackendTestResponse(
+            ok=False, error=f"不支持的翻译后端: {backend}"
+        )
+
+    try:
+        if backend == "ollama":
+            url = (payload.ollama_url or "http://localhost:11434").rstrip("/")
+            resp = httpx.get(f"{url}/api/tags", timeout=5.0)
+            resp.raise_for_status()
+            models = [m.get("name", "") for m in resp.json().get("models", [])]
+            return TranslationBackendTestResponse(ok=True, models=models)
+
+        # OpenAI 兼容 API
+        api_key = payload.api_key or ""
+        if not api_key:
+            return TranslationBackendTestResponse(ok=False, error="API Key 未配置")
+
+        translator = OpenAICompatibleTranslator(
+            backend=backend,
+            api_key=api_key,
+            api_base_url=payload.api_base_url or "",
+            api_model=payload.api_model or "",
+        )
+        try:
+            ok = translator.health_check()
+        finally:
+            translator.close()
+
+        if ok:
+            return TranslationBackendTestResponse(ok=True)
+        return TranslationBackendTestResponse(
+            ok=False, error="API 连接测试失败，请检查 Key、Base URL 与模型名称"
+        )
+    except (httpx.HTTPError, TranslationError, ConfigError) as e:
+        return TranslationBackendTestResponse(ok=False, error=f"{type(e).__name__}: {e}")
 
 
 @router.post("/config/test-font", response_model=FontTestResponse)
@@ -162,3 +518,42 @@ def test_font(payload: FontTestRequest) -> FontTestResponse:
     if family_attr is not None:
         family = getattr(family_attr, "family_name", None)
     return FontTestResponse(ok=True, family=family)
+
+
+# ---- V1.1 Task 14：导出命名配置独立子资源 ----
+#
+# /api/config/export 与 /api/config 是两个独立端点：
+# - 前者仅暴露两个导出命名字段（prefix/suffix），
+#   供前端「导出设置」面板按需读取与修改，语义聚焦；
+# - 后者继续承载完整应用配置的读写，保持 V1.0 行为不变；
+# 两者底层共享同一份 AppConfig，互不干扰，互不破坏。
+
+
+@router.get("/config/export", response_model=ExportConfig)
+def get_export_config() -> ExportConfig:
+    """返回当前导出命名配置（两字段子集）。"""
+    cfg = load_config()
+    return ExportConfig(
+        prefix=cfg.export_prefix,
+        suffix=cfg.export_suffix,
+    )
+
+
+@router.put("/config/export", response_model=ExportConfig)
+def update_export_config(payload: ExportConfigUpdate) -> ExportConfig:
+    """增量更新导出命名配置并持久化到用户级配置（~/.manga_translator/config.toml）。
+
+    - payload 中 None 字段视为不更新，避免误把字段重置为空；
+    - 持久化目标与 PATCH /api/config 一致（user 级），保证两端写入同一份配置文件；
+    - 返回更新后的 ExportConfig，便于前端直接刷新表单。
+    """
+    cfg = load_config()
+    if payload.prefix is not None:
+        cfg.export_prefix = payload.prefix
+    if payload.suffix is not None:
+        cfg.export_suffix = payload.suffix
+    save_config(cfg, target="user")
+    return ExportConfig(
+        prefix=cfg.export_prefix,
+        suffix=cfg.export_suffix,
+    )

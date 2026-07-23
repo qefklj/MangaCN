@@ -6,22 +6,58 @@
 <h1>流水线参数设置</h1>
 <form class="settings-form" id="settings-form">
     <fieldset>
-        <legend>Ollama 翻译服务</legend>
+        <legend>翻译后端</legend>
         <div class="form-row">
-            <label for="cfg-ollama-url">Ollama URL</label>
-            <input type="text" id="cfg-ollama-url" data-field="ollama_url" placeholder="http://localhost:11434">
-            <button type="button" onclick="testOllama()">测试</button>
+            <label for="cfg-translator-backend">翻译后端</label>
+            <select id="cfg-translator-backend" data-field="translator_backend">
+                <option value="ollama">Ollama（本地）</option>
+                <option value="deepseek">DeepSeek</option>
+                <option value="qwen">Qwen（通义千问）</option>
+                <option value="gpt">GPT（OpenAI）</option>
+                <option value="kimi">Kimi（月之暗面）</option>
+            </select>
         </div>
-        <div class="form-row">
-            <label for="cfg-model">模型</label>
-            <input type="text" id="cfg-model" data-field="model" list="ollama-models" placeholder="qwen2.5:7b">
-            <datalist id="ollama-models"></datalist>
+
+        <div id="ollama-config" class="backend-config">
+            <div class="form-row">
+                <label for="cfg-ollama-url">Ollama URL</label>
+                <input type="text" id="cfg-ollama-url" data-field="ollama_url" placeholder="http://localhost:11434">
+            </div>
+            <div class="form-row">
+                <label for="cfg-model">模型</label>
+                <!-- V1.17：模型选择器 = 输入框 + 下拉箭头，点击拉取 /api/config/ollama-models -->
+                <div class="model-input-wrapper" style="position:relative; display:flex; gap:4px; align-items:center;">
+                    <input type="text" id="cfg-model" data-field="model" placeholder="qwen2.5:7b" style="flex:1;">
+                    <button type="button" id="ollama-model-dropdown-btn" class="ghost-button" style="flex:0 0 auto;" title="拉取可用模型列表">▼</button>
+                    <div id="ollama-model-dropdown" style="display:none; position:absolute; top:100%; right:0; background:#fff; border:1px solid #ccc; max-height:200px; overflow-y:auto; z-index:1000; min-width:200px; box-shadow:0 2px 6px rgba(0,0,0,0.15);"></div>
+                </div>
+            </div>
         </div>
+
+        <div id="api-config" class="backend-config" style="display:none;">
+            <div class="form-row">
+                <label for="cfg-api-key">API Key</label>
+                <input type="password" id="cfg-api-key" data-field="api_key" placeholder="sk-...">
+            </div>
+            <div class="form-row">
+                <label for="cfg-api-base-url">Base URL</label>
+                <input type="text" id="cfg-api-base-url" data-field="api_base_url" placeholder="https://api.example.com/v1">
+                <span class="form-hint">留空使用对应服务商默认地址</span>
+            </div>
+            <div class="form-row">
+                <label for="cfg-api-model">模型</label>
+                <input type="text" id="cfg-api-model" data-field="api_model" placeholder="deepseek-chat">
+            </div>
+        </div>
+
         <div class="form-row">
             <label for="cfg-context-size">上下文窗口（tokens）</label>
             <input type="number" id="cfg-context-size" data-field="context_size" min="1024" max="65536" step="1024">
         </div>
-        <div class="test-result" id="ollama-test-result"></div>
+        <div class="form-row">
+            <button type="button" id="test-translation-backend-btn" class="ghost-button">测试连接</button>
+            <span id="translation-backend-test-result" class="test-result"></span>
+        </div>
     </fieldset>
 
     <fieldset>
@@ -44,9 +80,8 @@
             <label for="cfg-inpainter">修复后端</label>
             <select id="cfg-inpainter" data-field="inpainter_name">
                 <option value="white">white（快速纯色填充）</option>
-                <option value="lama_mpe">lama_mpe（LaMa 模型）</option>
+                <option value="lama_mpe">lama_mpe（LaMa fp32 模型）</option>
                 <option value="lama_large">lama_large（LaMa 大模型）</option>
-                <option value="manga">manga（漫画专用）</option>
             </select>
         </div>
         <div class="form-row">
@@ -77,9 +112,164 @@
         <div class="test-result" id="font-test-result"></div>
     </fieldset>
 
+    <fieldset>
+        <legend>导出命名</legend>
+        <div class="form-row">
+            <label for="export-prefix">导出文件夹前缀</label>
+            <input type="text" id="export-prefix" name="export_prefix" placeholder="如：汉化_">
+        </div>
+        <div class="form-row">
+            <label for="export-suffix">导出文件夹后缀</label>
+            <input type="text" id="export-suffix" name="export_suffix" placeholder="如： (lkj机翻)">
+        </div>
+        <div class="form-row">
+            <button type="button" id="save-export-config-btn" class="primary-button">保存导出配置</button>
+            <span id="export-config-status" class="save-status"></span>
+        </div>
+        <div class="form-row help-text">
+            <small>默认导出到同级目录，命名为「前缀+原名+后缀」。</small>
+        </div>
+    </fieldset>
+
     <div class="form-actions">
         <button type="button" class="primary-button" onclick="saveSettings()">保存</button>
         <button type="button" onclick="loadSettings()">重置</button>
     </div>
 </form>
+
+<script>
+/**
+ * 根据翻译后端选择显示/隐藏对应配置区域。
+ * Ollama 后端显示本地 URL 与模型；其他 API 后端显示 Key / Base URL / 模型。
+ */
+function updateBackendConfigVisibility() {
+    const backend = document.getElementById('cfg-translator-backend').value;
+    const isOllama = backend === 'ollama';
+    document.getElementById('ollama-config').style.display = isOllama ? 'block' : 'none';
+    document.getElementById('api-config').style.display = isOllama ? 'none' : 'block';
+}
+
+/**
+ * 测试当前配置的翻译后端连通性。
+ * Ollama 调用 /api/tags；OpenAI 兼容 API 调用 GET /v1/models。
+ */
+async function testTranslationBackend() {
+    const resultEl = document.getElementById('translation-backend-test-result');
+    resultEl.className = 'test-result';
+    resultEl.textContent = '测试中...';
+
+    const backend = document.getElementById('cfg-translator-backend').value;
+    const payload = { backend: backend };
+    if (backend === 'ollama') {
+        payload.ollama_url = document.getElementById('cfg-ollama-url').value;
+    } else {
+        payload.api_key = document.getElementById('cfg-api-key').value;
+        payload.api_base_url = document.getElementById('cfg-api-base-url').value;
+        payload.api_model = document.getElementById('cfg-api-model').value;
+    }
+
+    try {
+        const resp = await fetch('/api/config/translation-backend/test', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+        const data = await resp.json();
+        if (data.ok) {
+            // V1.17：测试连接只显示单行成功文案，可用模型改由下拉选择器单独拉取
+            resultEl.className = 'test-result success';
+            resultEl.textContent = '连接成功';
+        } else {
+            resultEl.className = 'test-result error';
+            resultEl.textContent = '连接失败: ' + (data.error || '未知错误');
+        }
+    } catch (err) {
+        resultEl.className = 'test-result error';
+        resultEl.textContent = '请求失败: ' + err.message;
+    }
+}
+
+function initBackendConfig() {
+    const select = document.getElementById('cfg-translator-backend');
+    if (select) {
+        select.addEventListener('change', updateBackendConfigVisibility);
+        updateBackendConfigVisibility();
+    }
+    const testBtn = document.getElementById('test-translation-backend-btn');
+    if (testBtn) {
+        testBtn.addEventListener('click', testTranslationBackend);
+    }
+    // V1.17：模型下拉选择器初始化
+    initOllamaModelDropdown();
+}
+
+/**
+ * V1.17：Ollama 模型下拉选择器。
+ * 点击 ▼ 按钮拉取 /api/config/ollama-models 并显示模型列表供选择；
+ * 点击下拉外侧关闭；选择后回填到 #cfg-model 输入框。
+ */
+function initOllamaModelDropdown() {
+    const btn = document.getElementById('ollama-model-dropdown-btn');
+    const dropdown = document.getElementById('ollama-model-dropdown');
+    const modelInput = document.getElementById('cfg-model');
+    const urlInput = document.getElementById('cfg-ollama-url');
+    if (!btn || !dropdown || !modelInput || !urlInput) {
+        return;
+    }
+
+    btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        if (dropdown.style.display === 'block') {
+            dropdown.style.display = 'none';
+            return;
+        }
+        dropdown.innerHTML = '<div style="padding:8px;">加载中...</div>';
+        dropdown.style.display = 'block';
+        try {
+            const url = urlInput.value;
+            const resp = await fetch('/api/config/ollama-models?url=' + encodeURIComponent(url));
+            const data = await resp.json();
+            if (!data.ok || !data.models || !data.models.length) {
+                dropdown.innerHTML = '<div style="padding:8px;">' + (data.error || '无可用模型') + '</div>';
+                return;
+            }
+            dropdown.innerHTML = data.models.map(function (m) {
+                return '<div class="model-option" style="padding:8px; cursor:pointer;" data-model="' + m + '">' + m + '</div>';
+            }).join('');
+            dropdown.querySelectorAll('.model-option').forEach(function (opt) {
+                opt.addEventListener('click', function () {
+                    modelInput.value = opt.dataset.model;
+                    dropdown.style.display = 'none';
+                });
+                // 鼠标悬停高亮（内联避免依赖额外 CSS）
+                opt.addEventListener('mouseenter', function () {
+                    opt.style.background = '#f0f0f0';
+                });
+                opt.addEventListener('mouseleave', function () {
+                    opt.style.background = '';
+                });
+            });
+        } catch (err) {
+            dropdown.innerHTML = '<div style="padding:8px;">加载失败: ' + err.message + '</div>';
+        }
+    });
+
+    // 点击下拉外侧关闭
+    document.addEventListener('click', function (e) {
+        if (dropdown.style.display !== 'block') {
+            return;
+        }
+        if (!dropdown.contains(e.target) && e.target !== btn) {
+            dropdown.style.display = 'none';
+        }
+    });
+}
+
+// 等待 app.js 等资源加载完成后再初始化，确保 loadSettings 已暴露到 window
+if (document.readyState === 'complete') {
+    initBackendConfig();
+} else {
+    window.addEventListener('load', initBackendConfig);
+}
+</script>
 {% endblock %}
