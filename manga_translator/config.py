@@ -31,8 +31,7 @@ from .models.project import DEFAULT_CONTEXT_SIZE, DEFAULT_OLLAMA_URL
 INPAINTER_WHITE = "white"
 INPAINTER_LAMA_MPE = "lama_mpe"
 INPAINTER_LAMA_LARGE = "lama_large"
-INPAINTER_MANGA = "manga"
-INPAINTER_OPTIONS = (INPAINTER_WHITE, INPAINTER_LAMA_MPE, INPAINTER_LAMA_LARGE, INPAINTER_MANGA)
+INPAINTER_OPTIONS = (INPAINTER_WHITE, INPAINTER_LAMA_MPE, INPAINTER_LAMA_LARGE)
 
 # 输出格式
 OUTPUT_FORMAT_KEEP = "keep"
@@ -47,6 +46,14 @@ OPTIMIZER_OFF = "off"
 OPTIMIZER_LOSSLESS = "lossless"
 OPTIMIZER_LOSSY = "lossy"
 OPTIMIZER_OPTIONS = (OPTIMIZER_AUTO, OPTIMIZER_OFF, OPTIMIZER_LOSSLESS, OPTIMIZER_LOSSY)
+
+# 翻译后端
+BACKEND_OLLAMA = "ollama"
+BACKEND_DEEPSEEK = "deepseek"
+BACKEND_QWEN = "qwen"
+BACKEND_GPT = "gpt"
+BACKEND_KIMI = "kimi"
+BACKEND_OPTIONS = (BACKEND_OLLAMA, BACKEND_DEEPSEEK, BACKEND_QWEN, BACKEND_GPT, BACKEND_KIMI)
 
 # 默认字体（包内内置）
 DEFAULT_FONT_NAME = "NotoSansCJKsc-Regular.otf"
@@ -86,6 +93,12 @@ class AppConfig:
     ollama_model: str = "qwen2.5:7b"
     context_size: int = DEFAULT_CONTEXT_SIZE
 
+    # V1.1.5：多翻译后端（Task 5）
+    translator_backend: str = BACKEND_OLLAMA
+    api_key: str = ""              # OpenAI 兼容 API Key
+    api_base_url: str = ""         # OpenAI 兼容 API 基础地址
+    api_model: str = ""            # OpenAI 兼容 API 模型名
+
     # OCR / 检测
     orientation: str = "auto"  # auto | vertical | horizontal
     manga_ocr_model: str = "kha-white/manga-ocr-base"
@@ -97,7 +110,7 @@ class AppConfig:
     # Phase 2 嵌字增强
     inpainter_device: str = "auto"              # auto | cuda | cpu
     output_format: str = OUTPUT_FORMAT_KEEP
-    optimizer: str = OPTIMIZER_AUTO
+    optimizer: str = OPTIMIZER_LOSSLESS
     optimizer_tools_dir: str = "E:/work/图片压缩工具/tools"
     webp_quality: int = 95
     png_lossy_quality: str = "90-99"
@@ -110,13 +123,43 @@ class AppConfig:
     web_host: str = "127.0.0.1"
     web_port: int = 8000
     web_root: str = ""  # 空字符串表示使用 cwd
+    # 多根目录列表：V1.3 起 Web 工作台支持挂载多个根目录，便于在多个漫画项目间切换。
+    # 保留 web_root 用于旧 TOML 向后兼容：load_config 时若 web_roots 为空且 web_root 非空，
+    # 会透明迁移 web_root 至 web_roots 首位，旧配置无需手动改写。
+    web_roots: list[str] = field(default_factory=list)
 
     # Phase 3.1：Web 工作台独立运行模式新增字段
     inpainter_name: str = INPAINTER_WHITE  # 默认修复后端（Web 工作台使用，与 CLI 的 inpainter 字段并行）
     orientation_override: str | None = None  # 排版方向覆盖（None/auto/vertical/horizontal）
 
+    # V1.16：嵌字描边配置（黑白双层效果，无字版模式下尤其有用）
+    # embed_stroke_width 默认 0 不描边，向后兼容旧调用方；
+    # embed_stroke_color 以 "R,G,B" 字符串存储，便于 TOML 序列化与配置页输入框，
+    # 嵌字阶段由 tasks 层解析为 tuple[int, int, int] 传给 TextRenderer。
+    embed_stroke_width: int = 0
+    embed_stroke_color: str = "255,255,255"
+
+    # V1.1：导出文件夹命名规则（Task 3）
+    # 默认后缀带前导空格「 [klj机翻]」是为了与 V1.0 实际使用习惯保持一致，
+    # 避免导出目录与原漫画目录同名紧贴导致用户难以辨认
+    export_prefix: str = ""
+    export_suffix: str = " [klj机翻]"
+
     # 额外自由字段（透传，不强制 schema）
     extra: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        """V1.16.9：rstrip 导出目录前后缀的尾部空格。
+
+        Windows 文件系统不允许目录名末尾空格，mkdir 会自动 strip 末尾空格创建目录，
+        但 Python pathlib 拼接路径保留原始空格字符串，导致 save_image 写入路径与
+        实际目录不一致 → FileNotFoundError。
+
+        使用 rstrip（仅去尾部）而非 strip，保留前导空格作为目录名分隔的设计意图，
+        如 "原名 [klj机翻]" 中 " [klj机翻]" 前导空格分隔原名与后缀标记。
+        """
+        self.export_prefix = self.export_prefix.rstrip()
+        self.export_suffix = self.export_suffix.rstrip()
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -234,7 +277,12 @@ def load_config(workspace_override: Path | None = None) -> AppConfig:
         except (OSError, tomllib.TOMLDecodeError) as e:
             raise ConfigError(f"读取工作区配置失败 {ws_path}: {e}") from e
 
-    return _dict_to_config(data)
+    cfg = _dict_to_config(data)
+    # 透明迁移：旧版 TOML 仅写 web_root，加载时若 web_roots 为空则把 web_root 补到首位，
+    # 避免老用户升级后 web_roots 丢失导致 Web 工作台找不到根目录
+    if not cfg.web_roots and cfg.web_root:
+        cfg.web_roots = [cfg.web_root]
+    return cfg
 
 
 def save_config(

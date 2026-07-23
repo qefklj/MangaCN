@@ -76,10 +76,16 @@ def test_app_config_defaults_phase2():
     cfg = AppConfig()
     assert cfg.inpainter_device == "auto"
     assert cfg.output_format == "keep"
-    assert cfg.optimizer == "auto"
+    assert cfg.optimizer == "lossless"
     assert cfg.optimizer_tools_dir == "E:/work/图片压缩工具/tools"
     assert cfg.webp_quality == 95
     assert cfg.png_lossy_quality == "90-99"
+
+
+def test_default_optimizer_is_lossless():
+    """默认 optimizer 应为 lossless（无损导出）。"""
+    cfg = AppConfig()
+    assert cfg.optimizer == "lossless"
 
 
 def test_app_config_loads_phase2_fields_from_toml(tmp_path: Path):
@@ -105,7 +111,7 @@ def test_app_config_loads_phase2_fields_from_toml(tmp_path: Path):
 def test_inpainter_options_includes_lama_mpe():
     from manga_translator.config import INPAINTER_OPTIONS, INPAINTER_LAMA_MPE
     assert INPAINTER_LAMA_MPE in INPAINTER_OPTIONS
-    assert len(INPAINTER_OPTIONS) == 4
+    assert len(INPAINTER_OPTIONS) == 3
 
 
 def test_output_format_options_complete():
@@ -124,3 +130,95 @@ def test_optimizer_options_complete():
     assert "lossless" in OPTIMIZER_OPTIONS
     assert "lossy" in OPTIMIZER_OPTIONS
     assert len(OPTIMIZER_OPTIONS) == 4
+
+
+def test_web_roots_empty_default():
+    """默认 AppConfig 实例 web_roots 为空列表，避免误用可变默认值。"""
+    cfg = AppConfig()
+    assert cfg.web_roots == []
+
+
+def test_web_roots_read_write(tmp_path: Path):
+    """web_roots 字段经 save_config -> load_config 往返一致。"""
+    workspace_config = tmp_path / ".manga_translator.toml"
+    cfg = AppConfig(web_roots=["/path/a", "/path/b"])
+    save_config(cfg, target="workspace", workspace_override=workspace_config)
+
+    # 验证 TOML 中确实以 array of string 形式落盘
+    # tomli_w 对多元素 list 默认输出多行格式，不依赖具体排版只校验关键内容
+    toml_text = workspace_config.read_text(encoding="utf-8")
+    assert "web_roots" in toml_text
+    assert '"/path/a"' in toml_text
+    assert '"/path/b"' in toml_text
+
+    loaded = load_config(workspace_override=workspace_config)
+    assert loaded.web_roots == ["/path/a", "/path/b"]
+
+
+def test_web_roots_migration_from_old_config(tmp_path: Path, monkeypatch):
+    """旧版 TOML 只写 web_root，加载时透明迁移到 web_roots 首位。"""
+    # 隔离用户级配置，避免测试机真实配置污染断言
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "fake_home")
+    workspace_config = tmp_path / ".manga_translator.toml"
+    workspace_config.write_text(
+        'web_root = "/old/root"\n',
+        encoding="utf-8",
+    )
+    cfg = load_config(workspace_override=workspace_config)
+    # web_root 保持原值，向后兼容
+    assert cfg.web_root == "/old/root"
+    # web_roots 自动补齐首位
+    assert cfg.web_roots == ["/old/root"]
+
+
+def test_web_roots_migration_not_triggered_when_web_roots_present(tmp_path: Path):
+    """新配置同时存在 web_root 与 web_roots 时，迁移逻辑不应覆盖 web_roots。"""
+    workspace_config = tmp_path / ".manga_translator.toml"
+    workspace_config.write_text(
+        'web_root = "/old/root"\n'
+        'web_roots = ["/new/a", "/new/b"]\n',
+        encoding="utf-8",
+    )
+    cfg = load_config(workspace_override=workspace_config)
+    assert cfg.web_roots == ["/new/a", "/new/b"]
+
+
+def test_web_roots_deduplication():
+    """to_dict 不对 web_roots 去重，去重责任留给 API 层。
+
+    保留重复项便于追踪用户原始输入，避免在序列化阶段隐式修改数据。
+    """
+    cfg = AppConfig(web_roots=["/dup", "/dup", "/other"])
+    d = cfg.to_dict()
+    assert d["web_roots"] == ["/dup", "/dup", "/other"]
+
+
+def test_app_config_rstrips_export_suffix_trailing_spaces():
+    """V1.16.9：AppConfig 构造时 rstrip export_suffix 尾部空格。
+
+    Windows 目录名末尾空格会被 mkdir 自动 strip，但 pathlib 拼接路径保留
+    原始空格，导致 save_image 写入路径与实际目录不一致 → FileNotFoundError。
+    保留前导空格（设计意图：与原目录名分隔，如 "原名 [klj机翻]"）。
+    """
+    cfg = AppConfig(export_suffix=" [klj机翻] ")
+    assert cfg.export_suffix == " [klj机翻]", "尾部空格应被 rstrip，前导空格保留"
+
+
+def test_app_config_rstrips_export_prefix_trailing_spaces():
+    """V1.16.9：AppConfig 构造时 rstrip export_prefix 尾部空格。"""
+    cfg = AppConfig(export_prefix="prefix ")
+    assert cfg.export_prefix == "prefix"
+
+
+def test_app_config_rstrip_preserves_leading_spaces():
+    """V1.16.9：rstrip 仅去尾部空格，前导空格保留作为目录名分隔。"""
+    cfg = AppConfig(export_prefix=" lead ", export_suffix=" tail ")
+    assert cfg.export_prefix == " lead"
+    assert cfg.export_suffix == " tail"
+
+
+def test_app_config_rstrip_no_change_for_clean_values():
+    """V1.16.9：无尾部空格的值不受 rstrip 影响。"""
+    cfg = AppConfig(export_prefix="", export_suffix=" [klj机翻]")
+    assert cfg.export_prefix == ""
+    assert cfg.export_suffix == " [klj机翻]"
