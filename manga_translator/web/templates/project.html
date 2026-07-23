@@ -5,15 +5,51 @@
 <div id="toast-container"></div>
 <h1>{{ leaf }}</h1>
 <div id="stage-stepper" class="stepper">
-    <div class="step" data-step="extract">1. 提取</div>
+    <div class="step pending" data-step="extract">1. 提取</div>
     <div class="step-line"></div>
-    <div class="step" data-step="translate">2. 翻译</div>
+    <div class="step pending" data-step="translate">2. 翻译</div>
     <div class="step-line"></div>
-    <div class="step" data-step="review">3. 校对</div>
+    <div class="step pending" data-step="review">3. 校对</div>
     <div class="step-line"></div>
-    <div class="step" data-step="embed">4. 嵌字</div>
+    <div class="step pending" data-step="embed">4. 嵌字</div>
 </div>
 <p>状态: <span class="badge badge-{{ (project.stage if project else '') or 'untouched' }}" id="stage-badge">{{ (project.stage if project else '') or '未处理' }}</span></p>
+
+<!-- V1.1 Task 20：流水线阶段开关面板 -->
+<div class="stage-switches-panel">
+    <h3>流水线阶段开关</h3>
+    <div class="stage-switch-row" data-stage="extract">
+        <label><input type="checkbox" data-field="enabled" checked> 提取</label>
+        <label><input type="checkbox" data-field="pause_after"> 提取后暂停校对</label>
+    </div>
+    <div class="stage-switch-row" data-stage="translate">
+        <label><input type="checkbox" data-field="enabled" checked> 翻译</label>
+        <label><input type="checkbox" data-field="pause_after"> 翻译后暂停校对</label>
+    </div>
+    <div class="stage-switch-row" data-stage="embed">
+        <label><input type="checkbox" data-field="enabled" checked> 嵌字</label>
+        <label><input type="checkbox" data-field="pause_after"> 嵌字后暂停校对</label>
+    </div>
+    <div class="stage-switch-row" data-stage="export">
+        <label><input type="checkbox" data-field="enabled" checked> 导出</label>
+    </div>
+</div>
+
+<!-- V1.16：无字版项目嵌字面板 -->
+<!-- 选中无字版项目后，嵌字阶段会从该项目读取同名图片作为底图，
+     跳过 inpaint 与 _extract_text_color，文字强制黑色+白色描边形成黑白双层效果 -->
+<div class="reference-project-panel">
+    <h3>无字版项目嵌字</h3>
+    <div class="reference-project-row">
+        <label for="reference-project-select">无字版项目：</label>
+        <select id="reference-project-select" disabled>
+            <option value="">加载中...</option>
+        </select>
+        <button id="reference-project-apply" type="button" class="ghost-button" disabled>应用</button>
+        <button id="reference-project-clear" type="button" class="ghost-button" disabled>清除</button>
+    </div>
+    <p class="reference-project-tip" id="reference-project-status">未加载</p>
+</div>
 
 <div id="progress-area" style="display:none;">
     <div class="progress-bar"><div class="progress-fill" id="progress-fill"></div></div>
@@ -21,11 +57,13 @@
 </div>
 
 <div id="action-area">
-    <button id="start-btn" class="primary-button" data-leaf="{{ leaf }}">开始提取与翻译</button>
-    <button id="extract-only-btn" class="ghost-button" data-leaf="{{ leaf }}">仅提取</button>
+    <button id="start-btn" class="primary-button" data-leaf="{{ leaf }}">开始</button>
     <button id="abort-btn" class="danger-button" data-leaf="{{ leaf }}" hidden>中止</button>
     <button id="approve-btn" class="success-button" data-leaf="{{ leaf }}" hidden>通过校对，继续下一阶段</button>
+    <button id="resume-btn" class="success-button" data-leaf="{{ leaf }}" hidden>校正继续</button>
     <button id="refresh-btn" class="ghost-button">刷新</button>
+    <button id="open-folder-btn" class="ghost-button" data-leaf="{{ leaf }}">打开项目目录</button>
+    <button id="delete-project-btn" class="danger-button" data-leaf="{{ leaf }}">删除记录</button>
 </div>
 
 {% if errors %}
@@ -38,66 +76,129 @@
 {% if not project %}
 <div class="guide-card">
     <h2>该项目尚未提取</h2>
-    <p>点击上方「开始提取与翻译」按钮启动 OCR 检测 + Ollama 翻译流水线。完成后即可在此页校对译文并触发嵌字。</p>
+    <p>点击上方「开始」按钮启动 OCR 检测 + Ollama 翻译流水线。完成后即可在此页校对译文并触发嵌字。</p>
 </div>
 {% else %}
-<h2>图片 ({{ images|length }})</h2>
-<div class="image-grid-toolbar">
-    <button id="ocr-review-btn" class="ghost-button">OCR 校对模式</button>
-</div>
-<div class="image-grid">
-    {% for img in images %}
-    <div class="image-card">
-        <img src="/api/projects/{{ leaf }}/images/{{ img.path }}/preview?show_bbox=false"
-             alt="{{ img.path }}" loading="lazy"
-             onclick="openBboxModal('{{ leaf }}', '{{ img.path }}')">
-        <p>{{ img.path }} ({{ img.width }}x{{ img.height }}, {{ img.blocks|length }} 块)</p>
-        <button class="ghost-button reembed-btn" data-leaf="{{ leaf }}" data-img="{{ img.path }}" style="font-size:11px;padding:2px 8px;">重新嵌字此图</button>
+<h2>校正与校对</h2>
+<div id="review-layout">
+    <!-- 上半区：缩略图条带 + 单页数量 + 分页 -->
+    <div id="review-thumbnails-bar">
+        <div class="review-thumbnails-toolbar">
+            <span>单页数量：</span>
+            <input type="number" id="review-page-size" value="10" min="5" max="50" step="5">
+            <span id="review-page-info">第 1 / 1 页</span>
+            <button id="review-prev-page" type="button">上一页</button>
+            <button id="review-next-page" type="button">下一页</button>
+        </div>
+        <div id="review-thumbnails">
+            <!-- 由 JS 渲染缩略图列表 -->
+        </div>
     </div>
-    {% endfor %}
+
+    <!-- 下半区：左大图 + 右块表 -->
+    <div id="review-content">
+        <div id="review-main">
+            <div id="review-canvas-info">点击缩略图查看大图</div>
+            <div id="review-canvas-container">
+                <canvas id="review-canvas"></canvas>
+            </div>
+        </div>
+        <div id="review-sidebar">
+            <div class="review-sidebar-header">
+                <div class="review-sidebar-title-row">
+                    <h3>文字块列表</h3>
+                    <div class="review-sidebar-actions">
+                        <button id="batch-reocr-btn" type="button" class="ghost-button batch-action-btn">全部重新 OCR</button>
+                        <button id="batch-retranslate-btn" type="button" class="ghost-button batch-action-btn">全部重新翻译</button>
+                    </div>
+                </div>
+                <p class="review-sidebar-tip">提示：在左侧大图右键可新建文字块</p>
+            </div>
+            <div id="review-blocks-list">
+                <!-- 由 JS 渲染块列表 -->
+            </div>
+        </div>
+    </div>
 </div>
 
-<h2>文字块</h2>
-<div id="batch-toolbar" class="batch-toolbar" hidden>
-    <span id="batch-count">已选 0 项</span>
-    <button id="batch-mark-reviewed" class="ghost-button">标记全部已校对</button>
-    <button id="batch-clear-translation" class="ghost-button">清空译文</button>
-    <button id="batch-cancel" class="ghost-button">取消选择</button>
+<!-- 创建新块确认 modal -->
+<!-- v1.1.5：改为右键菜单触发，弹窗仅输入块编号；后端负责编号冲突重排。 -->
+<div id="create-block-modal" class="modal-overlay" style="display:none;">
+    <div id="create-block-content" class="modal-content">
+        <h3>新建文字块</h3>
+        <div class="create-block-info">
+            <div>图片：<code id="create-block-img-path"></code></div>
+        </div>
+        <div class="create-block-form-row">
+            <label for="create-block-id-input">编号</label>
+            <input type="text" id="create-block-id-input" placeholder="009" maxlength="20">
+        </div>
+        <div class="create-block-actions">
+            <button id="create-block-confirm-btn" type="button" class="primary-button">确定</button>
+            <button id="create-block-cancel-btn" type="button">取消</button>
+        </div>
+    </div>
 </div>
-<table class="blocks-table">
-    <thead>
-        <tr>
-            <th><input type="checkbox" id="select-all-checkbox" title="全选/取消全选"></th>
-            <th>缩略图</th>
-            <th>ID</th>
-            <th>图片</th>
-            <th>OCR 文字</th>
-            <th>译文</th>
-            <th>状态</th>
-        </tr>
-    </thead>
-    <tbody id="blocks-tbody">
-        {% for img in images %}
-        {% for b in img.blocks %}
-        <tr data-block-id="{{ b.id }}" data-image-path="{{ img.path }}">
-            <td><input type="checkbox" class="block-checkbox" data-block-id="{{ b.id }}"></td>
-            <td><img class="block-thumb" src="/api/projects/{{ leaf }}/images/{{ img.path }}/preview?show_bbox=false"
-                     alt="缩略图" loading="lazy"
-                     onclick="openBboxEditor('{{ leaf }}', '{{ img.path }}')"></td>
-            <td class="block-id-cell">{{ b.id }}</td>
-            <td class="block-image-cell">{{ img.path }}</td>
-            <td><textarea class="block-textarea" data-field="text" data-leaf="{{ leaf }}" data-block-id="{{ b.id }}" rows="2">{{ b.text }}</textarea></td>
-            <td><textarea class="block-textarea" data-field="translation" data-leaf="{{ leaf }}" data-block-id="{{ b.id }}" rows="2">{{ b.translation }}</textarea></td>
-            <td><span class="badge badge-{{ b.status }}">{{ b.status }}</span>
-                <span class="save-status" data-block-id="{{ b.id }}"></span></td>
-        </tr>
-        {% endfor %}
-        {% endfor %}
-    </tbody>
-</table>
+
+<!-- v1.1.5：canvas 右键菜单 -->
+<div id="review-context-menu" class="context-menu" style="display:none;">
+    <div class="context-menu-item" id="context-menu-create-block">新建文字块</div>
+</div>
+
+<!-- 缩略图条带单行模板（JS 克隆后填充 data-img-path / img.src / 名称 / 块数） -->
+<template id="review-thumb-template">
+    <div class="review-thumb" data-img-path="" data-page-idx="">
+        <img loading="lazy" alt="">
+        <span class="review-thumb-name"></span>
+        <span class="review-thumb-block-count"></span>
+    </div>
+</template>
+
+<!-- 右侧块表单行模板（JS 克隆后填充 block-id / OCR / 译文 / 状态） -->
+<template id="review-block-row-template">
+    <div class="review-block-row" data-block-id="">
+        <div class="review-block-row-header">
+            <span class="review-block-id"></span>
+            <span class="review-block-status badge"></span>
+            <button class="block-action-btn reocr-block-btn" type="button" title="对该块重新执行 OCR">OCR</button>
+            <button class="block-action-btn retranslate-block-btn" type="button" title="对该块重新执行翻译">翻译</button>
+            <button class="delete-block-btn" type="button" title="删除该块">删除</button>
+        </div>
+        <div class="review-block-fields">
+            <div class="review-block-field">
+                <label>OCR：</label>
+                <textarea class="block-textarea review-block-ocr" data-field="text" rows="2"></textarea>
+            </div>
+            <div class="review-block-field">
+                <label>译文：</label>
+                <textarea class="block-textarea review-block-translation" data-field="translation" rows="2"></textarea>
+            </div>
+        </div>
+    </div>
+</template>
+
+<!-- V1.1.3 Task 6：注入 images_data 供 app.js ReviewLayout 初始化使用。
+     必须在 /static/app.js 加载前执行（base.html 在 content block 之后引入 app.js）。
+     window.projectLeaf 同时注入，避免 ReviewLayout 依赖 currentLeaf 全局变量未初始化的情况。 -->
+<script>
+    window.projectImages = {{ images | tojson }};
+    window.projectLeaf = "{{ leaf }}";
+</script>
 {% endif %}
 
-<a href="/projects/{{ leaf }}/logs">查看完整日志</a>
+<!-- v1.1.5：日志查看改为页内弹窗，避免跳转中断校对流程 -->
+<button id="view-logs-btn" class="ghost-button" type="button">查看完整日志</button>
+
+<!-- 日志弹窗：fetch GET /api/projects/{leaf}/logs 后填充 #logs-content -->
+<div id="logs-modal" class="modal-overlay" style="display:none;">
+    <div id="logs-modal-content" class="modal-content">
+        <div class="logs-modal-toolbar">
+            <span class="logs-modal-title">运行日志（最近 200 行）</span>
+            <button id="logs-modal-close" type="button" class="ghost-button">关闭</button>
+        </div>
+        <pre id="logs-content"></pre>
+    </div>
+</div>
 
 <div id="bbox-modal" style="display:none;">
     <div id="bbox-modal-content">
@@ -113,6 +214,10 @@
             &nbsp;|&nbsp;
             拖拽角点调整区域，释放鼠标自动保存
         </div>
+        <!-- V1.1 Task 21：单图重提取按钮 -->
+        <div id="bbox-editor-footer">
+            <button id="reextract-current-image-btn" class="ghost-button">重新提取此图</button>
+        </div>
     </div>
 </div>
 
@@ -122,6 +227,11 @@
         <div id="compare-toolbar">
             <span id="compare-label">嵌字前后对比</span>
             <button id="compare-close" onclick="closeCompareModal()">关闭</button>
+        </div>
+        <!-- V1.1 Task 23：嵌字预览模式切换 -->
+        <div class="embed-preview-toolbar">
+            <button class="preview-mode-btn active" data-mode="compare" id="preview-mode-compare-btn">对比模式</button>
+            <button class="preview-mode-btn" data-mode="adjust" id="preview-mode-adjust-btn">嵌字调整模式</button>
         </div>
         <div id="compare-slider-container">
             <div id="compare-before">
@@ -134,6 +244,27 @@
             </div>
             <div id="compare-divider"></div>
         </div>
+        <!-- V1.1 Task 23：嵌字调整模式容器 -->
+        <div id="embed-adjust-container" style="display:none;">
+            <div id="embed-adjust-notice" class="embed-adjust-notice">字体形变（拖拽调整字大小/旋转）将在未来版本支持</div>
+            <div id="embed-adjust-empty" class="embed-adjust-empty" style="display:none;">请先嵌字后再调整</div>
+            <div id="embed-adjust-stage"></div>
+        </div>
+    </div>
+</div>
+
+<!-- V1.17：错误提示 modal -->
+<div id="error-modal" class="modal-overlay" style="display:none;">
+    <div id="error-modal-content" class="modal-content">
+        <div class="error-modal-toolbar">
+            <span id="error-modal-title" class="error-modal-title">错误</span>
+            <button id="error-modal-close" type="button" class="ghost-button">关闭</button>
+        </div>
+        <div id="error-modal-suggestion" class="error-modal-suggestion"></div>
+        <details class="error-modal-details">
+            <summary>查看详情</summary>
+            <pre id="error-modal-detail" class="error-modal-detail"></pre>
+        </details>
     </div>
 </div>
 

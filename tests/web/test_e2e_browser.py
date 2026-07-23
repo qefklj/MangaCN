@@ -250,3 +250,37 @@ def test_delete_record_resets_button_to_start(
     # resume 应隐藏
     expect(page.locator("#resume-btn")).to_be_hidden()
 
+
+def test_failed_task_shows_error_modal(
+    page, live_server: str, monkeypatch: pytest.MonkeyPatch
+):
+    """V1.17：任务失败时弹出错误分类 modal，含标题、详情、建议操作。
+
+    场景：启动流水线 → mock 让其失败（error_detail="context length exceeded"）→
+    pollProgress 检测到 failed → classifyError 命中"上下文超限" →
+    弹出 #error-modal 显示标题"上下文超限"、建议"请降低设置中的上下文数"。
+    """
+    from manga_translator.web import tasks as tasks_mod
+    from manga_translator.exceptions import MangaTranslatorError
+
+    def fake_run_pipeline(*args, **kwargs):
+        raise MangaTranslatorError("context length exceeded: 4096 > 2048")
+    monkeypatch.setattr(tasks_mod, "run_full_pipeline", fake_run_pipeline)
+
+    page.goto(f"{live_server}/projects/ch1")
+    page.locator(".guide-card").wait_for(state="visible", timeout=10000)
+    page.click("#start-btn")
+
+    page.locator("#error-modal").wait_for(state="visible", timeout=15000)
+
+    title = page.locator("#error-modal-title").text_content()
+    assert "上下文超限" in title, f"错误标题应分类为'上下文超限'，实际: {title}"
+
+    suggestion = page.locator("#error-modal-suggestion").text_content()
+    assert "降低" in suggestion and "上下文" in suggestion, \
+        f"建议应包含'降低上下文'，实际: {suggestion}"
+
+    detail = page.locator("#error-modal-detail").text_content()
+    assert "context length exceeded" in detail, \
+        f"详情应含原始 message，实际: {detail}"
+

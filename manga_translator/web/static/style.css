@@ -3,6 +3,8 @@
     --color-border: #ddd;
     --color-bg-hover: #f5f5f5;
     --color-text: #333;
+    --color-text-muted: #999;
+    --color-bg: #fff;
     --color-primary: #2196f3;
 }
 
@@ -357,6 +359,14 @@ nav a:hover {
     background-color: #f44336;
 }
 
+.toast-warning {
+    background-color: #ff9800;
+}
+
+.toast-info {
+    background-color: #2196f3;
+}
+
 /* 按钮基础样式 */
 button {
     padding: 8px 16px;
@@ -629,7 +639,10 @@ nav .nav-button:hover { opacity: 0.85; }
     font-weight: 500;
     color: var(--color-text-muted);
     transition: color 0.3s;
+    cursor: pointer;
+    user-select: none;
 }
+.step:hover { color: var(--color-text); }
 .step::before {
     content: '';
     display: inline-block;
@@ -666,6 +679,13 @@ nav .nav-button:hover { opacity: 0.85; }
     animation: step-pulse 1.5s infinite;
 }
 .step.active + .step-line { background: var(--color-primary); }
+/* 未开始的步骤（pending）：灰色细圈，明确指示尚未到达 */
+.step.pending { color: var(--color-text-muted); }
+.step.pending::before {
+    border-color: var(--color-border);
+    background: var(--color-bg);
+    color: var(--color-text-muted);
+}
 @keyframes step-pulse {
     0%, 100% { box-shadow: 0 0 0 0 rgba(33, 150, 243, 0.4); }
     50% { box-shadow: 0 0 0 6px rgba(33, 150, 243, 0); }
@@ -1029,3 +1049,1303 @@ nav .nav-button:hover { opacity: 0.85; }
     font-size: 12px;
     pointer-events: none;
 }
+
+/* ===================================================================
+ * V1.1 Task 16/17/18/19：首页目录树 + 多选 + 检索 + 批量工具栏样式
+ * ===================================================================
+ * 设计原则：用缩进 + 左侧连线表示层级（border-left + padding-left）；
+ * 配色沿用项目中性色（--color-border / --color-bg-hover / --color-primary），
+ * 不引入紫蓝渐变。移动端目录树横向可滚动，工具栏自适应换行。
+ */
+
+/* === 目录树容器 === */
+.project-tree-container {
+    margin: 12px 0;
+    position: relative;
+}
+
+/* 项目树头部：检索框 + 刷新按钮 */
+.project-tree-header {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+}
+
+.project-tree {
+    max-height: 70vh;
+    overflow: auto;
+    border: 1px solid var(--color-border);
+    border-radius: 4px;
+    background: var(--color-bg);
+    padding: 8px 12px;
+}
+
+/* 检索框 */
+.project-search {
+    flex: 1;
+    padding: 8px 12px;
+    font-size: 14px;
+    border: 1px solid var(--color-border);
+    border-radius: 4px;
+    box-sizing: border-box;
+}
+.project-search:focus {
+    outline: none;
+    border-color: var(--color-primary);
+    box-shadow: 0 0 0 2px rgba(33, 150, 243, 0.15);
+}
+
+/* 刷新项目树按钮 */
+.refresh-tree-btn {
+    flex-shrink: 0;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    background: transparent;
+    color: var(--color-text);
+    border: 1px solid var(--color-border);
+    border-radius: 4px;
+    cursor: pointer;
+    font-size: 18px;
+    line-height: 1;
+    transition: background 0.2s, transform 0.2s;
+}
+.refresh-tree-btn:hover {
+    background: var(--color-border);
+}
+.refresh-tree-btn:active {
+    transform: rotate(180deg);
+}
+.project-search-loading {
+    position: absolute;
+    top: 12px;
+    right: 12px;
+    font-size: 12px;
+    color: var(--color-text-muted);
+}
+
+/* === 树节点：ul/li 语义结构 + 缩进连线 === */
+.tree-root, .tree-children {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+.tree-children {
+    padding-left: 20px;  /* 层级缩进 */
+    border-left: 1px dashed var(--color-border);  /* 连线，让层级可视化 */
+    margin-left: 8px;
+}
+.tree-node {
+    margin: 1px 0;
+}
+.tree-node-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 4px;
+    border-radius: 3px;
+    transition: background 0.15s;
+}
+.tree-node-row:hover {
+    background: var(--color-bg-hover);
+}
+
+/* checkbox 缩小到与文字基线对齐 */
+.tree-checkbox {
+    margin: 0;
+    cursor: pointer;
+    flex-shrink: 0;
+    width: 14px;
+    height: 14px;
+}
+
+/* 展开/折叠图标 */
+.tree-toggle {
+    display: inline-block;
+    width: 16px;
+    text-align: center;
+    cursor: pointer;
+    user-select: none;
+    color: var(--color-text-muted);
+    font-size: 12px;
+    flex-shrink: 0;
+}
+.tree-toggle-leaf {
+    cursor: default;
+    font-size: 14px;
+}
+
+/* 节点标签 */
+.tree-label {
+    flex: 1;
+    cursor: pointer;
+    user-select: none;
+    font-size: 14px;
+    color: var(--color-text);
+    word-break: break-all;
+}
+.tree-label .badge {
+    margin-left: 6px;
+    font-size: 11px;
+}
+/* 未提取叶子：灰色显示，提示用户新项目 */
+.tree-label-not-extracted {
+    color: var(--color-text-muted);
+}
+
+/* V1.1.2 Task 9：运行中/已暂停状态视觉提示。
+   为什么用 border-left + padding-left 而非仅改 background：
+   纯背景色在 hover 时会被 .tree-node-row:hover 覆盖，且
+   边框条更易在长列表中快速扫读。padding-left 补偿 border-left
+   占用的 3px 空间，避免运行态切换时整行文字抖动。 */
+.tree-node-row.tree-node-running {
+    background: #fff8e1;
+    border-left: 3px solid #fbbf24;
+    padding-left: 9px;  /* 原默认 4px + 补偿 3px border + 余量 2px，对齐未染色行 */
+}
+
+.tree-node-row.tree-node-paused {
+    background: #f3f4f6;
+    border-left: 3px solid #9ca3af;
+    padding-left: 9px;
+}
+
+/* 运行中/已暂停 badge：浅底深字 + 边框，与既有 stage badge 区分（stage 用纯色填充） */
+.badge-running {
+    background: #fef3c7;
+    color: #92400e;
+    border: 1px solid #fbbf24;
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-size: 11px;
+    font-weight: 600;
+    margin-left: 6px;
+}
+
+.badge-paused {
+    background: #f3f4f6;
+    color: #4b5563;
+    border: 1px solid #9ca3af;
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-size: 11px;
+    font-weight: 600;
+    margin-left: 6px;
+}
+
+/* === 空状态 === */
+.empty-state {
+    padding: 32px 16px;
+    text-align: center;
+    color: var(--color-text-muted);
+    font-size: 14px;
+}
+
+/* === 批量工具栏 === */
+.batch-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    margin: 8px 0;
+    background: #f0f7ff;
+    border: 1px solid #b3d4ff;
+    border-radius: 4px;
+    font-size: 13px;
+    flex-wrap: wrap;  /* 移动端自适应换行 */
+}
+.batch-toolbar #batch-count-leaves {
+    font-weight: 600;
+    color: var(--color-primary);
+    margin-right: 8px;
+}
+.batch-toolbar .batch-action-btn {
+    font-size: 12px;
+    padding: 4px 12px;
+}
+/* v1.1.4 Bug 1：批量阶段勾选框容器样式 */
+.batch-stage-switches {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    flex-wrap: wrap;
+}
+.batch-stage-switches label {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 13px;
+    cursor: pointer;
+    user-select: none;
+}
+.batch-stage-switches input[type="checkbox"] {
+    margin: 0;
+    cursor: pointer;
+}
+#batch-execute-btn {
+    margin-left: auto;  /* 推到右侧，与取消选择按钮在一起 */
+}
+
+/* === 批量进度总览（顶部固定） === */
+.batch-progress-container {
+    position: sticky;
+    top: 0;
+    z-index: 50;
+    background: var(--color-bg);
+    border: 1px solid var(--color-border);
+    border-radius: 4px;
+    padding: 8px 12px;
+    margin: 8px 0 12px;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.06);
+}
+.batch-progress-header {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 6px;
+    font-size: 13px;
+    flex-wrap: wrap;
+}
+.batch-progress-header #batch-progress-text {
+    font-weight: 600;
+    color: var(--color-text);
+}
+.batch-progress-failed {
+    color: #f44336;
+    font-weight: 600;
+}
+.batch-progress-cancel-btn {
+    margin-left: auto;
+    font-size: 12px;
+    padding: 4px 12px;
+}
+.batch-progress-container .progress-bar {
+    margin: 0;
+}
+
+/* === 响应式：移动端缩小缩进，让深目录树仍可读 === */
+@media (max-width: 640px) {
+    .project-tree {
+        max-height: 60vh;
+    }
+    .tree-children {
+        padding-left: 14px;
+        margin-left: 4px;
+    }
+    .batch-toolbar {
+        font-size: 12px;
+        gap: 6px;
+    }
+    .batch-toolbar .batch-action-btn {
+        padding: 4px 8px;
+    }
+}
+
+/* ============================================================
+ * V1.1 Task 20/21/22/23：项目详情页阶段开关 / 嵌字调整模式样式
+ * ============================================================ */
+
+/* === Task 20：流水线阶段开关面板 === */
+.stage-switches-panel {
+    border: 1px solid var(--color-border);
+    border-radius: 6px;
+    background: var(--color-bg);
+    padding: 12px 16px;
+    margin: 12px 0;
+}
+.stage-switches-panel h3 {
+    margin: 0 0 8px 0;
+    font-size: 15px;
+    color: var(--color-text);
+}
+.stage-switch-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px;
+    padding: 4px 0;
+    border-bottom: 1px dashed var(--color-border);
+}
+.stage-switch-row:last-child {
+    border-bottom: none;
+}
+.stage-switch-row label {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 14px;
+    cursor: pointer;
+    user-select: none;
+}
+.stage-switch-row input[type="checkbox"] {
+    margin: 0;
+    cursor: pointer;
+}
+
+/* === V1.16：无字版项目嵌字面板 === */
+.reference-project-panel {
+    border: 1px solid var(--color-border);
+    border-radius: 6px;
+    background: #f8fbff;
+    padding: 12px 16px;
+    margin: 12px 0;
+}
+.reference-project-panel h3 {
+    margin: 0 0 8px 0;
+    font-size: 15px;
+    color: var(--color-primary);
+}
+.reference-project-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+.reference-project-row label {
+    font-size: 14px;
+    font-weight: 500;
+    white-space: nowrap;
+}
+.reference-project-row select {
+    flex: 1;
+    min-width: 200px;
+    padding: 6px 8px;
+    border: 1px solid #ccc;
+    border-radius: 3px;
+    font-size: 14px;
+    font-family: inherit;
+}
+.reference-project-row select:focus {
+    outline: none;
+    border-color: var(--color-primary);
+    box-shadow: 0 0 0 2px rgba(33, 150, 243, 0.15);
+}
+.reference-project-row button {
+    padding: 6px 16px;
+    font-size: 13px;
+}
+.reference-project-tip {
+    margin: 6px 0 0;
+    font-size: 12px;
+    color: #666;
+}
+.reference-project-tip.active {
+    color: #2e7d32;
+    font-weight: 500;
+}
+
+/* === Task 22：块表顶部工具栏 === */
+.blocks-toolbar {
+    display: flex;
+    gap: 8px;
+    margin: 8px 0;
+    align-items: center;
+}
+
+/* === Task 21：bbox 编辑器底部按钮 === */
+#bbox-editor-footer {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    padding: 8px 12px;
+    border-top: 1px solid var(--color-border);
+}
+
+/* === Task 23：嵌字预览模式切换 === */
+.embed-preview-toolbar {
+    display: flex;
+    gap: 4px;
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--color-border);
+    background: var(--color-bg-hover);
+}
+.preview-mode-btn {
+    padding: 4px 12px;
+    border: 1px solid var(--color-border);
+    background: var(--color-bg);
+    border-radius: 4px;
+    cursor: pointer;
+    font-size: 13px;
+    transition: background 0.15s, border-color 0.15s;
+}
+.preview-mode-btn:hover {
+    background: var(--color-bg-hover);
+}
+.preview-mode-btn.active {
+    background: var(--color-primary);
+    color: #fff;
+    border-color: var(--color-primary);
+}
+
+/* 嵌字调整容器 */
+#embed-adjust-container {
+    padding: 12px;
+    overflow: auto;
+    max-height: 80vh;
+}
+.embed-adjust-notice {
+    padding: 6px 10px;
+    margin-bottom: 8px;
+    background: #fff8e1;
+    border: 1px solid #ffe082;
+    border-radius: 4px;
+    color: #7a5b00;
+    font-size: 12px;
+}
+.embed-adjust-empty {
+    padding: 24px;
+    text-align: center;
+    color: var(--color-text-muted);
+    font-size: 14px;
+}
+
+/* 嵌字调整 stage：包裹背景图与可拖拽块 */
+#embed-adjust-stage {
+    display: flex;
+    justify-content: center;
+}
+.embed-adjust-wrapper {
+    position: relative;
+    display: inline-block;
+    border: 1px solid var(--color-border);
+}
+.embed-adjust-bg {
+    display: block;
+    user-select: none;
+}
+
+/* 单个可拖拽块：半透明边框 + ID 标签 + 字体输入 */
+.embed-adjust-block {
+    position: absolute;
+    border: 2px solid rgba(33, 150, 243, 0.7);
+    background: rgba(33, 150, 243, 0.12);
+    cursor: move;
+    box-sizing: border-box;
+    transition: background 0.1s, border-color 0.1s;
+}
+.embed-adjust-block:hover {
+    background: rgba(33, 150, 243, 0.22);
+    border-color: rgba(33, 150, 243, 1);
+}
+.embed-adjust-block.dragging {
+    background: rgba(33, 150, 243, 0.35);
+    border-color: #ff9800;
+    cursor: move;
+}
+.embed-adjust-block-label {
+    position: absolute;
+    top: 0;
+    left: 0;
+    padding: 1px 4px;
+    font-size: 11px;
+    background: rgba(33, 150, 243, 0.9);
+    color: #fff;
+    border-radius: 0 0 4px 0;
+    pointer-events: none;
+    font-family: monospace;
+}
+.embed-adjust-font-input {
+    position: absolute;
+    bottom: 2px;
+    left: 2px;
+    right: 2px;
+    width: calc(100% - 4px);
+    padding: 1px 4px;
+    font-size: 11px;
+    border: 1px solid var(--color-border);
+    background: rgba(255, 255, 255, 0.92);
+    border-radius: 2px;
+    display: none;  /* 默认隐藏，hover 时显示 */
+    box-sizing: border-box;
+}
+.embed-adjust-block:hover .embed-adjust-font-input {
+    display: block;
+}
+
+/* === 响应式：小屏阶段开关垂直堆叠 === */
+@media (max-width: 600px) {
+    .stage-switch-row {
+        flex-direction: column;
+        gap: 4px;
+    }
+    .stage-switch-row label {
+        width: 100%;
+    }
+    .embed-preview-toolbar {
+        flex-wrap: wrap;
+    }
+}
+
+/* ============================================================
+ * V1.1 Task 24：设置页导出命名配置表单样式
+ * ============================================================
+ * 设计原则：
+ * - 复用 .form-row / .primary-button / .save-status-* 现有类
+ * - #export-config-status 需要同时显示文字与颜色背景（圆点样式
+ *   仅 8x8px 无法承载文字），故覆盖尺寸属性，保留颜色含义
+ * - checkbox 行与 help-text 行让标签跨满 1fr，避免文字截断
+ */
+
+/* 导出配置保存状态：文字 + 颜色背景标签 */
+#export-config-status {
+    width: auto;
+    height: auto;
+    padding: 2px 8px;
+    border-radius: 3px;
+    font-size: 12px;
+    color: #fff;
+    background: transparent;  /* 无状态时不显示背景 */
+}
+#export-config-status.save-status-saving {
+    background: #ffc107;
+    color: #333;
+}
+#export-config-status.save-status-saved {
+    background: #4caf50;
+    color: #fff;
+}
+#export-config-status.save-status-error {
+    background: #f44336;
+    color: #fff;
+}
+
+/* checkbox 行：label 跨满 1fr，让文字不被压缩到 180px 列宽内 */
+.form-row .checkbox-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 400;
+    cursor: pointer;
+    grid-column: 1 / -1;  /* 跨所有列 */
+}
+.form-row .checkbox-label input[type="checkbox"] {
+    margin: 0;
+    cursor: pointer;
+    width: auto;  /* 覆盖 .form-row input 的 width:100% */
+}
+
+/* help-text 行：让 <small> 跨满，灰色弱化显示 */
+.form-row.help-text {
+    grid-template-columns: 1fr;
+    color: var(--color-text-muted);
+    margin-top: -4px;
+}
+.form-row.help-text small {
+    font-size: 12px;
+    line-height: 1.5;
+}
+
+/* ============================================================
+ * V1.1.2 Task 3：根目录管理 modal
+ * ============================================================
+ * 设计原则：
+ * - 复用现有 CSS 变量（--color-bg / --color-border / --color-text-muted）
+ * - z-index 1200 位于目录浏览器（1500）之下，让目录浏览器可叠加在上
+ * - [hidden] 选择器优先级高于 #id 的 display:flex，确保默认隐藏
+ * - active 根目录用左侧绿色边框 + 浅绿背景高亮，与项目状态徽章配色一致
+ */
+#roots-manager-modal {
+    position: fixed;
+    top: 0; left: 0;
+    width: 100%; height: 100%;
+    background: rgba(0, 0, 0, 0.6);
+    z-index: 1200;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+}
+
+#roots-manager-modal[hidden] {
+    display: none;
+}
+
+#roots-manager-content {
+    background: var(--color-bg, #fff);
+    border-radius: 8px;
+    width: 90vw;
+    max-width: 800px;
+    max-height: 80vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.modal-toolbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--color-border, #e5e7eb);
+}
+
+.modal-toolbar h2 {
+    margin: 0;
+    font-size: 18px;
+}
+
+.modal-body {
+    padding: 16px;
+    overflow-y: auto;
+    flex: 1;
+}
+
+.roots-list {
+    list-style: none;
+    padding: 0;
+    margin: 12px 0 0 0;
+}
+
+.root-item {
+    display: flex;
+    align-items: center;
+    padding: 10px 12px;
+    margin-bottom: 6px;
+    border: 1px solid var(--color-border, #e5e7eb);
+    border-radius: 6px;
+    background: var(--color-bg, #fff);
+    transition: background 0.15s;
+}
+
+.root-item:hover {
+    background: #f9fafb;
+}
+
+.root-item-active {
+    border-left: 4px solid #16a34a;
+    background: #f0fdf4;
+}
+
+.root-item-path {
+    flex: 1;
+    font-family: monospace;
+    font-size: 13px;
+    word-break: break-all;
+    margin-right: 12px;
+}
+
+.root-item-meta {
+    font-size: 12px;
+    color: var(--color-text-muted, #6b7280);
+    margin-right: 12px;
+    white-space: nowrap;
+}
+
+.root-item-actions {
+    display: flex;
+    gap: 6px;
+    flex-shrink: 0;
+}
+
+.root-item-actions button {
+    padding: 4px 10px;
+    font-size: 12px;
+    border-radius: 4px;
+    cursor: pointer;
+}
+
+/* V1.1.2 修复 1：删除根目录确认 modal 样式
+ * 复用 #roots-manager-modal 的覆盖层结构（固定全屏 + 半透明背景 + flex 居中），
+ * z-index 1300 高于 roots-manager-modal（1200），让确认弹窗叠在管理 modal 之上。
+ * [hidden] 优先级高于 display:flex 确保默认隐藏。
+ */
+#delete-root-modal {
+    position: fixed;
+    top: 0; left: 0;
+    width: 100%; height: 100%;
+    background: rgba(0, 0, 0, 0.6);
+    z-index: 1300;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+}
+
+#delete-root-modal[hidden] {
+    display: none;
+}
+
+#delete-root-content {
+    background: var(--color-bg, #fff);
+    border-radius: 8px;
+    width: 90vw;
+    max-width: 560px;
+    max-height: 80vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.delete-root-warning {
+    margin: 0 0 8px 0;
+    color: var(--color-text-muted, #6b7280);
+}
+
+#delete-root-path {
+    display: block;
+    background: #f3f4f6;
+    padding: 8px 12px;
+    border-radius: 4px;
+    font-family: monospace;
+    font-size: 13px;
+    word-break: break-all;
+    margin: 0 0 16px 0;
+}
+
+.delete-root-checkbox-label {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    font-size: 14px;
+    line-height: 1.5;
+    cursor: pointer;
+    margin-bottom: 16px;
+}
+
+.delete-root-checkbox-label input[type="checkbox"] {
+    margin-top: 3px;
+    cursor: pointer;
+}
+
+.delete-root-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
+/* === v1.1.3 校正界面分屏布局 === */
+#review-layout {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    margin: 12px 0;
+}
+
+#review-thumbnails-bar {
+    background: #f8f8f8;
+    border: 1px solid var(--color-border);
+    border-radius: 4px;
+    padding: 8px;
+}
+
+.review-thumbnails-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 8px;
+    font-size: 13px;
+}
+
+.review-thumbnails-toolbar #review-page-size {
+    width: 60px;
+    padding: 4px 6px;
+    border: 1px solid #ccc;
+    border-radius: 3px;
+    font-size: 13px;
+}
+
+.review-thumbnails-toolbar #review-page-info {
+    margin-left: auto;
+    color: #666;
+}
+
+#review-thumbnails {
+    display: flex;
+    gap: 8px;
+    overflow-x: auto;
+    padding-bottom: 4px;
+}
+
+.review-thumb {
+    flex: 0 0 120px;
+    width: 120px;
+    cursor: pointer;
+    border: 2px solid transparent;
+    border-radius: 4px;
+    overflow: hidden;
+    background: white;
+    transition: border-color 0.2s;
+}
+
+.review-thumb:hover {
+    border-color: var(--color-primary);
+}
+
+.review-thumb.active {
+    border-color: var(--color-primary);
+    background: #e3f2fd;
+}
+
+.review-thumb img {
+    width: 100%;
+    height: 100px;
+    object-fit: cover;
+    display: block;
+}
+
+.review-thumb-name,
+.review-thumb-block-count {
+    display: block;
+    padding: 2px 4px;
+    font-size: 11px;
+    color: #666;
+    text-align: center;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.review-thumb-block-count {
+    color: var(--color-primary);
+    font-weight: 600;
+}
+
+#review-content {
+    display: flex;
+    gap: 16px;
+    align-items: stretch;
+}
+
+#review-main {
+    flex: 1;
+    min-width: 0;
+    background: #f0f0f0;
+    border: 1px solid var(--color-border);
+    border-radius: 4px;
+    display: flex;
+    flex-direction: column;
+    min-height: 500px;
+}
+
+#review-canvas-info {
+    padding: 8px 12px;
+    background: #f5f5f5;
+    border-bottom: 1px solid var(--color-border);
+    font-size: 13px;
+    color: #666;
+    font-family: monospace;
+}
+
+#review-canvas-container {
+    flex: 1;
+    overflow: auto;
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+    padding: 12px;
+    background: #2a2a2a;
+}
+
+#review-canvas {
+    display: block;
+    max-width: 100%;
+    cursor: crosshair;
+}
+
+#review-canvas.readonly {
+    cursor: not-allowed;
+}
+
+#review-sidebar {
+    width: 480px;
+    max-height: 75vh;
+    overflow-y: auto;
+    background: white;
+    border: 1px solid var(--color-border);
+    border-radius: 4px;
+    display: flex;
+    flex-direction: column;
+}
+
+.review-sidebar-header {
+    padding: 8px 12px;
+    background: #f5f5f5;
+    border-bottom: 1px solid var(--color-border);
+    position: sticky;
+    top: 0;
+    z-index: 1;
+}
+
+.review-sidebar-header h3 {
+    margin: 0 0 4px;
+    font-size: 14px;
+}
+
+.review-sidebar-tip {
+    margin: 0;
+    font-size: 12px;
+    color: #888;
+}
+
+#review-blocks-list {
+    padding: 4px 0;
+}
+
+.review-block-row {
+    padding: 8px 12px;
+    border-bottom: 1px solid #f0f0f0;
+    cursor: pointer;
+    transition: background 0.15s;
+}
+
+.review-block-row:hover {
+    background: #f0f7ff;
+}
+
+.review-block-row.highlighted {
+    background: #fff8e1;
+    border-left: 3px solid #fbbf24;
+    padding-left: 9px;
+}
+
+.review-block-row-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 6px;
+}
+
+.review-block-id {
+    font-family: monospace;
+    font-size: 12px;
+    color: #666;
+    flex: 1;
+}
+
+.review-block-fields {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.review-block-field {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.review-block-field label {
+    font-size: 11px;
+    color: #999;
+    font-weight: 600;
+}
+
+.review-block-row .block-textarea {
+    font-size: 13px;
+}
+
+.delete-block-btn {
+    background: #f44336;
+    color: white;
+    border: none;
+    padding: 4px 10px;
+    font-size: 12px;
+    border-radius: 3px;
+    cursor: pointer;
+    transition: background 0.2s;
+}
+
+.delete-block-btn:hover:not(:disabled) {
+    background: #d32f2f;
+}
+
+.delete-block-btn:disabled {
+    background: #bdbdbd;
+    cursor: not-allowed;
+}
+
+/* 单块 OCR / 翻译按钮：小巧 badge 风格，与删除按钮并排在块行 header 右侧 */
+.block-action-btn {
+    border: none;
+    padding: 4px 10px;
+    font-size: 12px;
+    border-radius: 3px;
+    cursor: pointer;
+    color: white;
+    transition: background 0.2s;
+}
+
+.reocr-block-btn {
+    background: #2196f3;
+}
+
+.reocr-block-btn:hover:not(:disabled) {
+    background: #1976d2;
+}
+
+.retranslate-block-btn {
+    background: #ff9800;
+}
+
+.retranslate-block-btn:hover:not(:disabled) {
+    background: #f57c00;
+}
+
+.block-action-btn:disabled {
+    background: #bdbdbd;
+    cursor: not-allowed;
+}
+
+/* === v1.1.3 创建块 Modal === */
+#create-block-modal {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    background: rgba(0, 0, 0, 0.5);
+    z-index: 1400;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+#create-block-content {
+    background: white;
+    border-radius: 8px;
+    padding: 20px;
+    width: 480px;
+    max-width: 90vw;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+}
+
+#create-block-content h3 {
+    margin-top: 0;
+    margin-bottom: 12px;
+}
+
+.create-block-info {
+    background: #f5f5f5;
+    padding: 8px 12px;
+    border-radius: 4px;
+    margin-bottom: 12px;
+    font-size: 13px;
+}
+
+.create-block-info code {
+    background: white;
+    padding: 2px 6px;
+    border-radius: 3px;
+    border: 1px solid #ddd;
+    font-family: monospace;
+}
+
+#create-block-manual-input {
+    margin-bottom: 12px;
+}
+
+#create-block-text {
+    width: 100%;
+    padding: 8px;
+    border: 1px solid #ccc;
+    border-radius: 4px;
+    font-size: 14px;
+    font-family: inherit;
+    resize: vertical;
+}
+
+.create-block-actions {
+    display: flex;
+    gap: 8px;
+    justify-content: flex-end;
+}
+
+/* v1.1.5：sidebar 标题行与批量按钮 */
+.review-sidebar-title-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.review-sidebar-title-row h3 {
+    margin: 0;
+}
+
+.review-sidebar-actions {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+}
+
+.review-sidebar-actions .batch-action-btn {
+    font-size: 12px;
+    padding: 4px 10px;
+    white-space: nowrap;
+}
+
+.review-sidebar-actions .batch-action-btn:disabled {
+    background: #e0e0e0;
+    color: #999;
+    border-color: #ddd;
+    cursor: not-allowed;
+}
+
+/* v1.1.5：create-block-modal 编号输入 */
+.create-block-form-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 12px;
+}
+
+.create-block-form-row label {
+    font-size: 14px;
+    font-weight: 500;
+    color: var(--color-text);
+}
+
+.create-block-form-row input {
+    flex: 1;
+    padding: 6px 8px;
+    border: 1px solid #ccc;
+    border-radius: 3px;
+    font-size: 14px;
+    font-family: monospace;
+}
+
+.create-block-form-row input:focus {
+    outline: none;
+    border-color: var(--color-primary);
+    box-shadow: 0 0 0 2px rgba(33, 150, 243, 0.15);
+}
+
+/* v1.1.5：canvas 自定义右键菜单 */
+.context-menu {
+    position: fixed;
+    z-index: 1600;
+    background: var(--color-bg);
+    border: 1px solid var(--color-border);
+    border-radius: 4px;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+    padding: 4px 0;
+    min-width: 140px;
+    font-size: 14px;
+}
+
+.context-menu-item {
+    padding: 8px 16px;
+    cursor: pointer;
+    transition: background 0.15s;
+}
+
+.context-menu-item:hover {
+    background: var(--color-bg-hover);
+}
+
+/* === v1.1.5 日志弹窗 === */
+/* 全屏遮罩 + 居中，复用 .modal-overlay 类名但补全样式避免依赖未定义类 */
+#logs-modal {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    background: rgba(0, 0, 0, 0.6);
+    z-index: 1500;
+    /* display 由 JS 控制：none / flex */
+    justify-content: center;
+    align-items: center;
+}
+
+#logs-modal-content {
+    background: var(--color-bg, #fff);
+    border-radius: 8px;
+    width: 90vw;
+    max-width: 960px;
+    max-height: 80vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2);
+}
+
+.logs-modal-toolbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--color-border, #ddd);
+    font-weight: 600;
+}
+
+.logs-modal-title {
+    font-size: 15px;
+}
+
+/* 日志内容区：monospace 字体 + 可滚动，限制最大高度避免溢出视口 */
+#logs-content {
+    margin: 0;
+    padding: 12px 16px;
+    font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+    font-size: 12px;
+    line-height: 1.5;
+    color: #d4d4d4;
+    background: #1e1e1e;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+    flex: 1 1 auto;
+    max-height: calc(80vh - 50px);
+}
+
+/* === V1.17 错误提示 modal === */
+#error-modal {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    background: rgba(0, 0, 0, 0.6);
+    z-index: 1500;
+    justify-content: center;
+    align-items: center;
+}
+
+#error-modal-content {
+    background: var(--color-bg, #fff);
+    border-radius: 8px;
+    width: 90vw;
+    max-width: 560px;
+    max-height: 80vh;
+    overflow: hidden;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2);
+}
+
+.error-modal-toolbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--color-border, #ddd);
+}
+
+.error-modal-title {
+    font-size: 15px;
+    font-weight: 600;
+    color: #d32f2f;
+}
+
+.error-modal-suggestion {
+    padding: 12px 16px;
+    color: var(--color-text, #333);
+    font-size: 14px;
+    line-height: 1.5;
+}
+
+.error-modal-details {
+    padding: 0 16px 12px;
+}
+
+.error-modal-detail {
+    margin: 8px 0 0;
+    padding: 10px;
+    font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+    font-size: 12px;
+    line-height: 1.5;
+    color: #d4d4d4;
+    background: #1e1e1e;
+    border-radius: 4px;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 40vh;
+}
+
