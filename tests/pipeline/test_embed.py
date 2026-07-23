@@ -8,17 +8,32 @@
 """
 from __future__ import annotations
 
+import importlib
+import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from PIL import Image
+import pytest
+from PIL import Image, ImageDraw
 
-from manga_translator.pipeline.embed import embed, save_image
+from manga_translator.pipeline.embed import _embed_image, embed, save_image
+
+# 通过 importlib 获取 embed 模块对象。
+# pipeline/__init__.py 的 `from .embed import embed` 会让
+# `manga_translator.pipeline.embed` 在包命名空间中被解析为函数而非模块，
+# 导致 unittest.mock.patch 的字符串解析拿到函数而非模块（Python 3.10 行为）。
+# 用 importlib.import_module 直接从 sys.modules 取模块对象，配合 patch.object 使用。
+_embed_module = importlib.import_module("manga_translator.pipeline.embed")
 
 
 def _make_test_image() -> Image.Image:
     """创建 50x50 红色测试图。"""
     return Image.new("RGB", (50, 50), (255, 0, 0))
+
+
+def _make_completed(returncode: int = 0) -> subprocess.CompletedProcess:
+    """构造 mock 的 CompletedProcess。"""
+    return subprocess.CompletedProcess(args=[], returncode=returncode, stdout=b"", stderr=b"")
 
 
 def test_save_image_jpeg_with_icc(tmp_path: Path):
@@ -131,8 +146,9 @@ def test_embed_passes_models_dir_to_inpainter(tmp_path: Path):
     mock_renderer = MagicMock()
     mock_renderer.render.side_effect = lambda image, *args, **kwargs: image
 
-    with patch(
-        "manga_translator.pipeline.embed.create_inpainter",
+    with patch.object(
+        _embed_module,
+        "create_inpainter",
         return_value=mock_inpainter,
     ) as mock_create:
         embed(
@@ -166,7 +182,7 @@ def test_embed_only_reviewed_preserves_translated_blocks(
         STATUS_TRANSLATED,
         TextBlock,
     )
-    from manga_translator.storage.project_store import output_dir, save_project
+    from manga_translator.storage.project_store import save_project
 
     # 创建原图
     img_path = tmp_path / "page_001.jpg"
@@ -211,8 +227,8 @@ def test_embed_only_reviewed_preserves_translated_blocks(
     assert blk1.status == "embedded"
     assert blk2.status == STATUS_TRANSLATED
 
-    # 输出图存在
-    assert (output_dir(tmp_path) / "page_001.jpg").exists()
+    # 输出图存在（保持原名，export_cfg=None 时输出到原图目录）
+    assert (tmp_path / "page_001.jpg").exists()
 
 
 def test_embed_only_reviewed_copies_image_when_no_reviewed_blocks(
@@ -230,7 +246,7 @@ def test_embed_only_reviewed_copies_image_when_no_reviewed_blocks(
         STATUS_TRANSLATED,
         TextBlock,
     )
-    from manga_translator.storage.project_store import output_dir, save_project
+    from manga_translator.storage.project_store import save_project
 
     img_path = tmp_path / "page_001.jpg"
     Image.new("RGB", (300, 400), (255, 255, 255)).save(img_path, "JPEG")
@@ -257,8 +273,8 @@ def test_embed_only_reviewed_copies_image_when_no_reviewed_blocks(
     # translated 块未被嵌字，状态不变
     blk = result.block_by_id("blk_000_000")
     assert blk.status == STATUS_TRANSLATED
-    # 但图片已复制到 out_dir
-    assert (output_dir(tmp_path) / "page_001.jpg").exists()
+    # 但图片已复制到原图目录（保持原名）
+    assert (tmp_path / "page_001.jpg").exists()
 
 
 def test_embed_only_reviewed_skips_when_no_relevant_blocks(tmp_path: Path):
@@ -321,8 +337,9 @@ def test_embed_marks_blocks_failed_on_inpainter_error(tmp_path: Path):
     mock_renderer = MagicMock()
     mock_renderer.render.side_effect = lambda image, *args, **kwargs: image
 
-    with patch(
-        "manga_translator.pipeline.embed.create_inpainter",
+    with patch.object(
+        _embed_module,
+        "create_inpainter",
         return_value=mock_inpainter,
     ):
         result = embed(project, font_path="dummy.ttf", renderer=mock_renderer)
@@ -334,3 +351,508 @@ def test_embed_marks_blocks_failed_on_inpainter_error(tmp_path: Path):
     assert "inpainter boom" in blk.error
     # 但 project.stage 仍推进到 embedded（不阻塞流程）
     assert result.stage == "embedded"
+
+
+def test_embed_image_extracts_text_color_and_passes_to_render(tmp_path: Path):
+    """_embed_image 应从原图提取文字颜色并传给 renderer.render。"""
+    from manga_translator.models.text_block import (
+        ORIENTATION_HORIZONTAL,
+        STATUS_TRANSLATED,
+        TextBlock,
+    )
+
+    img_path = tmp_path / "page_001.jpg"
+    img = Image.new("RGB", (200, 200), (255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle((50, 50, 150, 100), fill=(255, 0, 0))
+    img.save(img_path, "JPEG")
+
+    block = TextBlock(
+        id="blk_000_000",
+        image_path="page_001.jpg",
+        bbox=(50, 50, 150, 100),
+        text="こんにちは",
+        translation="你好",
+        orientation=ORIENTATION_HORIZONTAL,
+        status=STATUS_TRANSLATED,
+    )
+
+    mock_inpainter = MagicMock()
+    mock_inpainter.fill.side_effect = lambda image, bbox: image
+    mock_renderer = MagicMock()
+    mock_renderer.render.side_effect = lambda image, *args, **kwargs: image
+    mock_renderer._extract_text_color.return_value = (255, 0, 0)
+
+    out_dir = tmp_path
+    _embed_image(
+        img_path, [block], mock_inpainter, mock_renderer,
+        out_dir, 100, None, "keep",
+    )
+
+    mock_renderer._extract_text_color.assert_called_once()
+    _, kwargs = mock_renderer.render.call_args
+    assert kwargs.get("text_color") == (255, 0, 0)
+
+
+def test_save_image_jpeg_uses_quality_100(tmp_path: Path):
+    """JPEG 保存应固定使用 quality=100（无损导出）。"""
+    img = _make_test_image()
+    out_path = tmp_path / "out.jpg"
+
+    with patch.object(img, "save") as mock_save:
+        save_image(img, out_path, 95)
+
+    mock_save.assert_called_once()
+    _, kwargs = mock_save.call_args
+    assert kwargs.get("quality") == 100
+    assert kwargs.get("subsampling") == 0
+
+
+def test_save_image_webp_uses_quality_100(tmp_path: Path):
+    """WebP 保存应固定使用 quality=100（无损导出）。"""
+    img = _make_test_image()
+    out_path = tmp_path / "out.webp"
+
+    with patch.object(img, "save") as mock_save:
+        save_image(img, out_path, 95)
+
+    mock_save.assert_called_once()
+    _, kwargs = mock_save.call_args
+    assert kwargs.get("quality") == 100
+
+
+def test_save_image_png_does_not_invoke_pngquant(tmp_path: Path):
+    """PNG 保存经 lossless 优化器时不应调用 pngquant，仅调用 oxipng。"""
+    from manga_translator.core.image_optimizer import (
+        MODE_LOSSLESS,
+        ImageOptimizer,
+        OptimizerConfig,
+    )
+
+    img = _make_test_image()
+    out_path = tmp_path / "out.png"
+
+    # 准备假工具
+    oxipng_path = tmp_path / "oxipng.exe"
+    oxipng_path.write_bytes(b"fake")
+    pngquant_path = tmp_path / "pngquant.exe"
+    pngquant_path.write_bytes(b"fake")
+
+    cfg = OptimizerConfig(mode=MODE_LOSSLESS, tools_dir=tmp_path)
+    optimizer = ImageOptimizer(cfg)
+
+    with patch.object(optimizer, "_run_subprocess", return_value=_make_completed(returncode=0)) as mock_run:
+        save_image(img, out_path, 95, optimizer=optimizer)
+
+    # 仅一次调用（oxipng），不应出现 pngquant
+    assert mock_run.call_count == 1
+    cmd = mock_run.call_args[0][0]
+    assert "oxipng" in cmd[0]
+    assert "pngquant" not in cmd[0]
+
+
+# ==== V1.16：无字版项目嵌字 + 描边测试 ====
+
+
+def test_map_images_by_name_empty_src_returns_empty(tmp_path: Path):
+    """空原图列表应返回空字典。"""
+    from manga_translator.pipeline.embed import map_images_by_name
+
+    result = map_images_by_name([], tmp_path)
+    assert result == {}
+
+
+def test_map_images_by_name_missing_directory_raises(tmp_path: Path):
+    """无字版项目目录不存在应抛 ValueError。"""
+    from manga_translator.pipeline.embed import map_images_by_name
+
+    nonexistent = tmp_path / "nonexistent"
+    with pytest.raises(ValueError, match="无字版项目目录不存在"):
+        map_images_by_name(["page_001.jpg"], nonexistent)
+
+
+def test_map_images_by_name_no_images_raises(tmp_path: Path):
+    """无字版项目目录无图片应抛 ValueError。"""
+    from manga_translator.pipeline.embed import map_images_by_name
+
+    empty_dir = tmp_path / "empty_ref"
+    empty_dir.mkdir()
+    with pytest.raises(ValueError, match="无字版项目目录无图片"):
+        map_images_by_name(["page_001.jpg"], empty_dir)
+
+
+def test_map_images_by_name_missing_stem_raises(tmp_path: Path):
+    """原图 stem 在无字版项目中找不到对应图片应抛 ValueError。"""
+    from manga_translator.pipeline.embed import map_images_by_name
+
+    ref_dir = tmp_path / "ref"
+    ref_dir.mkdir()
+    # 无字版项目只有 page_001.jpg，原图列表请求 page_002.jpg
+    Image.new("RGB", (100, 100), (255, 255, 255)).save(ref_dir / "page_001.jpg", "JPEG")
+
+    with pytest.raises(ValueError, match="无字版项目缺少"):
+        map_images_by_name(["page_002.jpg"], ref_dir)
+
+
+def test_map_images_by_name_matches_by_stem(tmp_path: Path):
+    """按文件名 stem 建立映射，扩展名不同也能匹配。"""
+    from manga_translator.pipeline.embed import map_images_by_name
+
+    ref_dir = tmp_path / "ref"
+    ref_dir.mkdir()
+    # 无字版项目用 PNG，原图用 JPG，stem 相同应能匹配
+    Image.new("RGB", (100, 100), (255, 255, 255)).save(ref_dir / "page_001.png", "PNG")
+    Image.new("RGB", (100, 100), (255, 255, 255)).save(ref_dir / "page_002.webp", "WEBP")
+
+    result = map_images_by_name(["page_001.jpg", "page_002.jpg"], ref_dir)
+    assert set(result.keys()) == {"page_001", "page_002"}
+    assert result["page_001"].name == "page_001.png"
+    assert result["page_002"].name == "page_002.webp"
+
+
+def test_embed_reference_mode_skips_inpaint_and_uses_black_text(
+    tmp_path: Path, available_font_path
+):
+    """无字版模式：应跳过 inpaint，从无字版项目读取同名图片作为底图，文字强制黑色。"""
+    import pytest as _pytest
+
+    if available_font_path is None:
+        _pytest.skip("无可用 CJK 字体")
+
+    from manga_translator.models.project import ImageRecord, Project
+    from manga_translator.models.text_block import (
+        ORIENTATION_HORIZONTAL,
+        STATUS_REVIEWED,
+        TextBlock,
+    )
+    from manga_translator.pipeline.embed import REFERENCE_MODE_TEXT_COLOR, embed
+    from manga_translator.storage.project_store import save_project
+
+    # 原项目（含 reviewed 块待嵌字）
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    Image.new("RGB", (300, 400), (255, 255, 255)).save(src_dir / "page_001.jpg", "JPEG")
+
+    block = TextBlock(
+        id="blk_000_000",
+        image_path="page_001.jpg",
+        bbox=(80, 100, 220, 140),
+        text="こんにちは",
+        translation="你好",
+        orientation=ORIENTATION_HORIZONTAL,
+        status=STATUS_REVIEWED,
+    )
+    img_record = ImageRecord(path="page_001.jpg", width=300, height=400, blocks=[block])
+    project = Project(
+        root_path=str(src_dir),
+        stage="translated",
+        images=[img_record],
+    )
+    save_project(project, src_dir)
+
+    # 无字版项目：同名图片，纯灰色背景（区别于原图白色）
+    ref_dir = tmp_path / "ref"
+    ref_dir.mkdir()
+    Image.new("RGB", (300, 400), (200, 200, 200)).save(ref_dir / "page_001.jpg", "JPEG")
+    ref_project = Project(root_path=str(ref_dir), stage="", images=[])
+
+    # mock create_inpainter 验证无字版模式下不被调用
+    with patch.object(
+        _embed_module,
+        "create_inpainter",
+        side_effect=AssertionError("无字版模式不应调用 create_inpainter"),
+    ):
+        result = embed(
+            project,
+            font_path=available_font_path,
+            only_reviewed=True,
+            reference_project=ref_project,
+            stroke_width=2,
+        )
+
+    # 块应被标记为 embedded
+    blk = result.block_by_id("blk_000_000")
+    assert blk.status == "embedded"
+
+    # 输出图应存在（保持原名，export_cfg=None 时输出到原图目录）
+    out_path = src_dir / "page_001.jpg"
+    assert out_path.exists()
+
+    # 输出图应基于无字版底图（灰色 200,200,200），而非原图白色
+    with Image.open(out_path) as out_img:
+        # 取 bbox 外的角落像素验证底图来源
+        corner_pixel = out_img.getpixel((10, 10))
+        assert corner_pixel == (200, 200, 200), \
+            f"无字版模式应以无字版图为底图，预期灰色 (200,200,200)，得到 {corner_pixel}"
+
+
+def test_embed_reference_mode_uses_stroke_params(tmp_path: Path, available_font_path):
+    """无字版模式应透传 stroke_width / stroke_color，渲染黑白双层效果。"""
+    import pytest as _pytest
+
+    if available_font_path is None:
+        _pytest.skip("无可用 CJK 字体")
+
+    from manga_translator.models.project import ImageRecord, Project
+    from manga_translator.models.text_block import (
+        ORIENTATION_HORIZONTAL,
+        STATUS_REVIEWED,
+        TextBlock,
+    )
+    from manga_translator.pipeline.embed import embed
+    from manga_translator.storage.project_store import save_project
+
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    Image.new("RGB", (300, 400), (255, 255, 255)).save(src_dir / "page_001.jpg", "JPEG")
+
+    block = TextBlock(
+        id="blk_000_000",
+        image_path="page_001.jpg",
+        bbox=(80, 100, 220, 140),
+        text="こんにちは",
+        translation="你好",
+        orientation=ORIENTATION_HORIZONTAL,
+        status=STATUS_REVIEWED,
+    )
+    img_record = ImageRecord(path="page_001.jpg", width=300, height=400, blocks=[block])
+    project = Project(
+        root_path=str(src_dir),
+        stage="translated",
+        images=[img_record],
+    )
+    save_project(project, src_dir)
+
+    ref_dir = tmp_path / "ref"
+    ref_dir.mkdir()
+    # 无字版用纯灰色背景，便于区分黑色文字与白色描边
+    Image.new("RGB", (300, 400), (128, 128, 128)).save(ref_dir / "page_001.jpg", "JPEG")
+    ref_project = Project(root_path=str(ref_dir), stage="", images=[])
+
+    result = embed(
+        project,
+        font_path=available_font_path,
+        only_reviewed=True,
+        reference_project=ref_project,
+        stroke_width=3,
+        stroke_color=(255, 255, 255),
+    )
+
+    blk = result.block_by_id("blk_000_000")
+    assert blk.status == "embedded"
+
+    out_path = src_dir / "page_001.jpg"
+    assert out_path.exists()
+
+    # 验证渲染了黑字白边
+    with Image.open(out_path) as out_img:
+        has_black = False
+        has_white = False
+        for x in range(85, 215, 3):
+            for y in range(105, 135, 3):
+                pixel = out_img.getpixel((x, y))
+                if pixel == (0, 0, 0):
+                    has_black = True
+                elif pixel == (255, 255, 255):
+                    has_white = True
+                if has_black and has_white:
+                    break
+            if has_black and has_white:
+                break
+        assert has_black, "无字版模式应渲染黑色文字（强制 REFERENCE_MODE_TEXT_COLOR）"
+        assert has_white, "无字版模式应渲染白色描边（stroke_color）"
+
+
+def test_embed_skip_inpaint_param_alone_skips_inpainter_creation(
+    tmp_path: Path, available_font_path
+):
+    """skip_inpaint=True 单独使用（无 reference_project）也应跳过 inpainter 构造。"""
+    import pytest as _pytest
+
+    if available_font_path is None:
+        _pytest.skip("无可用 CJK 字体")
+
+    from manga_translator.models.project import ImageRecord, Project
+    from manga_translator.models.text_block import (
+        ORIENTATION_HORIZONTAL,
+        STATUS_TRANSLATED,
+        TextBlock,
+    )
+    from manga_translator.pipeline.embed import embed
+    from manga_translator.storage.project_store import save_project
+
+    img_path = tmp_path / "page_001.jpg"
+    Image.new("RGB", (300, 400), (255, 255, 255)).save(img_path, "JPEG")
+
+    block = TextBlock(
+        id="blk_000_000",
+        image_path="page_001.jpg",
+        bbox=(80, 100, 220, 140),
+        text="こんにちは",
+        translation="你好",
+        orientation=ORIENTATION_HORIZONTAL,
+        status=STATUS_TRANSLATED,
+    )
+    img_record = ImageRecord(path="page_001.jpg", width=300, height=400, blocks=[block])
+    project = Project(root_path=str(tmp_path), stage="translated", images=[img_record])
+    save_project(project, tmp_path)
+
+    with patch.object(
+        _embed_module,
+        "create_inpainter",
+        side_effect=AssertionError("skip_inpaint=True 时不应调用 create_inpainter"),
+    ):
+        result = embed(
+            project,
+            font_path=available_font_path,
+            skip_inpaint=True,
+        )
+
+    blk = result.block_by_id("blk_000_000")
+    assert blk.status == "embedded"
+
+
+# ==== V1.17：reference_mode 从原项目原图提取文字颜色 ====
+
+
+def test_reference_mode_extracts_color_from_original_image(tmp_path: Path, monkeypatch):
+    """V1.17：reference_mode 应从原项目原图提取颜色，而非强制黑色。
+
+    原项目原图保留原文字（用纯粉色填充模拟），无字版项目作为嵌字底图（白底）。
+    修复后 reference_mode 应加载原项目原图并调用 _extract_text_color，
+    将提取的颜色传给 renderer.render，实现「原文粉色→译文粉字白边」的统一。
+    """
+    from manga_translator.models.project import ImageRecord, Project
+    from manga_translator.models.text_block import (
+        ORIENTATION_HORIZONTAL,
+        STATUS_REVIEWED,
+        TextBlock,
+    )
+
+    # 原项目原图（粉色，模拟原文字区域颜色）
+    orig_dir = tmp_path / "原项目"
+    orig_dir.mkdir()
+    Image.new("RGB", (200, 200), (255, 192, 203)).save(orig_dir / "001.jpg", "JPEG")
+
+    # 无字版项目（白底，作为嵌字底图）
+    ref_dir = tmp_path / "无字版"
+    ref_dir.mkdir()
+    Image.new("RGB", (200, 200), (255, 255, 255)).save(ref_dir / "001.jpg", "JPEG")
+
+    block = TextBlock(
+        id="blk_000_000",
+        image_path="001.jpg",
+        bbox=(50, 50, 150, 100),
+        text="こんにちは",
+        translation="你好",
+        orientation=ORIENTATION_HORIZONTAL,
+        status=STATUS_REVIEWED,
+    )
+    project = Project(
+        root_path=str(orig_dir),
+        stage="translated",
+        images=[ImageRecord(path="001.jpg", width=200, height=200, blocks=[block])],
+    )
+    ref_project = Project(
+        root_path=str(ref_dir),
+        stage="embedded",
+        images=[ImageRecord(path="001.jpg", width=200, height=200, blocks=[])],
+    )
+
+    # mock renderer：_extract_text_color 返回粉色，render 捕获 text_color
+    mock_inpainter = MagicMock()
+    mock_inpainter.fill.side_effect = lambda image, bbox: image
+    mock_renderer = MagicMock()
+    mock_renderer._extract_text_color.return_value = (255, 192, 203)
+    mock_renderer.render.side_effect = lambda image, *a, **kw: image
+    mock_renderer._stroke_width = 0
+    mock_renderer._stroke_color = (255, 255, 255)
+
+    # mock save_image / save_project 避免实际写文件
+    monkeypatch.setattr(_embed_module, "save_image", lambda *a, **kw: tmp_path / "out.jpg")
+    monkeypatch.setattr(_embed_module, "save_project", lambda *a, **kw: None)
+
+    _embed_module.embed(
+        project,
+        font_path="dummy.ttf",
+        renderer=mock_renderer,
+        reference_project=ref_project,
+        only_reviewed=True,
+    )
+
+    # reference_mode 应调用 _extract_text_color（当前实现强制黑色会跳过）
+    assert mock_renderer._extract_text_color.called, \
+        "reference_mode 应调用 _extract_text_color 从原图提取颜色"
+    # 传给 render 的 text_color 应为提取的粉色，而非强制黑色 (0, 0, 0)
+    _, render_kwargs = mock_renderer.render.call_args
+    assert render_kwargs.get("text_color") == (255, 192, 203), \
+        f"reference_mode 应使用提取的颜色，而非黑色。实际: {render_kwargs.get('text_color')}"
+
+
+def test_reference_mode_embed_block_extracts_color_from_original(
+    tmp_path: Path, monkeypatch
+):
+    """V1.17：embed_block（单块重嵌字）reference_mode 同样从原图提取颜色。
+
+    embed_block 中 img_path = Path(project.root_path) / block.image_path 是原项目原图路径，
+    修复后应从该原图加载并调用 _extract_text_color，而非强制黑色。
+    """
+    from manga_translator.models.project import ImageRecord, Project
+    from manga_translator.models.text_block import (
+        ORIENTATION_HORIZONTAL,
+        STATUS_REVIEWED,
+        TextBlock,
+    )
+
+    # 原项目原图（粉色，模拟原文字）
+    orig_dir = tmp_path / "原项目"
+    orig_dir.mkdir()
+    Image.new("RGB", (200, 200), (255, 192, 203)).save(orig_dir / "001.jpg", "JPEG")
+
+    # 无字版项目（白底，作为嵌字底图）
+    ref_dir = tmp_path / "无字版"
+    ref_dir.mkdir()
+    Image.new("RGB", (200, 200), (255, 255, 255)).save(ref_dir / "001.jpg", "JPEG")
+
+    block = TextBlock(
+        id="blk_000_000",
+        image_path="001.jpg",
+        bbox=(50, 50, 150, 100),
+        text="こんにちは",
+        translation="你好",
+        orientation=ORIENTATION_HORIZONTAL,
+        status=STATUS_REVIEWED,
+    )
+    project = Project(
+        root_path=str(orig_dir),
+        stage="awaiting_review",
+        images=[ImageRecord(path="001.jpg", width=200, height=200, blocks=[block])],
+    )
+    ref_project = Project(
+        root_path=str(ref_dir),
+        stage="embedded",
+        images=[ImageRecord(path="001.jpg", width=200, height=200, blocks=[])],
+    )
+
+    mock_inpainter = MagicMock()
+    mock_inpainter.fill.side_effect = lambda image, bbox: image
+    mock_renderer = MagicMock()
+    mock_renderer._extract_text_color.return_value = (255, 192, 203)
+    mock_renderer.render.side_effect = lambda image, *a, **kw: image
+
+    monkeypatch.setattr(_embed_module, "save_image", lambda *a, **kw: tmp_path / "out.jpg")
+
+    _embed_module.embed_block(
+        project,
+        block_id="blk_000_000",
+        font_path="dummy.ttf",
+        inpainter=mock_inpainter,
+        renderer=mock_renderer,
+        reference_project=ref_project,
+    )
+
+    assert mock_renderer._extract_text_color.called, \
+        "reference_mode 应调用 _extract_text_color 从原图提取颜色"
+    _, render_kwargs = mock_renderer.render.call_args
+    assert render_kwargs.get("text_color") == (255, 192, 203), \
+        f"reference_mode 应使用提取的颜色，而非黑色。实际: {render_kwargs.get('text_color')}"
