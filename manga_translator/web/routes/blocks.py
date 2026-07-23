@@ -14,7 +14,7 @@ from PIL import Image
 from ...config import load_config
 from ...core.chunker import Chunk
 from ...core.translator import create_translator
-from ...exceptions import ConfigError, MangaTranslatorError, TranslationError
+from ...exceptions import ConfigError, MangaTranslatorError, OCRError, TranslationError
 from ...models.text_block import (
     STATUS_EXTRACTED,
     STATUS_REVIEWED,
@@ -173,7 +173,9 @@ def reocr_block(
             crop = img.crop((x1, y1, x2, y2))
             _, ocr = get_detector_and_ocr()
             text = ocr.recognize(crop)
-    except Exception as e:
+    # Image.open 可能抛 OSError/FileNotFoundError；ocr.recognize 可能抛 OCRError；
+    # crop 可能抛 ValueError/TypeError（bbox 非法时）
+    except (OCRError, OSError, ValueError, TypeError) as e:
         raise HTTPException(status_code=500, detail=f"OCR 识别失败: {e}")
 
     proj.update_block(block_id, text=text, status=STATUS_EXTRACTED)

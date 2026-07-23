@@ -760,3 +760,13 @@ def test_ollama_models_endpoint_returns_list(client):
     mock_httpx.get.assert_called_once_with(
         "http://localhost:11434/api/tags", timeout=5.0
     )
+
+
+def test_config_test_font_catches_specific_exceptions_not_bare_exception():
+    """S1-5：config.py test_font 路由应捕获具体异常类型，不应使用 except Exception。"""
+    import inspect
+    from manga_translator.web.routes import config
+
+    source = inspect.getsource(config.test_font)
+    assert "except Exception" not in source, \
+        "test_font 不应使用 except Exception，应改为具体异常类型"

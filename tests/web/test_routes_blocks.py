@@ -617,3 +617,13 @@ def test_blocks_uses_unified_ocr_singleton(monkeypatch):
     # blocks 模块源码应 import get_detector_and_ocr
     source = inspect.getsource(blocks)
     assert "get_detector_and_ocr" in source, "blocks 应使用 get_detector_and_ocr 统一单例"
+
+
+def test_blocks_reocr_catches_specific_exceptions_not_bare_exception():
+    """S1-5：blocks.py reocr 路由应捕获具体异常类型，不应使用 except Exception。"""
+    import inspect
+    from manga_translator.web.routes import blocks
+
+    source = inspect.getsource(blocks.reocr_block)
+    assert "except Exception" not in source, \
+        "reocr_block 不应使用 except Exception，应改为具体异常类型"

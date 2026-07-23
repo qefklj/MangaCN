@@ -508,7 +508,9 @@ def test_font(payload: FontTestRequest) -> FontTestResponse:
         return FontTestResponse(ok=False, error="文件不存在")
     try:
         font = ImageFont.truetype(payload.path, 16)
-    except Exception as e:
+    # ImageFont.truetype 可能抛 OSError(文件不可读/不是有效字体)、
+    # ValueError(路径无效)；UnidentifiedImageError 是 OSError 子类已覆盖
+    except (OSError, ValueError) as e:
         return FontTestResponse(ok=False, error=f"{type(e).__name__}: {e}")
 
     # FreeTypeFont.font.family_name 在新版 PIL 中可用；
