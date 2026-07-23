@@ -374,8 +374,8 @@ def web(
         "--root",
         help="项目根目录（可选，未提供时在浏览器内选择）",
     ),
-    host: str = typer.Option("0.0.0.0", "--host", help="监听地址"),
-    port: int = typer.Option(8000, "--port", help="监听端口"),
+    host: Optional[str] = typer.Option(None, "--host", help="监听地址（默认从配置读取）"),
+    port: Optional[int] = typer.Option(None, "--port", help="监听端口（默认从配置读取）"),
     reload: bool = typer.Option(False, "--reload", help="开发模式热重载"),
 ) -> None:
     """启动 Web 工作台。
@@ -396,10 +396,17 @@ def web(
         raise typer.Exit(1)
 
     # root 未显式传入时尝试从用户配置 web_root 恢复；仍为空保持 None
+    cfg = load_config()
     if root is None:
-        web_root = load_config().web_root
+        web_root = cfg.web_root
         if web_root:
             root = Path(web_root)
+
+    # S2-5：host/port 默认从配置读取（127.0.0.1:8000），--host/--port 显式传入时覆盖
+    if host is None:
+        host = cfg.web_host
+    if port is None:
+        port = cfg.web_port
 
     if root is None:
         console.print("[yellow]未指定 --root，请在浏览器内选择漫画目录[/yellow]")
