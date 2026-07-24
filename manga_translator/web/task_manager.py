@@ -355,7 +355,7 @@ class TaskManager:
         return True
 
     def _run_embed(self, leaf: Path, cfg: dict, status: TaskStatus) -> None:
-        """嵌字执行体：在子线程内运行 embed(only_reviewed=True)。
+        """嵌字执行体：在子线程内运行 embed(only_reviewed=False)。
 
         所有异常被捕获并记入 status.error。成功后 status=done / stage=embedded。
         font_path 为 None 时通过 _resolve_font 解析为真实路径，与 CLI 行为一致。
@@ -385,7 +385,8 @@ class TaskManager:
                 inpainter_models_dir=cfg.get("inpainter_models_dir"),
                 output_format=cfg.get("output_format", "keep"),
                 progress=status.progress,
-                only_reviewed=True,
+                # V1.17.5: 改为 False，与完整流水线行为一致，嵌字所有 STATUS_TRANSLATED 块，避免未校对时空嵌字
+                only_reviewed=False,
                 cancel_event=status.cancel_event,
                 reference_project=reference_project,
                 stroke_width=stroke_width,

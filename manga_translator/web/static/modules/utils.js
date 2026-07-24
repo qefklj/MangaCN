@@ -102,14 +102,14 @@ export const STAGE_LABELS = {
 // localStorage key：目录树折叠状态（true=折叠），值为 {path: bool}
 export const PT_COLLAPSED_KEY = 'pt_collapsed';
 
-// 4 个批量阶段名，与 BatchStartRequest.stage_switches 的 key 对齐
-export const BATCH_STAGES = ['extract', 'translate', 'embed', 'export'];
+// V1.17.5: 合并 embed+export 为单一阶段，批量阶段由 4 项减为 3 项
+export const BATCH_STAGES = ['extract', 'translate', 'embed'];
 
-// localStorage key：批量阶段勾选状态（首页 4 个 .batch-stage-checkbox 的 enabled）
+// localStorage key：批量阶段勾选状态（首页 3 个 .batch-stage-checkbox 的 enabled）
 export const BATCH_STAGE_SWITCHES_KEY = 'batchStageSwitches';
 
-// 4 个流水线阶段 key，与后端 stage_switches 字典 key 对齐
-export const PROJECT_STAGES = ['extract', 'translate', 'embed', 'export'];
+// V1.17.5: 合并 embed+export 为单一阶段，流水线阶段由 4 项减为 3 项
+export const PROJECT_STAGES = ['extract', 'translate', 'embed'];
 
 // localStorage key：阶段开关状态（全局，不按项目区分）
 export const STAGE_SWITCHES_KEY = 'stageSwitches';

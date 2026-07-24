@@ -343,10 +343,10 @@ export function pollProgress() {
                 // V1.16.8 修复：暂停时自动刷新 + 提示音。
                 if (state.lastPollTaskStatus !== 'paused') {
                     refreshProject();
-                    if (state.lastPollTaskStatus === 'running') {
-                        showToast('任务已暂停，可校对后点击「校正继续」', 'info');
-                        playPauseBeep();
-                    }
+                    // V1.17.5 修复：外层已保证非 paused→paused 跳变（含 null→paused），
+                    // 不再要求 lastPollTaskStatus==='running'，确保所有暂停场景都响铃
+                    showToast('任务已暂停，可校对后点击「校正继续」', 'info');
+                    playPauseBeep();
                 }
             } else if (data.task_status === 'failed') {
                 clearInterval(state.pollTimer);
@@ -549,6 +549,11 @@ export async function calibrateAndResume() {
 
         showToast(`已触发${action}`, 'success');
         setActionState('running');
+        // V1.17.5 修复：恢复流水线后必须启动 pollTimer，否则页面在已暂停态打开时
+        // （pollTimer 为 null）校正继续后不再轮询，后续暂停无法被检测
+        if (!state.pollTimer) {
+            state.pollTimer = setInterval(pollProgress, 2000);
+        }
         pollProgress();
     } catch (err) {
         showToast('校正继续失败: ' + err.message, 'error');

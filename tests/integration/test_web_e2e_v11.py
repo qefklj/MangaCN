@@ -171,11 +171,12 @@ def test_search_api_filters_tree(client, test_root):
 
 
 def test_project_page_renders_stage_switches_panel(client, extracted_leaf):
-    """项目详情页 HTML 含 4 个阶段开关面板（SubTask 33.4）。
+    """项目详情页 HTML 含 3 个阶段开关面板（V1.17.5 合并 embed+export）。
 
-    覆盖 project.html 中的 .stage-switches-panel 与 4 个
-    data-stage=extract/translate/embed/export 行，前端通过
+    覆盖 project.html 中的 .stage-switches-panel 与 3 个
+    data-stage=extract/translate/embed 行，前端通过
     buildStageSwitchesFromUI 读取这些行构造请求体。
+    V1.17.5: embed 和 export 合并为单一"嵌字并导出"阶段，不再有独立 export 行。
     """
     resp = client.get(f"/projects/{extracted_leaf}")
     assert resp.status_code == 200
@@ -183,8 +184,9 @@ def test_project_page_renders_stage_switches_panel(client, extracted_leaf):
     assert 'data-stage="extract"' in resp.text
     assert 'data-stage="translate"' in resp.text
     assert 'data-stage="embed"' in resp.text
-    assert 'data-stage="export"' in resp.text
-    # pause_after 开关也存在
+    # V1.17.5: export 已合并到 embed，不再有独立 export 行
+    assert 'data-stage="export"' not in resp.text
+    # pause_after 开关也存在（embed 行不再有 pause_after，但 extract/translate 仍有）
     assert 'data-field="pause_after"' in resp.text
     assert 'data-field="enabled"' in resp.text
 

@@ -37,8 +37,8 @@
     <div class="batch-stage-switches">
         <label><input type="checkbox" class="batch-stage-checkbox" data-stage="extract" checked> 批量提取</label>
         <label><input type="checkbox" class="batch-stage-checkbox" data-stage="translate" checked> 批量翻译</label>
-        <label><input type="checkbox" class="batch-stage-checkbox" data-stage="embed" checked> 批量嵌字</label>
-        <label><input type="checkbox" class="batch-stage-checkbox" data-stage="export" checked> 批量导出</label>
+        <!-- V1.17.5: 合并 embed+export 为单一阶段 -->
+        <label><input type="checkbox" class="batch-stage-checkbox" data-stage="embed" checked> 批量嵌字并导出</label>
     </div>
     <button id="batch-execute-btn" type="button" class="primary-button">执行批量</button>
     <button type="button" class="ghost-button" id="batch-clear-btn">取消选择</button>

@@ -305,7 +305,16 @@ export function loadStageSwitches() {
     try {
         const raw = localStorage.getItem(STAGE_SWITCHES_KEY);
         if (!raw) return null;
-        return JSON.parse(raw);
+        const switches = JSON.parse(raw);
+        // V1.17.5: 合并 embed+export 为单一阶段
+        // 旧数据若同时含 embed 和 export 两个 key，将 export 合并进 embed
+        //（enabled 取两者 OR 值），删除 export key 并重新保存迁移后的数据
+        if (switches && switches.embed && switches.export) {
+            switches.embed.enabled = !!(switches.embed.enabled || switches.export.enabled);
+            delete switches.export;
+            saveStageSwitches(switches);
+        }
+        return switches;
     } catch (e) {
         console.warn('读取阶段开关状态失败:', e);
         return null;

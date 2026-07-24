@@ -337,19 +337,22 @@ def test_open_folder_button_exists_in_project_page(client):
 
 
 def test_batch_toolbar_uses_checkboxes_not_single_buttons(client):
-    """v1.1.4 Bug 1：批量工具栏用 4 个 .batch-stage-checkbox 勾选框 + #batch-execute-btn 按钮，
+    """v1.1.4 Bug 1：批量工具栏用 .batch-stage-checkbox 勾选框 + #batch-execute-btn 按钮，
     而非旧的 4 个 .batch-action-btn 单按钮（每个按钮单独触发单阶段批量）。
+
+    V1.17.5：合并 embed+export 为单一「嵌字并导出」阶段，勾选框由 4 个减为 3 个。
 
     与单个项目内的 stage-switches 勾选面板交互风格一致：
     勾选要执行的阶段后点「执行批量」一次性提交多阶段。
     """
     resp = client.get('/')
     assert resp.status_code == 200
-    # 4 个阶段勾选框（data-stage 标识阶段名）
+    # V1.17.5: 3 个阶段勾选框（data-stage 标识阶段名，export 已并入 embed）
     assert 'class="batch-stage-checkbox" data-stage="extract"' in resp.text
     assert 'class="batch-stage-checkbox" data-stage="translate"' in resp.text
     assert 'class="batch-stage-checkbox" data-stage="embed"' in resp.text
-    assert 'class="batch-stage-checkbox" data-stage="export"' in resp.text
+    # export 阶段已合并进 embed，不应再出现
+    assert 'class="batch-stage-checkbox" data-stage="export"' not in resp.text
     # 执行批量按钮
     assert 'id="batch-execute-btn"' in resp.text
     # 不应再有旧的 .batch-action-btn 单按钮

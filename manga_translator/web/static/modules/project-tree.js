@@ -8,14 +8,23 @@ export function loadBatchStageSwitches() {
     try {
         const raw = localStorage.getItem(BATCH_STAGE_SWITCHES_KEY);
         if (!raw) return null;
-        return JSON.parse(raw);
+        const switches = JSON.parse(raw);
+        // V1.17.5: 合并 embed+export 为单一阶段
+        // 旧数据若同时含 embed 和 export 两个 key，将 export 合并进 embed
+        //（enabled 取两者 OR 值），删除 export key 并重新保存迁移后的数据
+        if (switches && ('embed' in switches) && ('export' in switches)) {
+            switches.embed = !!(switches.embed || switches.export);
+            delete switches.export;
+            localStorage.setItem(BATCH_STAGE_SWITCHES_KEY, JSON.stringify(switches));
+        }
+        return switches;
     } catch (e) {
         console.warn('读取批量阶段勾选状态失败:', e);
         return null;
     }
 }
 
-// 从 UI 读取 4 个 .batch-stage-checkbox 的 checked 状态并写入 localStorage
+// 从 UI 读取 3 个 .batch-stage-checkbox 的 checked 状态并写入 localStorage
 export function saveBatchStageSwitches() {
     const switches = {};
     document.querySelectorAll('.batch-stage-checkbox').forEach(cb => {
