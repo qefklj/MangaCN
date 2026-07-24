@@ -23,6 +23,10 @@ from ..schemas import FsEntry, FsListResponse, FsRootsResponse
 
 router = APIRouter(prefix="/api/fs", tags=["fs"])
 
+# S2-9：Windows 盘符遍历范围常量。
+# C-Z 遍历，跳过 A/B（软盘保留盘符常存在但无意义），故不能用 string.ascii_uppercase（含 A/B）。
+_WINDOWS_DRIVE_LETTERS = "CDEFGHIJKLMNOPQRSTUVWXYZ"
+
 
 def _build_entry(child: Path) -> FsEntry:
     """根据子路径构造 FsEntry。
@@ -82,8 +86,7 @@ def list_roots():
     """
     if sys.platform.startswith("win"):
         roots: list[FsEntry] = []
-        # C-Z 盘符遍历，A/B 跳过（软盘保留盘符常存在但无意义）
-        for letter in "CDEFGHIJKLMNOPQRSTUVWXYZ":
+        for letter in _WINDOWS_DRIVE_LETTERS:
             drive = f"{letter}:\\"
             if os.path.exists(drive):
                 roots.append(FsEntry(

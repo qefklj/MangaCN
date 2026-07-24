@@ -58,7 +58,7 @@ class OptimizerConfig:
     mode: str = MODE_AUTO
     tools_dir: Path = field(default_factory=lambda: Path(""))
     custom_paths: dict[str, str] = field(default_factory=dict)
-    jpeg_quality: int = 95
+    jpeg_quality: int = 100  # S2-6：与 AppConfig.jpeg_quality 对齐（默认最高质量）
     webp_quality: int = 95
     png_lossy_quality: str = "90-99"
 
