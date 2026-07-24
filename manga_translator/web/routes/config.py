@@ -11,6 +11,7 @@
 - PATCH /api/config：增量更新应用配置
 - POST /api/config/test-ollama：测试 Ollama 服务连通性并返回模型列表
 - POST /api/config/test-font：测试字体文件可加载性
+- GET  /api/config/cuda-check：检测当前 Python 环境的 CUDA 支持状态（V1.17.6）
 - GET  /api/config/export：读取导出命名配置（Task 14）
 - PUT  /api/config/export：更新导出命名配置并持久化（Task 14）
 
@@ -24,6 +25,8 @@
     inpainter_device ↔ inpainter_device
     output_format ↔ output_format
     orientation_override ↔ orientation_override
+    inpainter_expand_ratio ↔ inpainter_expand_ratio  # V1.17.8
+    keep_clean_image ↔ keep_clean_image  # V1.17.10
     export_prefix ↔ export_prefix        # V1.1
     export_suffix ↔ export_suffix        # V1.1
 
@@ -35,6 +38,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import sys
 from pathlib import Path
 
 import httpx
@@ -52,6 +56,7 @@ from ...pipeline.utils import discover_leaf_folders
 from ..schemas import (
     ConfigResponse,
     ConfigUpdate,
+    CudaCheckResponse,
     ExportConfig,
     ExportConfigUpdate,
     FontTestRequest,
@@ -99,6 +104,8 @@ def _config_to_response(cfg) -> ConfigResponse:
         inpainter_device=cfg.inpainter_device,
         output_format=cfg.output_format,
         orientation_override=cfg.orientation_override,
+        inpainter_expand_ratio=cfg.inpainter_expand_ratio,
+        keep_clean_image=cfg.keep_clean_image,
         export_prefix=cfg.export_prefix,
         export_suffix=cfg.export_suffix,
         # V1.1.5：多翻译后端配置
@@ -368,6 +375,8 @@ def update_config(payload: ConfigUpdate) -> ConfigResponse:
     response = _config_to_response(load_config())
 
     # V1.17.5: 保存 cuda 配置时预检 CUDA 可用性
+    # V1.17.6: warning 包含 Python 路径与 providers 列表，帮助诊断
+    # Web 服务使用的 Python 环境与安装 onnxruntime-gpu 的环境不一致的问题
     if data.get("inpainter_device") == "cuda":
         try:
             import onnxruntime as ort
@@ -375,12 +384,18 @@ def update_config(payload: ConfigUpdate) -> ConfigResponse:
             providers = ort.get_available_providers()
             if "CUDAExecutionProvider" not in providers:
                 response.warning = (
-                    "已保存 cuda 设备配置，但当前环境未检测到 CUDA 支持。"
-                    "请安装 onnxruntime-gpu 和 CUDA Toolkit，"
-                    "否则嵌字阶段将报错。当前可临时改回 auto 或 cpu。"
+                    f"已保存 cuda 配置，但当前 Python 未检测到 CUDA 支持。\n"
+                    f"Python: {sys.executable}\n"
+                    f"onnxruntime {ort.__version__} providers: {providers}\n"
+                    f"可能原因：Web 服务使用的 Python 与安装 onnxruntime-gpu 的环境不一致，"
+                    f"或未安装 CUDA Toolkit。\n"
+                    f"请用同一 Python 执行 pip install onnxruntime-gpu，并重启 Web 服务。"
                 )
         except ImportError:
-            response.warning = "未安装 onnxruntime，无法预检 CUDA 可用性。"
+            response.warning = (
+                f"未安装 onnxruntime，无法预检 CUDA 可用性。\n"
+                f"Python: {sys.executable}"
+            )
 
     return response
 
@@ -545,6 +560,46 @@ def test_font(payload: FontTestRequest) -> FontTestResponse:
     if family_attr is not None:
         family = getattr(family_attr, "family_name", None)
     return FontTestResponse(ok=True, family=family)
+
+
+@router.get("/config/cuda-check", response_model=CudaCheckResponse)
+def check_cuda() -> CudaCheckResponse:
+    """V1.17.6：检测当前 Python 环境的 CUDA 支持状态。
+
+    集中收集 onnxruntime / torch 的 CUDA 可用性信息，供设置页可视化面板
+    诊断「已装 onnxruntime-gpu 但 Web 服务未检测到」的环境不一致问题。
+
+    返回字段：
+    - python_path：当前解释器路径（用于对比 Web 服务与安装包的环境是否一致）
+    - onnxruntime_version：onnxruntime 版本，未安装时为 None
+    - providers：onnxruntime 可用 ExecutionProvider 列表
+    - cuda_available：providers 是否含 CUDAExecutionProvider
+    - torch_cuda_available：torch.cuda.is_available()，未安装 torch 时为 None
+    - gpu_name：GPU 名称（torch 检测到时返回），否则 None
+    - error：检测过程中的异常信息（非阻断，前端仍可展示已收集的部分信息）
+    """
+    response = CudaCheckResponse(python_path=sys.executable)
+    try:
+        import onnxruntime as ort
+
+        response.onnxruntime_version = ort.__version__
+        response.providers = ort.get_available_providers()
+        response.cuda_available = "CUDAExecutionProvider" in response.providers
+    except ImportError:
+        response.error = "未安装 onnxruntime"
+
+    # torch CUDA 检测独立于 onnxruntime，两者任一可用即提示用户
+    try:
+        import torch
+
+        response.torch_cuda_available = torch.cuda.is_available()
+        if response.torch_cuda_available and torch.cuda.device_count() > 0:
+            response.gpu_name = torch.cuda.get_device_name(0)
+    except ImportError:
+        # torch 未安装不视为错误（CPU-only 修复后端无需 torch）
+        pass
+
+    return response
 
 
 # ---- V1.1 Task 14：导出命名配置独立子资源 ----

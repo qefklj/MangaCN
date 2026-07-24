@@ -61,6 +61,7 @@ TRANSLATION_PROMPT_TEMPLATE = """将下列日文对白翻译为简体中文。
 - 译文简洁，适合漫画气泡（避免冗长）
 - 考虑上下文连贯性
 - 严格输出 JSON 数组，每项 {{"id": "<原id>", "translation": "<译文>"}}
+- JSON 中的引号必须使用 ASCII 标准双引号 (")，禁止使用中文引号 (\u201c\u201d)
 - 不要输出 JSON 以外的任何内容
 
 {context_section}待翻译文本：
@@ -141,13 +142,20 @@ def _extract_from_parsed(data: Any, expected_ids: set[str]) -> dict[str, str]:
 def _parse_translation_json(raw: str, expected_ids: set[str]) -> dict[str, str]:
     """从 LLM 输出解析翻译结果。
 
-    容错策略：
+    容错策略（按优先级）：
     1. 尝试直接 json.loads
-    2. 失败则尝试提取 JSON 数组片段
-    3. 仍失败则：单块场景（expected_ids 长度为 1）把整段输出作为该块译文，
-       多块场景抛 TranslationError（无法可靠匹配译文与块 id）
+    2. 失败则归一化中文引号（U+201C/U+201D → U+0022）后重试 json.loads
+    3. 失败则尝试提取 JSON 数组片段 [.*]
+    4. 失败则用正则逐项提取 id/translation 对（处理截断 + 中文引号）
+    5. 仍失败则：单块场景把整段输出作为该块译文，多块场景抛 TranslationError
+
+    V1.17.6：新增尝试 2（中文引号归一化）和尝试 4（正则逐项提取）。
+    根因：某些 LLM（如 qwen3.5-abliterated）在中文语境下倾向用中文引号
+    " " (U+201C/U+201D) 包裹 JSON 值，导致 json.loads 报 "Expecting value"。
+    单块时尝试 5 容错生效，多块时全部失败。
     """
     raw_stripped = raw.strip()
+
     # 尝试 1：直接解析
     try:
         data = json.loads(raw_stripped)
@@ -157,8 +165,21 @@ def _parse_translation_json(raw: str, expected_ids: set[str]) -> dict[str, str]:
     except json.JSONDecodeError:
         pass
 
-    # 尝试 2：提取首个 JSON 数组
-    match = re.search(r"\[.*\]", raw, re.DOTALL)
+    # 尝试 2：归一化中文引号后解析
+    # LLM 可能用 " " (U+201C/U+201D) 包裹值，json.loads 无法识别
+    normalized = raw.replace("\u201c", '"').replace("\u201d", '"')
+    if normalized != raw:
+        try:
+            data = json.loads(normalized.strip())
+            result = _extract_from_parsed(data, expected_ids)
+            if result:
+                logger.warning("LLM 输出含中文引号，归一化后解析成功")
+                return result
+        except json.JSONDecodeError:
+            pass
+
+    # 尝试 3：提取首个 JSON 数组（用归一化后的文本，覆盖中文引号场景）
+    match = re.search(r"\[.*\]", normalized, re.DOTALL)
     if match:
         try:
             data = json.loads(match.group(0))
@@ -168,7 +189,18 @@ def _parse_translation_json(raw: str, expected_ids: set[str]) -> dict[str, str]:
         except json.JSONDecodeError:
             pass
 
-    # 尝试 3：单块容错——LLM 未按 JSON 格式输出，但返回了译文文本
+    # 尝试 4：正则逐项提取 id/translation 对
+    # 处理输出被截断（无闭合 ]）或中文引号导致 json.loads 失败的场景。
+    # 在归一化后的文本上匹配，确保中文引号已转为标准引号。
+    result = _extract_items_by_regex(normalized, expected_ids)
+    if result:
+        logger.warning(
+            "JSON 解析失败，正则逐项提取 %d/%d 项",
+            len(result), len(expected_ids),
+        )
+        return result
+
+    # 尝试 5：单块容错——LLM 未按 JSON 格式输出，但返回了译文文本
     # 典型场景：某些模型（如 huihui_ai/qwen3.5-abliterated）在 /api/chat
     # 模式下直接返回「啊，你们两人回来了」这样的纯文本译文。
     # 仅在单块场景下回退，多块场景无法可靠匹配译文与块 id。
@@ -188,6 +220,42 @@ def _parse_translation_json(raw: str, expected_ids: set[str]) -> dict[str, str]:
     raise TranslationError(
         f"无法解析翻译结果。LLM 输出前 200 字符: {raw[:200]}"
     )
+
+
+def _extract_items_by_regex(
+    text: str, expected_ids: set[str]
+) -> dict[str, str]:
+    """正则逐项提取 id/translation 对。
+
+    V1.17.6 新增：当 json.loads 全部失败时（中文引号 / 输出截断），
+    用正则从文本中逐项提取 ``"id": "blk_xxx"`` 与 ``"translation": "xxx"`` 对，
+    尽可能挽救已生成的译文，而非整块丢弃。
+
+    Args:
+        text: 已归一化中文引号的 LLM 输出文本。
+        expected_ids: 期望的 block id 集合，仅提取这些 id。
+
+    Returns:
+        ``{block_id: translation}`` 字典，可能不含全部 expected_ids
+        （截断场景下只能提取到前面的项）。
+    """
+    result: dict[str, str] = {}
+    # 匹配 "id": "blk_xxx" ... "translation": "xxx" 对
+    # translation 值用非贪婪匹配，以 " 后跟 , } 或换行结束
+    pattern = re.compile(
+        r'"id"\s*:\s*"(blk_\d+_\d+)"'  # id 字段
+        r'.*?'  # id 与 translation 之间的任意内容（非贪婪）
+        r'"translation"\s*:\s*"'  # translation 字段开始
+        r'(.*?)"'  # 译文值（非贪婪，到第一个 " 结束）
+        r'\s*(?:,|}|\n|$)',  # 值后跟 , } 换行 或文本结束
+        re.DOTALL,
+    )
+    for match in pattern.finditer(text):
+        block_id = match.group(1)
+        translation = match.group(2).strip()
+        if block_id in expected_ids and translation:
+            result[block_id] = translation
+    return result
 
 
 class OllamaTranslator:

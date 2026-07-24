@@ -15,6 +15,8 @@ import {
     refreshProject,
     pollProgress,
     initStepperNavigation,
+    subscribeProjectEvents,
+    unsubscribeProjectEvents,
 } from './modules/polling.js';
 import {
     loadSettings,
@@ -118,6 +120,14 @@ document.addEventListener('DOMContentLoaded', () => {
     if (startBtn) {
         state.currentLeaf = startBtn.dataset.leaf;
         startBtn.addEventListener('click', startPipeline);
+        // V1.17.7：从服务端渲染的 badge 初始化 currentStage，
+        // 确保页面加载时点「重新开始」能正确判断 force_rerun
+        const badge = document.getElementById('stage-badge');
+        if (badge) {
+            // badge class 格式：badge badge-<stage>，提取 <stage>
+            const match = badge.className.match(/badge-(\S+)/);
+            if (match) state.currentStage = match[1];
+        }
     }
     if (approveBtn) {
         approveBtn.addEventListener('click', approveReview);
@@ -268,21 +278,30 @@ document.addEventListener('DOMContentLoaded', () => {
         pollProgress();
     }
 
-    // V1.16.8 修复：用户离开页面期间任务可能已暂停，此时 lastPollTaskStatus 已变 paused，
-    // 回到页面时 pollProgress 的 paused 分支被守卫挡住不会刷新。
-    // 监听 visibilitychange：页面从隐藏变为可见时，若当前是 paused 状态，主动刷新一次
-    // 让用户立即看到最新校对数据；同时播放提示音提醒用户任务已暂停等待校对。
+    // V1.16.8 修复 + V1.17.11 SSE 改造：
+    // - 页面隐藏时关闭 SSE 连接（HTTP/1.1 单域 6 连接限制，节省资源）
+    // - 页面恢复可见时：
+    //   a) paused 态主动 refreshProject + 提示音（用户离开期间任务可能刚暂停）
+    //   b) 重新订阅 SSE，重连后服务端先推一次快照补齐离线期间变化
     // 用 dataset 防止 DOMContentLoaded 多次触发时重复绑定。
     if (!document.dataset.v1_16_8_visibility_bound) {
         document.dataset.v1_16_8_visibility_bound = '1';
         document.addEventListener('visibilitychange', () => {
-            if (document.visibilityState !== 'visible') return;
             if (!state.currentLeaf) return;
-            // 仅在 paused 态补刷：running 态 pollTimer 仍在轮询无需补刷，
-            // done/failed/cancelled 是终态数据不会变化。
-            if (state.lastPollTaskStatus !== 'paused') return;
-            refreshProject();
-            playPauseBeep();
+            if (document.visibilityState === 'hidden') {
+                // V1.17.11：隐藏时关闭 SSE，重连后由服务端快照补齐
+                unsubscribeProjectEvents();
+            } else if (document.visibilityState === 'visible') {
+                // V1.16.8：paused 态补刷 + 提示音（运行态/终态由 SSE 快照覆盖）
+                if (state.lastPollTaskStatus === 'paused') {
+                    refreshProject();
+                    playPauseBeep();
+                }
+                // V1.17.11：重新订阅 SSE 接收后续状态变化
+                if (!state.eventSource) {
+                    subscribeProjectEvents(state.currentLeaf);
+                }
+            }
         });
     }
 

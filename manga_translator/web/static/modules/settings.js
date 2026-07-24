@@ -23,7 +23,10 @@ export async function loadSettings() {
         document.querySelectorAll('[data-field]').forEach(el => {
             const field = el.dataset.field;
             const value = cfg[field];
-            if (el.tagName === 'SELECT') {
+            if (el.type === 'checkbox') {
+                // V1.17.10：checkbox 用 checked 属性，值为布尔
+                el.checked = !!value;
+            } else if (el.tagName === 'SELECT') {
                 el.value = value || '';
             } else if (el.type === 'number') {
                 el.value = value || '';
@@ -42,8 +45,14 @@ export async function saveSettings() {
     document.querySelectorAll('[data-field]').forEach(el => {
         const field = el.dataset.field;
         let value = el.value;
-        if (el.type === 'number') {
-            value = value ? parseInt(value, 10) : null;
+        if (el.type === 'checkbox') {
+            // V1.17.10：checkbox 直接取 checked 布尔值
+            value = el.checked;
+        } else if (el.type === 'number') {
+            // V1.17.8：step 含小数点的是浮点字段（如 inpainter_expand_ratio），
+            // 用 parseFloat 避免 parseInt 把 0.03 截成 0
+            const isFloat = el.step && el.step.includes('.');
+            value = value ? (isFloat ? parseFloat(value) : parseInt(value, 10)) : null;
         } else if (value === '' && (field === 'orientation_override' || field === 'font_path' || field === 'models_dir')) {
             value = null;
         }

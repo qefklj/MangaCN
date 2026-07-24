@@ -461,6 +461,84 @@ def test_parse_translation_json_multi_block_no_fallback():
         _parse_translation_json("啊，你们两人回来了", {"blk_001", "blk_002"})
 
 
+# ---- V1.17.6：中文引号归一化 + 截断容错 ----
+
+
+def test_parse_translation_json_chinese_quotes_normalized():
+    """V1.17.6：LLM 输出中文引号包裹译文值时，归一化后应解析成功。
+
+    根因：qwen3.5-abliterated 等模型在中文语境下倾向用 " " (U+201C/U+201D)
+    包裹 JSON 值，导致 json.loads 报 "Expecting value"。归一化为标准引号后可解析。
+    """
+    raw = (
+        '[\n'
+        '  {\n'
+        '    "id": "blk_000_000",\n'
+        '    "translation": \u201c哇！两位都回来啦！\u201d\n'
+        '  },\n'
+        '  {\n'
+        '    "id": "blk_000_001",\n'
+        '    "translation": \u201c啊，提督……作战完毕舰队归来了！\u201d\n'
+        '  }\n'
+        ']'
+    )
+    result = _parse_translation_json(raw, {"blk_000_000", "blk_000_001"})
+    assert result == {
+        "blk_000_000": "哇！两位都回来啦！",
+        "blk_000_001": "啊，提督……作战完毕舰队归来了！",
+    }
+
+
+def test_parse_translation_json_truncated_output_regex_fallback():
+    """V1.17.6：输出被截断（无闭合 ]）时，正则逐项提取已完成的译文。
+
+    场景：num_predict 不够导致输出在某个块中途截断，json.loads 全部失败，
+    但前面的块已完成，应通过正则逐项提取挽救而非整块丢弃。
+    """
+    # 模拟截断输出：最后一个块没有闭合的 } 和 ]
+    raw = (
+        '[\n'
+        '  {\n'
+        '    "id": "blk_000_000",\n'
+        '    "translation": "你好"\n'
+        '  },\n'
+        '  {\n'
+        '    "id": "blk_000_001",\n'
+        '    "translation": "谢谢"\n'
+        '  },\n'
+        '  {\n'
+        '    "id": "blk_000_002",\n'
+        '    "translation": "唔'
+    )
+    result = _parse_translation_json(raw, {"blk_000_000", "blk_000_001", "blk_000_002"})
+    # 前两个完整块应被提取，第三个截断块不提取
+    assert result.get("blk_000_000") == "你好"
+    assert result.get("blk_000_001") == "谢谢"
+    # 第三个块因截断无闭合引号，不应出现在结果中
+    assert "blk_000_002" not in result or result.get("blk_000_002") == ""
+
+
+def test_parse_translation_json_chinese_quotes_truncated_regex_fallback():
+    """V1.17.6：中文引号 + 截断同时存在时，归一化后正则逐项提取。"""
+    raw = (
+        '[\n'
+        '  {\n'
+        '    "id": "blk_000_000",\n'
+        '    "translation": \u201c你好\u201d\n'
+        '  },\n'
+        '  {\n'
+        '    "id": "blk_000_001",\n'
+        '    "translation": \u201c谢谢\u201d\n'
+        '  },\n'
+        '  {\n'
+        '    "id": "blk_000_002",\n'
+        '    "translation": \u201c唔'
+    )
+    result = _parse_translation_json(raw, {"blk_000_000", "blk_000_001", "blk_000_002"})
+    assert result.get("blk_000_000") == "你好"
+    assert result.get("blk_000_001") == "谢谢"
+
+
 # ---- V1.1.5 Task 5：多翻译后端工厂 ----
 
 

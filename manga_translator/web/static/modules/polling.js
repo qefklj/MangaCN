@@ -27,10 +27,11 @@ export function updateStepper(stage, taskStatus) {
         'embedding': 'embed',
         'embedded': 'embed',
         'awaiting_embed_review': 'embed',
-        // 以下 stage 无对应 active step：空 / 未处理 / 已取消
+        // 以下 stage 无对应 active step：空 / 未处理 / 已取消 / 失败
         '': null,
         'untouched': null,
         'cancelled': null,
+        'failed': null,
     };
     // 用 !== undefined 区分「显式映射为 null」与「未在表中」：
     // null 是合法值（表示无 active step），不能用 || 短路把它转成其他值
@@ -136,17 +137,20 @@ export async function refreshProject() {
         badge.textContent = STAGE_LABELS[data.stage] || data.stage || '未处理';
         badge.className = 'badge badge-' + (data.stage || 'untouched');
 
+        // V1.17.7：同步 currentStage，供 startPipeline 判断 force_rerun
+        state.currentStage = data.stage;
+
         // 更新 Stepper（V1.16.4 Task 3：用真实 task_status 而非硬编码 idle）
         updateStepper(data.stage, data.task_status || 'idle');
 
         // V1.16.4 Task 3：根据真实 task_status 恢复按钮状态
         if (data.task_status === 'paused') {
             setActionState('resumable');
-        } else if (data.task_status === 'running' && !state.pollTimer) {
-            // 任务运行中但前端尚未轮询（如刚打开页面），启动轮询
+        } else if (data.task_status === 'running' && !state.eventSource) {
+            // V1.17.11：SSE 替代 setInterval，页面加载时若任务在跑则订阅。
+            // 不在此处调 pollProgress——refreshProject 已是数据源，SSE 后续推送接管。
             setActionState('running');
-            state.pollTimer = setInterval(pollProgress, 2000);
-            pollProgress();
+            subscribeProjectEvents(state.currentLeaf);
         } else if (data.task_status === 'failed') {
             setActionState('failed');
         } else if (data.task_status === 'done') {
@@ -269,10 +273,17 @@ export async function startPipeline() {
     }
 
     // V1.1 Task 20：从 UI 读取阶段开关状态（localStorage 已在初始化时恢复到 UI）
+    // V1.17.7：工作流完成后点「重新开始」时传 force_rerun，后端对勾选启用的阶段
+    // 强制重做（传 force=True 给 translate/embed），而非因 stage=embedded 跳过。
+    // 判断依据：project.stage 为终态（embedded/failed/cancelled）。
+    // 不依赖 task_status，因为任务完成后 task 记录可能已清理，/progress 返回 idle。
+    const terminalStages = ['embedded', 'failed', 'cancelled'];
+    const forceRerun = terminalStages.includes(state.currentStage);
     const payload = {
         ...config,
         stage_switches: buildStageSwitchesFromUI(),
         pause_after: {},  // 已合并到 stage_switches.pause_after，留空 dict 兼容
+        force_rerun: forceRerun,
     };
 
     fetch(`/api/projects/${state.currentLeaf}/start`, {
@@ -303,9 +314,9 @@ export async function startPipeline() {
         if (data === null) return;
         // 显示进度区
         document.getElementById('progress-area').style.display = 'block';
-        // 启动 2 秒轮询
-        state.pollTimer = setInterval(pollProgress, 2000);
-        // 立即第一次轮询
+        // V1.17.11：SSE 替代 setInterval，建立订阅接收后续状态变化；
+        // pollProgress 一次性查询补刷初始进度（SSE 建连空窗期数据）。
+        subscribeProjectEvents(state.currentLeaf);
         pollProgress();
     })
     .catch(err => {
@@ -315,90 +326,139 @@ export async function startPipeline() {
     });
 }
 
-// 轮询进度
+// V1.17.11：SSE 订阅，替代 setInterval(pollProgress, 2000)。
+// EventSource 自动重连，重连后服务端先推一次快照补齐状态。
+// leaf 路径不编码斜杠，与 pollProgress 直接拼 state.currentLeaf 一致。
+export function subscribeProjectEvents(leaf) {
+    if (state.eventSource) {
+        state.eventSource.close();
+    }
+    const es = new EventSource(`/api/projects/${leaf}/events`);
+    es.onmessage = (ev) => {
+        try {
+            const data = JSON.parse(ev.data);
+            handleProgressData(data);
+        } catch (err) {
+            console.error('SSE 数据解析失败:', err);
+        }
+    };
+    es.onerror = () => {
+        // EventSource 自动重连，无需手动处理
+    };
+    state.eventSource = es;
+    // 向后兼容：E2E 测试通过 state.pollTimer 判断是否在监听
+    state.pollTimer = 'sse';
+}
+
+export function unsubscribeProjectEvents() {
+    if (state.eventSource) {
+        state.eventSource.close();
+        state.eventSource = null;
+    }
+    state.pollTimer = null;
+}
+
+// 处理进度数据（从 pollProgress 抽取，供 SSE onmessage 与一次性查询复用）。
+// running 态仅更新进度条与徽章，不调 refreshProject 避免高频重渲染；
+// 跳变（paused/failed/done/cancelled）时调 refreshProject + 提示音。
+function handleProgressData(data) {
+    // 更新进度条与状态徽章
+    const fill = document.getElementById('progress-fill');
+    const text = document.getElementById('progress-text');
+    const badge = document.getElementById('stage-badge');
+
+    fill.style.width = (data.ratio * 100) + '%';
+    text.textContent = data.message || `${data.stage || ''} ${data.current || 0}/${data.total || 0}`;
+    badge.textContent = STAGE_LABELS[data.stage] || data.stage || '未处理';
+    badge.className = 'badge badge-' + (data.stage || 'untouched');
+    updateStepper(data.stage, data.task_status);
+
+    // 根据状态分支处理
+    if (data.task_status === 'running') {
+        setActionState('running');
+        // V1.1.2 Task 6：任务运行中禁用阶段开关，避免并发写入 project.json
+        setStageSwitchesDisabled(true);
+        // V1.17.11：SSE 替代 setInterval，仅在尚未建立时订阅（避免重复连接）
+        if (!state.eventSource) {
+            subscribeProjectEvents(state.currentLeaf);
+        }
+    } else if (data.task_status === 'paused') {
+        // 校对暂停态展示「校正继续」按钮（resumable 状态），
+        // 由 calibrateAndResume 读取真实 stage 后自动选择 resume/translate/embed 端点
+        setActionState('resumable');
+        // V1.16.8 修复：暂停时自动刷新 + 提示音。
+        if (state.lastPollTaskStatus !== 'paused') {
+            refreshProject();
+            // V1.17.5 修复：外层已保证非 paused→paused 跳变（含 null→paused），
+            // 不再要求 lastPollTaskStatus==='running'，确保所有暂停场景都响铃
+            showToast('任务已暂停，可校对后点击「校正继续」', 'info');
+            playPauseBeep();
+        }
+        // V1.17.11：暂停态保持 SSE 连接，用户点「校正继续」后实时推送后续状态变化
+        if (!state.eventSource) {
+            subscribeProjectEvents(state.currentLeaf);
+        }
+    } else if (data.task_status === 'failed') {
+        unsubscribeProjectEvents();
+        setActionState('failed');
+        // V1.1.2 Task 6：任务结束恢复开关可用
+        setStageSwitchesDisabled(false);
+        // V1.17：弹出错误分类 modal（含建议操作），替代短暂 toast
+        showErrorModal(data.error_detail);
+        showToast('任务失败', 'error');
+        // V1.1.2 Task 10：通知首页刷新项目列表（跨标签页通过 storage 事件感知）
+        localStorage.setItem('projectListDirty', Date.now());
+        refreshProject();
+    } else if (data.task_status === 'done') {
+        unsubscribeProjectEvents();
+        fill.style.width = '100%';
+        text.textContent = '嵌字完成';
+        // V1.17.6：动态使用 data.stage 渲染徽章，与 refreshProject 保持一致，
+        // 避免硬编码 'embedded' 导致后端 stage 非 embedded 时仍显示绿色"已嵌字"
+        badge.textContent = STAGE_LABELS[data.stage] || data.stage || '已嵌字';
+        badge.className = 'badge badge-' + (data.stage || 'untouched');
+        setActionState('done');
+        // V1.1.2 Task 6：任务结束恢复开关可用
+        setStageSwitchesDisabled(false);
+        showToast('嵌字完成', 'success');
+        // V1.17.9：工作流完成时播放叮咚提示音（与暂停提示音同机制）
+        playPauseBeep();
+        // V1.1.2 Task 10：通知首页刷新项目列表（跨标签页通过 storage 事件感知）
+        localStorage.setItem('projectListDirty', Date.now());
+        refreshProject();
+    } else if (data.task_status === 'cancelled') {
+        unsubscribeProjectEvents();
+        setActionState('cancelled');
+        // V1.1.2 Task 6：任务结束恢复开关可用
+        setStageSwitchesDisabled(false);
+        // V1.1.2 Task 10：通知首页刷新项目列表（跨标签页通过 storage 事件感知）
+        localStorage.setItem('projectListDirty', Date.now());
+        refreshProject();
+    }
+    // V1.16.6：记录本次 task_status，供下次轮询检测跳变
+    state.lastPollTaskStatus = data.task_status;
+    // V1.17.7：同步 currentStage，供 startPipeline 判断 force_rerun
+    state.currentStage = data.stage;
+    // Task 11：任务运行中禁用画框/拖动/删除，非运行态恢复
+    // 用 window.lastReviewReadonly 缓存上次状态，仅在变化时调用 setReadonly，
+    // 避免每次 SSE 事件都重渲染 sidebar
+    if (typeof window.reviewLayout !== 'undefined' && window.reviewLayout) {
+        const isRunning = data.task_status === 'running';
+        if (window.lastReviewReadonly !== isRunning) {
+            window.lastReviewReadonly = isRunning;
+            window.reviewLayout.setReadonly(isRunning);
+        }
+    }
+    // idle 状态：忽略
+}
+
+// 一次性查询进度（页面加载/SSE 连接前补刷用）。
+// V1.17.11：SSE 接管持续监听后，本函数仅用于初始状态获取与 visibilitychange 补刷。
 export function pollProgress() {
     fetch(`/api/projects/${state.currentLeaf}/progress`)
         .then(resp => resp.json())
-        .then(data => {
-            // 更新进度条与状态徽章
-            const fill = document.getElementById('progress-fill');
-            const text = document.getElementById('progress-text');
-            const badge = document.getElementById('stage-badge');
-
-            fill.style.width = (data.ratio * 100) + '%';
-            text.textContent = data.message || `${data.stage || ''} ${data.current || 0}/${data.total || 0}`;
-            badge.textContent = STAGE_LABELS[data.stage] || data.stage || '未处理';
-            badge.className = 'badge badge-' + (data.stage || 'untouched');
-            updateStepper(data.stage, data.task_status);
-
-            // 根据状态分支处理
-            if (data.task_status === 'running') {
-                setActionState('running');
-                // V1.1.2 Task 6：任务运行中禁用阶段开关，避免并发写入 project.json
-                setStageSwitchesDisabled(true);
-            } else if (data.task_status === 'paused') {
-                // 校对暂停态展示「校正继续」按钮（resumable 状态），
-                // 由 calibrateAndResume 读取真实 stage 后自动选择 resume/translate/embed 端点
-                setActionState('resumable');
-                // V1.16.8 修复：暂停时自动刷新 + 提示音。
-                if (state.lastPollTaskStatus !== 'paused') {
-                    refreshProject();
-                    // V1.17.5 修复：外层已保证非 paused→paused 跳变（含 null→paused），
-                    // 不再要求 lastPollTaskStatus==='running'，确保所有暂停场景都响铃
-                    showToast('任务已暂停，可校对后点击「校正继续」', 'info');
-                    playPauseBeep();
-                }
-            } else if (data.task_status === 'failed') {
-                clearInterval(state.pollTimer);
-                state.pollTimer = null;
-                setActionState('failed');
-                // V1.1.2 Task 6：任务结束恢复开关可用
-                setStageSwitchesDisabled(false);
-                // V1.17：弹出错误分类 modal（含建议操作），替代短暂 toast
-                showErrorModal(data.error_detail);
-                showToast('任务失败', 'error');
-                // V1.1.2 Task 10：通知首页刷新项目列表（跨标签页通过 storage 事件感知）
-                localStorage.setItem('projectListDirty', Date.now());
-                refreshProject();
-            } else if (data.task_status === 'done') {
-                clearInterval(state.pollTimer);
-                state.pollTimer = null;
-                fill.style.width = '100%';
-                text.textContent = '嵌字完成';
-                badge.textContent = STAGE_LABELS['embedded'] || '已嵌字';
-                badge.className = 'badge badge-embedded';
-                setActionState('done');
-                // V1.1.2 Task 6：任务结束恢复开关可用
-                setStageSwitchesDisabled(false);
-                showToast('嵌字完成', 'success');
-                // V1.1.2 Task 10：通知首页刷新项目列表（跨标签页通过 storage 事件感知）
-                localStorage.setItem('projectListDirty', Date.now());
-                refreshProject();
-            } else if (data.task_status === 'cancelled') {
-                clearInterval(state.pollTimer);
-                state.pollTimer = null;
-                setActionState('cancelled');
-                // V1.1.2 Task 6：任务结束恢复开关可用
-                setStageSwitchesDisabled(false);
-                // V1.1.2 Task 10：通知首页刷新项目列表（跨标签页通过 storage 事件感知）
-                localStorage.setItem('projectListDirty', Date.now());
-                refreshProject();
-            }
-            // V1.16.6：记录本次 task_status，供下次轮询检测跳变
-            state.lastPollTaskStatus = data.task_status;
-            // Task 11：任务运行中禁用画框/拖动/删除，非运行态恢复
-            // 用 window.lastReviewReadonly 缓存上次状态，仅在变化时调用 setReadonly，
-            // 避免每 2 秒轮询都重渲染 sidebar
-            if (typeof window.reviewLayout !== 'undefined' && window.reviewLayout) {
-                const isRunning = data.task_status === 'running';
-                if (window.lastReviewReadonly !== isRunning) {
-                    window.lastReviewReadonly = isRunning;
-                    window.reviewLayout.setReadonly(isRunning);
-                }
-            }
-            // idle 状态：忽略
-        })
-        .catch(err => console.error('轮询失败:', err));
+        .then(data => handleProgressData(data))
+        .catch(err => console.error('查询进度失败:', err));
 }
 
 // 创建错误区（若不存在）
@@ -468,9 +528,9 @@ export async function approveReview() {
             });
             return;
         }
-        // 继续/启动轮询观察嵌字进度
-        if (!state.pollTimer) {
-            state.pollTimer = setInterval(pollProgress, 2000);
+        // V1.17.11：SSE 替代 setInterval，订阅后续嵌字进度
+        if (!state.eventSource) {
+            subscribeProjectEvents(state.currentLeaf);
             pollProgress();
         }
     })
@@ -549,10 +609,9 @@ export async function calibrateAndResume() {
 
         showToast(`已触发${action}`, 'success');
         setActionState('running');
-        // V1.17.5 修复：恢复流水线后必须启动 pollTimer，否则页面在已暂停态打开时
-        // （pollTimer 为 null）校正继续后不再轮询，后续暂停无法被检测
-        if (!state.pollTimer) {
-            state.pollTimer = setInterval(pollProgress, 2000);
+        // V1.17.11：SSE 替代 setInterval，校正继续后建立 SSE 接收后续状态变化
+        if (!state.eventSource) {
+            subscribeProjectEvents(state.currentLeaf);
         }
         pollProgress();
     } catch (err) {

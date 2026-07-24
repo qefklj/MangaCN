@@ -46,6 +46,10 @@ ocr = [
     "tqdm>=4.64.0",
 ]
 # Phase 2 修复后端可选依赖（按需安装其一或多个）
+# ⚠️ onnx 与 gpu 互斥：onnxruntime（CPU）与 onnxruntime-gpu 安装的模块名均为 onnxruntime，
+# 同时安装会导致后装者覆盖前者文件，GPU 版可能被 CPU 版静默覆盖。
+# 安装 [gpu] 后若再装依赖 onnxruntime 的包（如 rapidocr-onnxruntime / faster-whisper），
+# 需手动确认 onnxruntime-gpu 未被覆盖（Web 设置页「检测 CUDA 环境」可诊断）。
 onnx = ["onnxruntime>=1.16.0"]              # LaMa 系列修复后端（CPU 推理）
 gpu = ["onnxruntime-gpu>=1.16.0"]            # LaMa 系列 + GPU 加速（与 onnx 二选一）
 manga = ["torch>=2.0.0"]                     # manga_inpaintor 后端（PyTorch JIT）

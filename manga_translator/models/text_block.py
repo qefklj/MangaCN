@@ -29,6 +29,7 @@ STAGE_APPROVED = "approved"  # 校对通过，待嵌字
 STAGE_AWAITING_EXTRACT_REVIEW = "awaiting_extract_review"  # 提取后暂停
 STAGE_AWAITING_EMBED_REVIEW = "awaiting_embed_review"      # 嵌字后暂停
 STAGE_CANCELLED = "cancelled"                              # 已取消
+STAGE_FAILED = "failed"                                    # 嵌字/流水线失败（V1.17.6）
 
 # 支持的图片扩展名
 SUPPORTED_IMAGE_EXTS = frozenset({".jpg", ".jpeg", ".png", ".webp", ".bmp"})

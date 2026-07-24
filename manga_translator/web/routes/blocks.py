@@ -284,6 +284,8 @@ def reembed_block(
         # V1.16：解析描边参数与无字版项目，与 _run_embed 保持一致
         stroke_width, stroke_color = _resolve_stroke_params(None)
         reference_project = _load_reference_project(proj)
+        # V1.17.8：从配置读取 bbox 扩边比例
+        app_cfg = load_config()
         out_path = embed_block(
             proj,
             block_id,
@@ -295,6 +297,7 @@ def reembed_block(
             reference_project=reference_project,
             stroke_width=stroke_width,
             stroke_color=stroke_color,
+            expand_ratio=app_cfg.inpainter_expand_ratio,
         )
         block.status = STATUS_REVIEWED  # 标记为已嵌字
         save_project(proj, leaf_path)

@@ -8,12 +8,14 @@
 
 // 可变状态对象：所有原 let 变量集中于此，通过 state.xxx 访问
 export const state = {
-    pollTimer: null,                // 轮询定时器
+    pollTimer: null,                // 轮询定时器（V1.17.11 后仅保留向后兼容，实际由 eventSource 接管）
+    eventSource: null,              // V1.17.11：SSE 连接，替代 pollTimer 实时推送任务状态
     homePagePollTimer: null,        // V1.1.2 Task 10：首页轻量轮询定时器
     homePageEventsBound: false,     // V1.1.2 Task 10：initHomePageTree 事件去重标记
     currentLeaf: null,              // 当前项目叶节点
     currentImagePath: null,         // V1.1 Task 21/23：当前打开的图片路径
     lastPollTaskStatus: null,       // V1.16.6：记录上次轮询的 task_status
+    currentStage: null,             // V1.17.7：当前 project.stage，用于判断 force_rerun
     _pauseBeepAudioCtx: null,       // V1.16.8：暂停提示音 AudioContext
     bboxEditor: null,               // bbox 编辑器实例
     ocrReview: null,                // OCR 校对实例
@@ -22,7 +24,8 @@ export const state = {
     _pendingDeleteRootPath: null,   // 待删除根目录路径
     projectTree: null,              // 首页项目树实例
     currentBatchId: null,           // 当前批量任务 ID
-    batchPollTimer: null,           // 批量轮询定时器
+    batchPollTimer: null,           // 批量轮询定时器（V1.17.11 后保留向后兼容，实际由 batchEventSource 接管）
+    batchEventSource: null,         // V1.17.11：批量 SSE 连接
     cachedPipelineConfig: null,     // 缓存的 PipelineConfig
     embedAdjuster: null,            // 嵌字调整器实例
 };

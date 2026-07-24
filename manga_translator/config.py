@@ -31,7 +31,8 @@ from .models.project import DEFAULT_CONTEXT_SIZE, DEFAULT_OLLAMA_URL
 INPAINTER_WHITE = "white"
 INPAINTER_LAMA_MPE = "lama_mpe"
 INPAINTER_LAMA_LARGE = "lama_large"
-INPAINTER_OPTIONS = (INPAINTER_WHITE, INPAINTER_LAMA_MPE, INPAINTER_LAMA_LARGE)
+INPAINTER_BIG_LAMA_MANGA = "big_lama_manga"
+INPAINTER_OPTIONS = (INPAINTER_WHITE, INPAINTER_LAMA_MPE, INPAINTER_LAMA_LARGE, INPAINTER_BIG_LAMA_MANGA)
 
 # 输出格式
 OUTPUT_FORMAT_KEEP = "keep"
@@ -137,6 +138,14 @@ class AppConfig:
     # Phase 3.1：Web 工作台独立运行模式新增字段
     inpainter_name: str = INPAINTER_WHITE  # 默认修复后端（Web 工作台使用，与 CLI 的 inpainter 字段并行）
     orientation_override: str | None = None  # 排版方向覆盖（None/auto/vertical/horizontal）
+    # V1.17.8：LaMa 后端 bbox 向外扩展比例（提供上下文，0.03=3%）
+    # 原 0.1（10%）导致嵌字后修复区域明显大于实际文字框，降到 0.03 既保留
+    # 上下文又避免「背景过大」；前端设置页可调
+    inpainter_expand_ratio: float = 0.03
+    # V1.17.10：是否保留无字版中间产物（整图修复后、嵌字前的干净底图）
+    # True 时保存到导出目录的 clean/ 子目录，供用户检查修复质量或单独使用
+    # False 时仅在内存中处理，不落盘
+    keep_clean_image: bool = False
 
     # V1.16：嵌字描边配置（黑白双层效果，无字版模式下尤其有用）
     # embed_stroke_width 默认 0 不描边，向后兼容旧调用方；

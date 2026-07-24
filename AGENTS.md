@@ -1,5 +1,6 @@
 # AGENTS.md
 
+可视情况选择pwsh7或bash7作为默认shell。
 ## 项目结构（manga_translator 包布局）
 
 ```

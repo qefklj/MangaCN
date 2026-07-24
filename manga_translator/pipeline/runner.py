@@ -77,6 +77,14 @@ def run_full_pipeline(
     # stroke_width 默认 0 不描边；stroke_color 默认白色，构成「黑字白边」双层效果
     stroke_width: int = 0,
     stroke_color: tuple[int, int, int] = (255, 255, 255),
+    # V1.17.7 新增：工作流完成后点「重新开始」时强制重做勾选阶段
+    # True 时对 stage_switches 中 enabled 的阶段传 force=True 给 translate/embed，
+    # 绕过「stage=embedded 跳过」等已完成判断，实现按勾选阶段重新执行
+    force_rerun: bool = False,
+    # V1.17.8 新增：LaMa bbox 扩边比例，透传给 embed()
+    expand_ratio: float = 0.03,
+    # V1.17.10 新增：是否保存无字版中间产物，透传给 embed()
+    keep_clean_image: bool = False,
 ) -> Project:
     """对单个叶子文件夹执行全流程：提取 → 翻译 → 嵌字 → 导出。
 
@@ -200,12 +208,16 @@ def run_full_pipeline(
     # translate 被禁用时保留 translation 为空（不自动用原文填充），
     # embed 阶段遇到空翻译块因 status != STATUS_TRANSLATED 自然跳过
     if _stage_enabled(STAGE_KEY_TRANSLATE):
-        if project is not None and (
-            project.stage == ""
-            or project.stage == "extracted"
-            or project.stage == STAGE_AWAITING_EXTRACT_REVIEW
-            or _has_pending_translation(project)
-        ):
+        # V1.17.7：force_rerun 时强制重新翻译（传 force=True），绕过 stage 判断
+        should_translate = project is not None and (
+            force_rerun or (
+                project.stage == ""
+                or project.stage == "extracted"
+                or project.stage == STAGE_AWAITING_EXTRACT_REVIEW
+                or _has_pending_translation(project)
+            )
+        )
+        if should_translate:
             logger.info("=== 阶段2：翻译 %s ===", leaf_folder)
             try:
                 project = translate(
@@ -216,6 +228,7 @@ def run_full_pipeline(
                     translator=translator,
                     progress=progress,
                     config=config,
+                    force=force_rerun,
                 )
             except PipelineCancelled:
                 project.stage = STAGE_CANCELLED
@@ -244,10 +257,14 @@ def run_full_pipeline(
     # 阶段3：嵌字
     # embed 被禁用时不生成导出图，project.stage 保持在翻译后状态
     if _stage_enabled(STAGE_KEY_EMBED):
-        if project is not None and (
-            project.stage not in ("embedded", STAGE_AWAITING_EMBED_REVIEW)
-            or _has_pending_embedding(project)
-        ):
+        # V1.17.7：force_rerun 时强制重新嵌字（传 force=True），绕过 stage=embedded 跳过判断
+        should_embed = project is not None and (
+            force_rerun or (
+                project.stage not in ("embedded", STAGE_AWAITING_EMBED_REVIEW)
+                or _has_pending_embedding(project)
+            )
+        )
+        if should_embed:
             logger.info("=== 阶段3：嵌字 %s ===", leaf_folder)
             # V1.16：加载无字版项目（若 project.reference_project_path 已配置）
             # 无字版模式下 embed() 自动跳过 inpaint 与 _extract_text_color，
@@ -268,6 +285,12 @@ def run_full_pipeline(
                     stroke_width=stroke_width,
                     stroke_color=stroke_color,
                     export_cfg=config,
+                    # V1.17.7：force_rerun 时传 force=True 重新嵌字已 embedded 的块，
+                    # 并传 rename_on_conflict=True 保护已有导出文件不被覆盖
+                    force=force_rerun,
+                    rename_on_conflict=force_rerun,
+                    expand_ratio=expand_ratio,
+                    keep_clean_image=keep_clean_image,
                 )
             except PipelineCancelled:
                 project.stage = STAGE_CANCELLED
@@ -389,6 +412,10 @@ def run_batch(
     output_format: str = "keep",
     # Task 5 新增：多翻译后端配置
     config: AppConfig | None = None,
+    # V1.17.8 新增：LaMa bbox 扩边比例，透传给 run_full_pipeline
+    expand_ratio: float = 0.03,
+    # V1.17.10 新增：是否保存无字版中间产物，透传给 run_full_pipeline
+    keep_clean_image: bool = False,
 ) -> list[Project]:
     """递归发现所有叶子文件夹，批量执行全流程。
 
@@ -448,6 +475,8 @@ def run_batch(
                 optimizer=optimizer,
                 output_format=output_format,
                 config=config,
+                expand_ratio=expand_ratio,
+                keep_clean_image=keep_clean_image,
             )
             projects.append(project)
         # 批处理循环：单个叶子失败不中断其他叶子，但限制捕获范围避免吞掉

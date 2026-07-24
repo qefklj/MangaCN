@@ -7,12 +7,13 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from PIL import Image
 
 from manga_translator.core.inpainter import (
+    NAME_BIG_LAMA_MANGA,
     NAME_LAMA_LARGE,
     NAME_LAMA_MPE,
     NAME_WHITE,
@@ -49,16 +50,34 @@ def test_expand_bbox_clamp_to_boundary():
 
 
 def test_white_fill_basic():
-    """纯白填充应将指定区域变为白色。"""
+    """V1.17.9：填充色应与 bbox 外围背景色一致（黑色背景→黑色填充）。"""
     img = Image.new("RGB", (100, 100), (0, 0, 0))
     inpainter = WhiteFillInpainter()
     assert inpainter.name == "white"
 
     result = inpainter.fill(img, (20, 30, 80, 70))
     center_pixel = result.getpixel((50, 50))
-    assert center_pixel == (255, 255, 255)
+    # 背景为黑色，填充色应为黑色（中位数）
+    assert center_pixel == (0, 0, 0)
     outside_pixel = result.getpixel((5, 5))
     assert outside_pixel == (0, 0, 0)
+
+
+def test_white_fill_detects_gray_background():
+    """V1.17.9：灰色背景应填充灰色（适配漫画灰底）。"""
+    gray = (224, 224, 224)
+    img = Image.new("RGB", (100, 100), gray)
+    inpainter = WhiteFillInpainter()
+    result = inpainter.fill(img, (20, 30, 80, 70))
+    assert result.getpixel((50, 50)) == gray
+
+
+def test_white_fill_detects_white_background():
+    """V1.17.9：白色背景应填充白色。"""
+    img = Image.new("RGB", (100, 100), (255, 255, 255))
+    inpainter = WhiteFillInpainter()
+    result = inpainter.fill(img, (20, 30, 80, 70))
+    assert result.getpixel((50, 50)) == (255, 255, 255)
 
 
 def test_white_fill_does_not_modify_original():
@@ -71,20 +90,22 @@ def test_white_fill_does_not_modify_original():
 
 
 def test_white_fill_clamp_out_of_bounds():
-    """bbox 越界时自动 clamp。"""
+    """bbox 越界覆盖整图时无外围像素，回退到白色。"""
     img = Image.new("RGB", (100, 100), (0, 0, 0))
     inpainter = WhiteFillInpainter()
     result = inpainter.fill(img, (-10, -10, 200, 200))
+    # bbox 覆盖整图，无外围环带像素，回退到白色
     assert result.getpixel((50, 50)) == (255, 255, 255)
 
 
 def test_white_fill_handles_rgba():
-    """RGBA 模式应转为 RGB 后处理。"""
+    """RGBA 模式应转为 RGB 后处理，填充色与背景一致。"""
     img = Image.new("RGBA", (100, 100), (0, 0, 0, 255))
     inpainter = WhiteFillInpainter()
     result = inpainter.fill(img, (20, 20, 80, 80))
     assert result.mode == "RGB"
-    assert result.getpixel((50, 50)) == (255, 255, 255)
+    # 背景为黑色，填充色应为黑色
+    assert result.getpixel((50, 50)) == (0, 0, 0)
 
 
 # ---------- 工厂：基础 ----------
@@ -114,18 +135,20 @@ def test_create_inpainter_unknown():
 
 
 def test_available_backends_phase2():
-    """三个后端全部可用。"""
+    """四个后端全部可用。"""
     backends = available_backends()
     assert NAME_WHITE in backends
     assert NAME_LAMA_MPE in backends
     assert NAME_LAMA_LARGE in backends
-    assert len(backends) == 3
+    assert NAME_BIG_LAMA_MANGA in backends
+    assert len(backends) == 4
 
 
 def test_is_supported():
     assert is_supported(NAME_WHITE)
     assert is_supported(NAME_LAMA_MPE)
     assert is_supported(NAME_LAMA_LARGE)
+    assert is_supported(NAME_BIG_LAMA_MANGA)
     assert not is_supported("nonexistent")
 
 
@@ -148,7 +171,7 @@ def test_backends_registry_uses_lazy_factory_functions():
 
 
 def test_import_factory_does_not_load_optional_submodules():
-    """import factory 时不触发 lama_mpe / lama_large 子模块加载。
+    """import factory 时不触发 lama_mpe / lama_large / big_lama_manga 子模块加载。
 
     使用 subprocess 启动全新 Python 进程验证，避免测试间 sys.modules 状态污染。
     """
@@ -160,6 +183,7 @@ def test_import_factory_does_not_load_optional_submodules():
         "submodules = ["
         "'manga_translator.core.inpainter.lama_mpe', "
         "'manga_translator.core.inpainter.lama_large', "
+        "'manga_translator.core.inpainter.big_lama_manga', "
         "]; "
         "missing = [m for m in submodules if m in sys.modules]; "
         "assert not missing, f'不应加载的子模块: {missing}'; "
@@ -210,4 +234,58 @@ def test_create_inpainter_passes_kwargs_to_lama_large():
     assert result._wrapped is fake_instance
 
 
+def test_create_inpainter_passes_kwargs_to_big_lama_manga():
+    """create_inpainter 应将 kwargs 透传给 BigLamaMangaInpainter 构造函数。"""
+    fake_instance = object()
+    with patch("manga_translator.core.inpainter.big_lama_manga.BigLamaMangaInpainter") as mock_cls:
+        mock_cls.return_value = fake_instance
+        result = create_inpainter(
+            NAME_BIG_LAMA_MANGA,
+            models_dir=Path("/tmp/models"),
+            device="cpu",
+        )
+    mock_cls.assert_called_once_with(models_dir=Path("/tmp/models"), device="cpu")
+    from manga_translator.core.inpainter.factory import _InpainterWithFallback
+    assert isinstance(result, _InpainterWithFallback)
+    assert result._wrapped is fake_instance
+
+
 # ---------- fallback 包装器 ----------
+
+
+def test_fallback_fill_many_delegates_to_wrapped():
+    """_InpainterWithFallback.fill_many 应委托给被包装后端的 fill_many。"""
+    from manga_translator.core.inpainter.factory import _InpainterWithFallback
+
+    mock_wrapped = MagicMock()
+    expected = Image.new("RGB", (10, 10))
+    mock_wrapped.fill_many.return_value = expected
+    wrapper = _InpainterWithFallback(mock_wrapped, "lama_large")
+
+    img = Image.new("RGB", (10, 10))
+    bboxes = [(1, 1, 5, 5)]
+    result = wrapper.fill_many(img, bboxes)
+
+    mock_wrapped.fill_many.assert_called_once_with(img, bboxes)
+    assert result is expected
+
+
+def test_fallback_fill_many_falls_back_to_white_on_model_download_error():
+    """_InpainterWithFallback.fill_many 模型下载失败时应回退到 white。"""
+    from manga_translator.core.inpainter.factory import _InpainterWithFallback
+    from manga_translator.exceptions import ModelDownloadError
+
+    mock_wrapped = MagicMock()
+    mock_wrapped.fill_many.side_effect = ModelDownloadError("download failed")
+    wrapper = _InpainterWithFallback(mock_wrapped, "lama_large")
+
+    img = Image.new("RGB", (50, 50), (100, 100, 100))
+    bboxes = [(10, 10, 30, 30)]
+    result = wrapper.fill_many(img, bboxes)
+
+    # 回退后应调用 white 的 fill_many，返回有效图像
+    assert result.size == (50, 50)
+    # 后续调用直接走 fallback，不再调用 wrapped
+    mock_wrapped.fill_many.reset_mock()
+    wrapper.fill_many(img, bboxes)
+    mock_wrapped.fill_many.assert_not_called()

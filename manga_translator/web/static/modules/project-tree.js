@@ -483,11 +483,15 @@ export async function startBatch(enabledStages) {
     }
     const data = await resp.json();
     showToast(`批量任务已启动：共 ${data.total} 项`, 'success');
-    startBatchPolling(data.batch_id, data.total);
+    subscribeBatchEvents(data.batch_id, data.total);
 }
 
-// 启动批量进度轮询：每 2 秒拉一次进度，全部终态时停止
-export function startBatchPolling(batchId, total) {
+// V1.17.11：批量任务 SSE 订阅，替代 setInterval 2s 短轮询。
+// 服务端 /api/projects/batch/{id}/events 推送 BatchStatus 全量快照，
+// 终态（done+failed>=total）时服务端推一次终态快照后退出，前端收到后 close。
+// 错误事件（batch not found）由服务端发 `event: error`，前端 onmessage 不接收，
+// 故额外监听 onerror 兜底清理状态。
+export function subscribeBatchEvents(batchId, total) {
     state.currentBatchId = batchId;
     const container = document.getElementById('batch-progress-container');
     const fill = document.getElementById('batch-progress-fill');
@@ -499,55 +503,79 @@ export function startBatchPolling(batchId, total) {
     text.textContent = `0/${total} 完成`;
     if (failedEl) failedEl.hidden = true;
 
-    if (state.batchPollTimer) clearInterval(state.batchPollTimer);
+    // 关闭旧连接（如重复启动批量）
+    if (state.batchEventSource) {
+        state.batchEventSource.close();
+        state.batchEventSource = null;
+    }
+    // 向后兼容：E2E 测试若检查 state.batchPollTimer，仍判定为「在监听」
+    state.batchPollTimer = 'sse';
 
-    const poll = async () => {
-        let resp;
+    const es = new EventSource(`/api/projects/batch/${batchId}/events`);
+    es.onmessage = (ev) => {
         try {
-            resp = await fetch(`/api/projects/batch/${batchId}/progress`);
+            const status = JSON.parse(ev.data);
+            handleBatchStatus(status, total, { container, fill, text, failedEl, batchId });
         } catch (err) {
-            console.error('批量进度轮询失败:', err);
-            return;
-        }
-        if (resp.status === 404) {
-            clearInterval(state.batchPollTimer);
-            state.batchPollTimer = null;
-            state.currentBatchId = null;
-            container.hidden = true;
-            showToast('批量任务不存在或已过期', 'error');
-            return;
-        }
-        if (!resp.ok) return;
-        const status = await resp.json();
-        const completed = status.done + status.failed;
-        const pct = total > 0 ? (completed / total * 100) : 0;
-        fill.style.width = pct + '%';
-        text.textContent = `${completed}/${total} 完成（运行 ${status.running} / 排队 ${status.pending}）`;
-        if (failedEl) {
-            if (status.failed > 0) {
-                failedEl.hidden = false;
-                failedEl.textContent = `失败 ${status.failed} 项`;
-            } else {
-                failedEl.hidden = true;
-            }
-        }
-
-        if (completed >= total) {
-            clearInterval(state.batchPollTimer);
-            state.batchPollTimer = null;
-            const msg = `批量任务完成：成功 ${status.done}，失败 ${status.failed}`;
-            showToast(msg, status.failed > 0 ? 'error' : 'success');
-            // V1.17.9：批量全部完成时播放叮咚提示音
-            playPauseBeep();
-            state.currentBatchId = null;
-            // 完成后刷新树以反映新 stage 状态（保留当前检索词）
-            const searchInput = document.getElementById('project-search');
-            reloadTree(searchInput ? searchInput.value.trim() : '');
+            console.error('批量 SSE 数据解析失败:', err);
         }
     };
+    es.onerror = () => {
+        // 服务端退出后 EventSource 会反复重连，主动 close 避免空转。
+        // 重连场景由用户手动重新发起批量任务覆盖（批量任务终态后不会复活）。
+        // 若批量尚未终态但连接异常断开，简单退化为停止监听；
+        // 用户可刷新页面或重新发起批量任务恢复观察。
+        if (state.batchEventSource === es) {
+            state.batchEventSource.close();
+            state.batchEventSource = null;
+            state.batchPollTimer = null;
+        }
+    };
+    state.batchEventSource = es;
+}
 
-    poll();  // 立即首次轮询
-    state.batchPollTimer = setInterval(poll, 2000);
+// 取消批量 SSE 订阅
+export function unsubscribeBatchEvents() {
+    if (state.batchEventSource) {
+        state.batchEventSource.close();
+        state.batchEventSource = null;
+    }
+    state.batchPollTimer = null;
+    state.currentBatchId = null;
+}
+
+// 处理批量状态快照（从原 startBatchPolling 的 poll 函数抽取）
+function handleBatchStatus(status, total, ui) {
+    const { container, fill, text, failedEl, batchId } = ui;
+    const completed = status.done + status.failed;
+    const pct = total > 0 ? (completed / total * 100) : 0;
+    fill.style.width = pct + '%';
+    text.textContent = `${completed}/${total} 完成（运行 ${status.running} / 排队 ${status.pending}）`;
+    if (failedEl) {
+        if (status.failed > 0) {
+            failedEl.hidden = false;
+            failedEl.textContent = `失败 ${status.failed} 项`;
+        } else {
+            failedEl.hidden = true;
+        }
+    }
+
+    if (completed >= total) {
+        // 终态：关闭 SSE 连接，避免服务端退出后 onerror 空转重连
+        if (state.batchEventSource) {
+            state.batchEventSource.close();
+            state.batchEventSource = null;
+        }
+        state.batchPollTimer = null;
+        const msg = `批量任务完成：成功 ${status.done}，失败 ${status.failed}`;
+        showToast(msg, status.failed > 0 ? 'error' : 'success');
+        // V1.17.9：批量全部完成时播放叮咚提示音
+        playPauseBeep();
+        state.currentBatchId = null;
+        // 完成后刷新树以反映新 stage 状态（保留当前检索词）
+        const searchInput = document.getElementById('project-search');
+        reloadTree(searchInput ? searchInput.value.trim() : '');
+    }
 }
 
 // 取消批量任务
@@ -566,6 +594,8 @@ export async function cancelBatch() {
         return;
     }
     showToast('已发送取消信号', 'success');
+    // V1.17.11：取消后关闭 SSE 监听，避免服务端退出后 onerror 空转重连
+    unsubscribeBatchEvents();
 }
 
 // === 首页目录树初始化 ===

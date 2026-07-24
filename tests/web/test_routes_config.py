@@ -786,3 +786,74 @@ def test_config_test_font_catches_specific_exceptions_not_bare_exception():
     source = inspect.getsource(config.test_font)
     assert "except Exception" not in source, \
         "test_font 不应使用 except Exception，应改为具体异常类型"
+
+
+# ---- V1.17.6：CUDA 环境诊断 API + 可视化面板 ----
+
+
+def test_cuda_check_returns_python_path(client):
+    """GET /api/config/cuda-check 返回当前 Python 路径。"""
+    resp = client.get("/api/config/cuda-check")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert "python_path" in data
+    assert data["python_path"]
+
+
+def test_cuda_check_detects_cuda_provider(client):
+    """onnxruntime 含 CUDAExecutionProvider 时 cuda_available 为 True。"""
+    mock_ort = MagicMock()
+    mock_ort.__version__ = "1.23.2"
+    mock_ort.get_available_providers.return_value = [
+        "CUDAExecutionProvider",
+        "CPUExecutionProvider",
+    ]
+
+    with patch.dict("sys.modules", {"onnxruntime": mock_ort}):
+        resp = client.get("/api/config/cuda-check")
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["onnxruntime_version"] == "1.23.2"
+    assert "CUDAExecutionProvider" in data["providers"]
+    assert data["cuda_available"] is True
+    assert data["error"] is None
+
+
+def test_cuda_check_without_cuda_provider(client):
+    """onnxruntime 不含 CUDAExecutionProvider 时 cuda_available 为 False。"""
+    mock_ort = MagicMock()
+    mock_ort.__version__ = "1.20.0"
+    mock_ort.get_available_providers.return_value = ["CPUExecutionProvider"]
+
+    with patch.dict("sys.modules", {"onnxruntime": mock_ort}):
+        resp = client.get("/api/config/cuda-check")
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["cuda_available"] is False
+    assert "CUDAExecutionProvider" not in data["providers"]
+
+
+def test_cuda_check_onnxruntime_not_installed(client):
+    """未安装 onnxruntime 时返回 error 且 version 为 None。"""
+    with patch.dict("sys.modules", {"onnxruntime": None}):
+        resp = client.get("/api/config/cuda-check")
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["onnxruntime_version"] is None
+    assert data["cuda_available"] is False
+    assert data["error"] is not None
+
+
+def test_settings_page_has_cuda_diagnostic_panel(client):
+    """GET /settings 渲染的 HTML 含 CUDA 诊断面板元素。"""
+    resp = client.get("/settings")
+    assert resp.status_code == 200
+    html = resp.text
+    assert 'id="cuda-check-btn"' in html
+    assert 'id="cuda-diagnostic-panel"' in html
+    assert 'id="cuda-status-banner"' in html
+    assert 'id="cuda-providers"' in html
+    assert "检测 CUDA 环境" in html

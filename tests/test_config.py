@@ -112,7 +112,8 @@ def test_app_config_loads_phase2_fields_from_toml(tmp_path: Path):
 def test_inpainter_options_includes_lama_mpe():
     from manga_translator.config import INPAINTER_OPTIONS, INPAINTER_LAMA_MPE
     assert INPAINTER_LAMA_MPE in INPAINTER_OPTIONS
-    assert len(INPAINTER_OPTIONS) == 3
+    # V1.17.9：新增 big_lama_manga 后端，共 4 个
+    assert len(INPAINTER_OPTIONS) == 4
 
 
 def test_output_format_options_complete():

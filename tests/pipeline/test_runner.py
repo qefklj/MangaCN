@@ -1,6 +1,8 @@
 """S1-5 Task 2：runner.py 异常处理结构验证测试。"""
 
 import inspect
+from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 from manga_translator.pipeline import runner
 
@@ -31,3 +33,126 @@ def test_runner_batch_loop_catches_specific_exceptions():
     # run_batch 内不应有 except Exception（吞异常应改具体类型）
     assert "except Exception" not in source, \
         "run_batch 不应使用 except Exception 吞异常，应改为具体类型"
+
+
+# ---- V1.17.7：force_rerun 强制重做勾选阶段 ----
+
+
+def test_runner_force_rerun_calls_embed_with_force_when_stage_embedded(tmp_path: Path):
+    """V1.17.7：force_rerun=True 且 stage=embedded 时，embed 应被调用且 force=True。
+
+    验证「重新开始」场景：项目已完成嵌字（stage=embedded），用户勾选嵌字阶段
+    点「重新开始」，runner 不应跳过 embed，而应调用 embed(force=True)。
+    """
+    from manga_translator.models.project import ImageRecord, Project
+    from manga_translator.models.text_block import (
+        ORIENTATION_HORIZONTAL,
+        STATUS_EMBEDDED,
+        TextBlock,
+    )
+    from manga_translator.models.stage import StageSwitch
+    from manga_translator.pipeline.runner import STAGE_KEY_EMBED
+
+    # 构造已完成嵌字的项目
+    img_path = tmp_path / "page_001.jpg"
+    from PIL import Image
+    Image.new("RGB", (200, 300), (255, 255, 255)).save(img_path, "JPEG")
+
+    block = TextBlock(
+        id="blk_000_000",
+        image_path="page_001.jpg",
+        bbox=(20, 30, 120, 90),
+        text="こんにちは",
+        translation="你好",
+        orientation=ORIENTATION_HORIZONTAL,
+        status=STATUS_EMBEDDED,
+    )
+    img_record = ImageRecord(path="page_001.jpg", width=200, height=300, blocks=[block])
+    project = Project(
+        root_path=str(tmp_path),
+        stage="embedded",
+        images=[img_record],
+    )
+    # save_project 让 runner resume=True 时能加载
+    from manga_translator.storage.project_store import save_project
+    save_project(project, tmp_path)
+
+    # 仅启用 embed 阶段
+    stage_switches = {STAGE_KEY_EMBED: StageSwitch(enabled=True, pause_after=False)}
+
+    # mock embed 函数，验证 force=True 被传入
+    mock_embed = MagicMock(return_value=project)
+
+    with patch.object(runner, "embed", mock_embed), \
+         patch.object(runner, "extract", MagicMock()), \
+         patch.object(runner, "translate", MagicMock()):
+        runner.run_full_pipeline(
+            tmp_path,
+            ollama_url="http://localhost:11434",
+            model="test",
+            context_size=4096,
+            font_path="dummy.ttf",
+            resume=True,
+            stage_switches=stage_switches,
+            force_rerun=True,
+        )
+
+    # embed 被调用，且 force=True
+    mock_embed.assert_called_once()
+    call_kwargs = mock_embed.call_args
+    assert call_kwargs.kwargs.get("force") is True
+    assert call_kwargs.kwargs.get("rename_on_conflict") is True
+
+
+def test_runner_without_force_rerun_skips_embed_when_stage_embedded(tmp_path: Path):
+    """V1.17.7：force_rerun=False 且 stage=embedded 时，embed 应被跳过（保持原行为）。"""
+    from manga_translator.models.project import ImageRecord, Project
+    from manga_translator.models.text_block import (
+        ORIENTATION_HORIZONTAL,
+        STATUS_EMBEDDED,
+        TextBlock,
+    )
+    from manga_translator.models.stage import StageSwitch
+    from manga_translator.pipeline.runner import STAGE_KEY_EMBED
+
+    img_path = tmp_path / "page_001.jpg"
+    from PIL import Image
+    Image.new("RGB", (200, 300), (255, 255, 255)).save(img_path, "JPEG")
+
+    block = TextBlock(
+        id="blk_000_000",
+        image_path="page_001.jpg",
+        bbox=(20, 30, 120, 90),
+        text="こんにちは",
+        translation="你好",
+        orientation=ORIENTATION_HORIZONTAL,
+        status=STATUS_EMBEDDED,
+    )
+    img_record = ImageRecord(path="page_001.jpg", width=200, height=300, blocks=[block])
+    project = Project(
+        root_path=str(tmp_path),
+        stage="embedded",
+        images=[img_record],
+    )
+    from manga_translator.storage.project_store import save_project
+    save_project(project, tmp_path)
+
+    stage_switches = {STAGE_KEY_EMBED: StageSwitch(enabled=True, pause_after=False)}
+    mock_embed = MagicMock(return_value=project)
+
+    with patch.object(runner, "embed", mock_embed), \
+         patch.object(runner, "extract", MagicMock()), \
+         patch.object(runner, "translate", MagicMock()):
+        runner.run_full_pipeline(
+            tmp_path,
+            ollama_url="http://localhost:11434",
+            model="test",
+            context_size=4096,
+            font_path="dummy.ttf",
+            resume=True,
+            stage_switches=stage_switches,
+            force_rerun=False,
+        )
+
+    # embed 不应被调用（stage=embedded 且无 pending，跳过）
+    mock_embed.assert_not_called()

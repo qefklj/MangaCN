@@ -79,9 +79,10 @@
         <div class="form-row">
             <label for="cfg-inpainter">修复后端</label>
             <select id="cfg-inpainter" data-field="inpainter_name">
-                <option value="white">white（快速纯色填充）</option>
+                <option value="white">white（背景色检测填充）</option>
                 <option value="lama_mpe">lama_mpe（LaMa fp32 模型）</option>
                 <option value="lama_large">lama_large（LaMa 大模型）</option>
+                <option value="big_lama_manga">big_lama_manga（漫画特化 LaMa，需 torch）</option>
             </select>
         </div>
         <div class="form-row">
@@ -91,6 +92,43 @@
                 <option value="cuda">cuda（GPU）</option>
                 <option value="cpu">cpu（CPU）</option>
             </select>
+            <button type="button" id="cuda-check-btn" class="ghost-button">检测 CUDA 环境</button>
+        </div>
+        <!-- V1.17.6：CUDA 环境诊断可视化面板 -->
+        <div id="cuda-diagnostic-panel" class="cuda-diagnostic-panel" style="display:none;">
+            <div id="cuda-status-banner" class="cuda-status-banner"></div>
+            <div class="cuda-diag-row">
+                <span class="cuda-diag-label">Python 路径</span>
+                <code id="cuda-python-path" class="cuda-diag-value"></code>
+            </div>
+            <div class="cuda-diag-row">
+                <span class="cuda-diag-label">onnxruntime</span>
+                <span id="cuda-ort-version" class="cuda-diag-value"></span>
+            </div>
+            <div class="cuda-diag-row">
+                <span class="cuda-diag-label">Providers</span>
+                <div id="cuda-providers" class="cuda-provider-chips"></div>
+            </div>
+            <div class="cuda-diag-row" id="cuda-gpu-row" style="display:none;">
+                <span class="cuda-diag-label">GPU</span>
+                <span id="cuda-gpu-name" class="cuda-diag-value"></span>
+            </div>
+            <div class="cuda-diag-row" id="cuda-torch-row" style="display:none;">
+                <span class="cuda-diag-label">torch.cuda</span>
+                <span id="cuda-torch-status" class="cuda-diag-value"></span>
+            </div>
+            <div class="cuda-diag-hint" id="cuda-diag-hint"></div>
+        </div>
+        <div class="form-row">
+            <label for="cfg-expand-ratio">修复扩边比例</label>
+            <input type="number" id="cfg-expand-ratio" data-field="inpainter_expand_ratio"
+                   min="0" max="0.5" step="0.01" value="0.03" style="min-width: 120px;">
+            <span class="form-hint">LaMa bbox 向外扩展比例（0~0.5，默认 0.03=3%）</span>
+        </div>
+        <div class="form-row">
+            <label for="cfg-keep-clean">保留无字版</label>
+            <input type="checkbox" id="cfg-keep-clean" data-field="keep_clean_image">
+            <span class="form-hint">勾选后嵌字时保存无字版底图到导出目录 clean/ 子目录</span>
         </div>
         <div class="form-row">
             <label for="cfg-output-format">输出图片格式</label>
@@ -201,6 +239,116 @@ function initBackendConfig() {
     }
     // V1.17：模型下拉选择器初始化
     initOllamaModelDropdown();
+    // V1.17.6：CUDA 环境诊断按钮初始化
+    initCudaCheck();
+}
+
+/**
+ * V1.17.6：CUDA 环境诊断可视化面板。
+ * 点击「检测 CUDA 环境」按钮拉取 /api/config/cuda-check，渲染诊断面板：
+ * - 状态横幅（绿色=CUDA 可用 / 红色=不可用）
+ * - Python 路径（用于对比 Web 服务与安装包的环境是否一致）
+ * - onnxruntime 版本与 providers 徽章（CUDAExecutionProvider 高亮）
+ * - GPU 名称与 torch.cuda 状态
+ * - 针对性提示（环境不一致 / 未安装 / CUDA Toolkit 缺失等）
+ */
+function initCudaCheck() {
+    const btn = document.getElementById('cuda-check-btn');
+    if (!btn) {
+        return;
+    }
+    btn.addEventListener('click', checkCudaEnvironment);
+}
+
+async function checkCudaEnvironment() {
+    const btn = document.getElementById('cuda-check-btn');
+    const panel = document.getElementById('cuda-diagnostic-panel');
+    btn.disabled = true;
+    btn.textContent = '检测中...';
+    panel.style.display = 'block';
+    try {
+        const resp = await fetch('/api/config/cuda-check');
+        const data = await resp.json();
+        renderCudaDiagnostic(data);
+    } catch (err) {
+        renderCudaDiagnosticError(err.message);
+    } finally {
+        btn.disabled = false;
+        btn.textContent = '检测 CUDA 环境';
+    }
+}
+
+function renderCudaDiagnostic(data) {
+    var banner = document.getElementById('cuda-status-banner');
+    var hint = document.getElementById('cuda-diag-hint');
+    var ortVersion = document.getElementById('cuda-ort-version');
+    var providersEl = document.getElementById('cuda-providers');
+
+    // Python 路径
+    document.getElementById('cuda-python-path').textContent = data.python_path || '未知';
+
+    // onnxruntime 版本
+    ortVersion.textContent = data.onnxruntime_version || '未安装';
+
+    // Providers 徽章：CUDAExecutionProvider 绿色高亮，其余灰色
+    providersEl.innerHTML = '';
+    if (data.providers && data.providers.length > 0) {
+        data.providers.forEach(function (p) {
+            var chip = document.createElement('span');
+            chip.className = 'provider-chip' + (p === 'CUDAExecutionProvider' ? ' provider-cuda' : '');
+            chip.textContent = p;
+            providersEl.appendChild(chip);
+        });
+    } else {
+        providersEl.innerHTML = '<span class="cuda-diag-value">无</span>';
+    }
+
+    // GPU 名称
+    var gpuRow = document.getElementById('cuda-gpu-row');
+    if (data.gpu_name) {
+        document.getElementById('cuda-gpu-name').textContent = data.gpu_name;
+        gpuRow.style.display = 'flex';
+    } else {
+        gpuRow.style.display = 'none';
+    }
+
+    // torch.cuda 状态
+    var torchRow = document.getElementById('cuda-torch-row');
+    if (data.torch_cuda_available !== null && data.torch_cuda_available !== undefined) {
+        var torchStatus = document.getElementById('cuda-torch-status');
+        torchStatus.textContent = data.torch_cuda_available ? '可用' : '不可用';
+        torchStatus.className = 'cuda-diag-value ' + (data.torch_cuda_available ? 'cuda-ok' : 'cuda-ng');
+        torchRow.style.display = 'flex';
+    } else {
+        torchRow.style.display = 'none';
+    }
+
+    // 状态横幅与提示
+    if (data.cuda_available) {
+        banner.className = 'cuda-status-banner cuda-banner-ok';
+        banner.textContent = 'CUDA 支持：已检测到 CUDAExecutionProvider，可使用 GPU 加速';
+        hint.textContent = '';
+        hint.style.display = 'none';
+    } else if (data.error) {
+        banner.className = 'cuda-status-banner cuda-banner-ng';
+        banner.textContent = 'CUDA 支持：未安装 onnxruntime，无法使用 GPU 加速';
+        hint.textContent = '请用当前 Web 服务的 Python 执行：pip install onnxruntime-gpu';
+        hint.style.display = 'block';
+    } else {
+        banner.className = 'cuda-status-banner cuda-banner-ng';
+        banner.textContent = 'CUDA 支持：当前 Python 未检测到 CUDAExecutionProvider';
+        hint.innerHTML =
+            '可能原因：Web 服务使用的 Python 与安装 onnxruntime-gpu 的环境不一致。<br>' +
+            '请确认上方 Python 路径与安装 onnxruntime-gpu 的环境一致，并安装 CUDA Toolkit。';
+        hint.style.display = 'block';
+    }
+}
+
+function renderCudaDiagnosticError(message) {
+    var banner = document.getElementById('cuda-status-banner');
+    banner.className = 'cuda-status-banner cuda-banner-ng';
+    banner.textContent = '检测失败：' + message;
+    document.getElementById('cuda-diag-hint').style.display = 'none';
 }
 
 /**

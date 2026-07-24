@@ -6,6 +6,7 @@
 - 等比缩放 + padding（推理前）与还原（推理后）
 - 二值 mask 构造
 - ONNX 会话懒加载
+- Windows 下自动复用 PyTorch 自带的 CUDA/cuDNN DLL
 
 设计原则：本模块不依赖具体后端的权重 URL 或输入尺寸，
 这些由调用方（LaMaMpeInpainter / LaMaLargeInpainter）传入。
@@ -15,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -31,6 +33,37 @@ DEFAULT_INFERENCE_TIMEOUT = 120
 
 # 模型输入默认尺寸（LaMa 系列常用 1024×1024）
 DEFAULT_INPUT_SIZE = (1024, 1024)
+
+# Windows 下 torch/lib DLL 是否已加入搜索路径（进程内只加一次）
+_torch_cuda_dlls_added = False
+
+
+def _ensure_torch_cuda_dlls() -> None:
+    """Windows 下把 PyTorch 自带的 CUDA/cuDNN DLL 目录加入搜索路径。
+
+    背景：onnxruntime-gpu 需要 cudart64_12.dll / cudnn64_9.dll 等，但用户
+    未安装系统级 CUDA Toolkit 时会报 error 126 并回退 CPU。PyTorch 2.6+cu124
+    的 torch/lib 下自带这些 DLL，此函数自动发现并 os.add_dll_directory，
+    让 onnxruntime 能复用，免装系统级 CUDA。
+
+    只在 Windows + 有 torch 时生效；找不到则静默跳过（onnxruntime 会回退 CPU）。
+    进程内只执行一次（_torch_cuda_dlls_added 标志位）。
+    """
+    global _torch_cuda_dlls_added
+    if _torch_cuda_dlls_added or sys.platform != "win32":
+        return
+    _torch_cuda_dlls_added = True
+    try:
+        import torch  # type: ignore[import]
+        torch_lib = Path(torch.__file__).parent / "lib"
+        if torch_lib.is_dir():
+            os.add_dll_directory(str(torch_lib))
+            logger.info("已将 torch/lib 加入 DLL 搜索路径: %s", torch_lib)
+    except ImportError:
+        # 未安装 torch，跳过（onnxruntime 会回退 CPU）
+        pass
+    except (OSError, ValueError) as e:
+        logger.debug("添加 torch/lib DLL 路径失败: %s", e)
 
 
 @dataclass
@@ -253,6 +286,35 @@ def build_mask(
     return mask
 
 
+def build_multi_mask(
+    width: int,
+    height: int,
+    bboxes: list[tuple[int, int, int, int]],
+) -> Image.Image:
+    """构造多 bbox 合并的二值 mask（V1.17.10 整图修复用）。
+
+    所有 bbox 区域填充为白（255），其余为黑（0）。
+    用于整图单次推理：合并多个文字块区域为单个 mask，避免逐块推理。
+
+    Args:
+        width: 图像宽
+        height: 图像高
+        bboxes: 多个 (x1, y1, x2, y2) 待修复区域列表
+
+    Returns:
+        PIL.Image "L" 模式，单通道 0/255
+    """
+    from PIL import ImageDraw
+
+    mask = Image.new("L", (width, height), 0)
+    draw = ImageDraw.Draw(mask)
+    for bbox in bboxes:
+        x1, y1, x2, y2 = bbox
+        if x2 > x1 and y2 > y1:
+            draw.rectangle([x1, y1, x2 - 1, y2 - 1], fill=255)
+    return mask
+
+
 def composite_inpaint(
     original: Image.Image,
     inpainted: Image.Image,
@@ -290,7 +352,12 @@ def create_onnx_session(
     """创建 ONNX Runtime 推理会话。
 
     懒加载 onnxruntime，避免未安装 AI 后端用户被强制安装。
+    Windows 下会自动把 torch/lib 加入 DLL 搜索路径（见 _ensure_torch_cuda_dlls），
+    让 onnxruntime-gpu 能复用 PyTorch 自带的 CUDA/cuDNN DLL，免装系统级 CUDA。
     """
+    # Windows：先把 torch/lib 的 CUDA DLL 加入搜索路径，再创建 session
+    _ensure_torch_cuda_dlls()
+
     try:
         import onnxruntime as ort  # type: ignore[import]
     except ImportError as e:

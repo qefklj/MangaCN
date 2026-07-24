@@ -159,10 +159,12 @@ def test_embed_passes_models_dir_to_inpainter(tmp_path: Path):
             renderer=mock_renderer,
         )
 
+    # V1.17.8：embed 透传 expand_ratio（默认 0.03）给 create_inpainter
     mock_create.assert_called_once_with(
         "white",
         models_dir=Path("/tmp/models"),
         device="cpu",
+        expand_ratio=0.03,
     )
 
 
@@ -332,8 +334,9 @@ def test_embed_marks_blocks_failed_on_inpainter_error(tmp_path: Path):
     project = Project(root_path=str(tmp_path), stage="translated", images=[img_record])
 
     # mock inpainter 抛异常，renderer 正常
+    # V1.17.10：嵌字改为整图修复，调用 fill_many 而非 fill
     mock_inpainter = MagicMock()
-    mock_inpainter.fill.side_effect = lambda image, bbox: (_ for _ in ()).throw(RuntimeError("inpainter boom"))
+    mock_inpainter.fill_many.side_effect = RuntimeError("inpainter boom")
     mock_renderer = MagicMock()
     mock_renderer.render.side_effect = lambda image, *args, **kwargs: image
 
@@ -349,8 +352,201 @@ def test_embed_marks_blocks_failed_on_inpainter_error(tmp_path: Path):
     assert blk.status == STATUS_FAILED
     assert blk.error is not None
     assert "inpainter boom" in blk.error
-    # 但 project.stage 仍推进到 embedded（不阻塞流程）
+    # V1.17.6：全部块嵌字失败时 project.stage 标记为 failed，
+    # 确保前端状态与实际一致（不再误显示绿色"已嵌字"）
+    assert result.stage == "failed"
+
+
+def test_embed_partial_failure_keeps_embedded_stage(tmp_path: Path):
+    """V1.17.6：部分块嵌字失败时 stage 保持 embedded，失败块标记为 failed。
+
+    验证「部分失败」场景：两张图各 1 个块，一张成功一张失败，
+    项目整体已进入嵌字阶段（有成功输出），stage 保持 embedded；
+    失败块为 STATUS_FAILED，用户可在校对界面看到并重试。
+    """
+    from manga_translator.models.project import ImageRecord, Project
+    from manga_translator.models.text_block import (
+        ORIENTATION_HORIZONTAL,
+        STATUS_EMBEDDED,
+        STATUS_FAILED,
+        STATUS_TRANSLATED,
+        TextBlock,
+    )
+    from manga_translator.storage.project_store import save_project
+
+    # 两张测试图
+    img1_path = tmp_path / "page_001.jpg"
+    img2_path = tmp_path / "page_002.jpg"
+    Image.new("RGB", (200, 300), (255, 255, 255)).save(img1_path, "JPEG")
+    Image.new("RGB", (200, 300), (255, 255, 255)).save(img2_path, "JPEG")
+
+    block_ok = TextBlock(
+        id="blk_000_000",
+        image_path="page_001.jpg",
+        bbox=(20, 30, 120, 90),
+        text="こんにちは",
+        translation="你好",
+        orientation=ORIENTATION_HORIZONTAL,
+        status=STATUS_TRANSLATED,
+    )
+    block_fail = TextBlock(
+        id="blk_001_000",
+        image_path="page_002.jpg",
+        bbox=(20, 30, 120, 90),
+        text="ありがとう",
+        translation="谢谢",
+        orientation=ORIENTATION_HORIZONTAL,
+        status=STATUS_TRANSLATED,
+    )
+    project = Project(
+        root_path=str(tmp_path),
+        stage="translated",
+        images=[
+            ImageRecord(path="page_001.jpg", width=200, height=300, blocks=[block_ok]),
+            ImageRecord(path="page_002.jpg", width=200, height=300, blocks=[block_fail]),
+        ],
+    )
+    save_project(project, tmp_path)
+
+    # mock inpainter：第一次调用成功，第二次抛异常
+    # V1.17.10：嵌字改为整图修复，每张图调用一次 fill_many（合并所有 bbox）
+    mock_inpainter = MagicMock()
+    call_count = [0]
+
+    def fill_many_side_effect(image, bboxes):
+        call_count[0] += 1
+        if call_count[0] == 1:
+            return image  # 第一张图成功
+        raise RuntimeError("inpainter boom on second")
+
+    mock_inpainter.fill_many.side_effect = fill_many_side_effect
+    mock_renderer = MagicMock()
+    mock_renderer.render.side_effect = lambda image, *args, **kwargs: image
+
+    with patch.object(
+        _embed_module,
+        "create_inpainter",
+        return_value=mock_inpainter,
+    ):
+        result = embed(project, font_path="dummy.ttf", renderer=mock_renderer)
+
+    # 成功块 embedded，失败块 failed
+    assert result.block_by_id("blk_000_000").status == STATUS_EMBEDDED
+    assert result.block_by_id("blk_001_000").status == STATUS_FAILED
+    # 部分失败时 stage 保持 embedded（有成功输出，用户可重试失败块）
     assert result.stage == "embedded"
+
+
+# ---- V1.17.7：force_rerun 强制重做 + rename_on_conflict 重名自动重命名 ----
+
+
+def test_embed_force_rerun_re_embeds_already_embedded_blocks(
+    tmp_path: Path, available_font_path
+):
+    """V1.17.7：force=True 时已 embedded 的块应重新嵌字。
+
+    验证「重新开始」场景：项目已完成嵌字（stage=embedded），用户勾选嵌字
+    阶段点「重新开始」，force=True 使 embed 重新处理已 embedded 的块。
+    """
+    import pytest
+
+    if available_font_path is None:
+        pytest.skip("无可用 CJK 字体")
+
+    from manga_translator.models.project import ImageRecord, Project
+    from manga_translator.models.text_block import (
+        ORIENTATION_HORIZONTAL,
+        STATUS_EMBEDDED,
+        TextBlock,
+    )
+    from manga_translator.storage.project_store import save_project
+
+    img_path = tmp_path / "page_001.jpg"
+    Image.new("RGB", (300, 400), (255, 255, 255)).save(img_path, "JPEG")
+
+    # 块已 embedded（项目已完成嵌字）
+    block = TextBlock(
+        id="blk_000_000",
+        image_path="page_001.jpg",
+        bbox=(80, 100, 220, 140),
+        text="こんにちは",
+        translation="你好",
+        orientation=ORIENTATION_HORIZONTAL,
+        status=STATUS_EMBEDDED,
+    )
+    img_record = ImageRecord(path="page_001.jpg", width=300, height=400, blocks=[block])
+    project = Project(
+        root_path=str(tmp_path),
+        stage="embedded",
+        images=[img_record],
+    )
+    save_project(project, tmp_path)
+
+    # force=True 重新嵌字已 embedded 的块
+    mock_inpainter = MagicMock()
+    mock_inpainter.fill.side_effect = lambda image, bbox: image
+    mock_renderer = MagicMock()
+    mock_renderer.render.side_effect = lambda image, *args, **kwargs: image
+
+    with patch.object(_embed_module, "create_inpainter", return_value=mock_inpainter):
+        result = embed(project, font_path=available_font_path, force=True)
+
+    # 块重新嵌字成功
+    assert result.block_by_id("blk_000_000").status == STATUS_EMBEDDED
+    assert result.stage == "embedded"
+
+
+def test_embed_rename_on_conflict_generates_sequential_filename(tmp_path: Path):
+    """V1.17.7：rename_on_conflict=True 时重名文件自动加序号后缀。
+
+    验证重新嵌字场景：导出目录已有 page_001.jpg，重新嵌字应生成 page_001_1.jpg
+    而非覆盖。已有 page_001_1.jpg 时生成 page_001_2.jpg。
+    """
+    from manga_translator.pipeline.embed import _resolve_conflict_path
+
+    # 预创建冲突文件
+    (tmp_path / "page_001.jpg").write_bytes(b"old")
+    (tmp_path / "page_001_1.jpg").write_bytes(b"old_1")
+
+    result = _resolve_conflict_path(tmp_path / "page_001.jpg")
+    assert result == tmp_path / "page_001_2.jpg"
+
+    # 不冲突时返回原路径
+    result_clean = _resolve_conflict_path(tmp_path / "page_999.jpg")
+    assert result_clean == tmp_path / "page_999.jpg"
+
+
+def test_save_image_rename_on_conflict_preserves_existing_file(tmp_path: Path):
+    """V1.17.7：save_image(rename_on_conflict=True) 不覆盖已有文件。"""
+    from manga_translator.pipeline.embed import save_image
+
+    # 预创建冲突文件
+    existing_path = tmp_path / "out.jpg"
+    existing_path.write_bytes(b"original_content")
+
+    img = _make_test_image()
+    result = save_image(img, existing_path, 95, rename_on_conflict=True)
+
+    # 新文件名应为 out_1.jpg
+    assert result == tmp_path / "out_1.jpg"
+    assert result.exists()
+    # 原文件内容未被覆盖
+    assert existing_path.read_bytes() == b"original_content"
+
+
+def test_save_image_without_rename_overwrites_existing(tmp_path: Path):
+    """V1.17.7：rename_on_conflict=False（默认）时保持覆盖行为不变。"""
+    from manga_translator.pipeline.embed import save_image
+
+    existing_path = tmp_path / "out.jpg"
+    existing_path.write_bytes(b"original_content")
+
+    img = _make_test_image()
+    result = save_image(img, existing_path, 95, rename_on_conflict=False)
+
+    # 文件名不变，内容被覆盖
+    assert result == existing_path
+    assert existing_path.read_bytes() != b"original_content"
 
 
 def test_embed_image_extracts_text_color_and_passes_to_render(tmp_path: Path):

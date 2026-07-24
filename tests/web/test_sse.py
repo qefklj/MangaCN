@@ -2,17 +2,37 @@
 
 V1.17.11 Part B：验证 subscribe/unsubscribe/_build_progress_snapshot/_notify
 的线程安全与正确性，覆盖 asyncio 与 thread-safe 两类订阅者。
+
+注：本文件混用同步测试与 asyncio 测试。asyncio 测试通过 _run_async helper
+在子线程中运行协程，避免全量测试会话中 TestClient 残留的事件循环导致
+«Cannot run the event loop while another loop is running» 冲突。子线程创建
+独立事件循环，与主线程已运行的循环彻底隔离。
 """
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import queue as thread_queue
 from pathlib import Path
+from typing import Awaitable, Callable
 from unittest.mock import MagicMock
 
 import pytest
 
 from manga_translator.web.task_manager import TaskManager, TaskStatus
+
+
+def _run_async(coro_factory: Callable[[], Awaitable]) -> None:
+    """在子线程中运行协程，隔离事件循环。
+
+    全量测试会话中，其他 TestClient 测试可能在主线程残留运行中的事件循环，
+    导致 ``loop.run_until_complete`` 报 «Cannot run the event loop while
+    another loop is running»。本 helper 在子线程用 ``asyncio.run`` 创建独立
+    循环并立即关闭，与主线程循环彻底隔离；异常通过 future.result() 传播。
+    """
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(asyncio.run, coro_factory())
+        future.result()
 
 
 @pytest.fixture
@@ -33,9 +53,8 @@ def test_subscribe_unsubscribe(task_manager, tmp_path: Path):
         assert q in task_manager._subscribers[leaf]
         task_manager.unsubscribe(leaf, q)
         assert leaf not in task_manager._subscribers
-        return q
 
-    asyncio.run(_run())
+    _run_async(_run)
 
 
 def test_build_progress_snapshot_idle(task_manager, tmp_path: Path):
@@ -57,7 +76,7 @@ def test_ensure_loop_captures_running_loop():
         # 幂等：再次调用返回同一实例
         assert tm._ensure_loop() is loop
 
-    asyncio.run(_run())
+    _run_async(_run)
     assert tm._loop is not None
 
 
@@ -88,7 +107,7 @@ def test_notify_delivers_to_asyncio_subscriber(task_manager, tmp_path: Path):
         assert snapshot["task_status"] == "running"
         assert snapshot["stage"] == "translating"
 
-    asyncio.run(_run())
+    _run_async(_run)
 
 
 def test_notify_noop_without_subscribers(task_manager, tmp_path: Path):
@@ -99,7 +118,7 @@ def test_notify_noop_without_subscribers(task_manager, tmp_path: Path):
         task_manager._ensure_loop()
         task_manager._notify(leaf)  # 不应抛异常
 
-    asyncio.run(_run())
+    _run_async(_run)
 
 
 def test_progress_callback_triggers_notify(task_manager, tmp_path: Path):
@@ -204,7 +223,7 @@ def test_clear_status_sends_sentinel_to_asyncio_subscriber(task_manager, tmp_pat
         assert leaf not in task_manager._subscribers
         assert leaf not in task_manager._tasks
 
-    asyncio.run(_run())
+    _run_async(_run)
 
 
 def test_clear_status_sends_sentinel_to_threadsafe_subscriber(task_manager, tmp_path: Path):

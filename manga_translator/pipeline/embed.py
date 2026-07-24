@@ -34,6 +34,7 @@ from ..models.text_block import (
     STATUS_REVIEWED,
     STATUS_TRANSLATED,
     STAGE_EMBEDDED,
+    STAGE_FAILED,
 )
 from ..storage.project_store import export_dir, save_project
 from .utils import ProgressTracker
@@ -74,6 +75,12 @@ def embed(
     stroke_color: tuple[int, int, int] = (255, 255, 255),
     # V1.16.1 新增：导出目录配置（AppConfig 或 None）；None 时回退原图目录
     export_cfg=None,
+    # V1.17.7 新增：重名自动重命名，重新嵌字时保护已有导出文件
+    rename_on_conflict: bool = False,
+    # V1.17.8 新增：LaMa bbox 扩边比例（默认 0.03），透传给 inpainter 构造
+    expand_ratio: float = 0.03,
+    # V1.17.10 新增：是否保存无字版中间产物到 out_dir/clean/
+    keep_clean_image: bool = False,
 ) -> Project:
     """对项目执行嵌字阶段。
 
@@ -151,6 +158,7 @@ def embed(
             inpainter_name,
             models_dir=models_dir,
             device=inpainter_device,
+            expand_ratio=expand_ratio,
         )
     # V1.16：renderer 必须使用带描边参数的构造；若外部传入则尊重外部实例
     # （外部实例已配置好 stroke_width/stroke_color），否则内部新建带描边参数
@@ -177,6 +185,10 @@ def embed(
             Path(reference_project.root_path),
         )
 
+    # V1.17.6：累计失败块数，全部失败时标记项目 stage=failed，
+    # 避免前端误显示绿色"已嵌字"而实际无任何块成功嵌字
+    total_blocks = 0
+    failed_blocks = 0
     try:
         for idx, (img_record, blocks) in enumerate(images_with_blocks):
             if progress and progress.is_cancelled:
@@ -192,6 +204,12 @@ def embed(
                         reference_project.root_path, img_record.path,
                     )
             logger.info("嵌字 [%d/%d] %s", idx + 1, len(images_with_blocks), img_record.path)
+            # 统计本图待嵌字块数（与 _embed_image 内 blocks_to_render 过滤逻辑一致）
+            if only_reviewed:
+                blocks_to_count = [b for b in blocks if b.status == STATUS_REVIEWED]
+            else:
+                blocks_to_count = blocks
+            total_blocks += len(blocks_to_count)
             try:
                 _embed_image(
                     img_path, blocks, inpainter, renderer, out_dir,
@@ -199,17 +217,29 @@ def embed(
                     source_img_path=source_img_path,
                     skip_inpaint=effective_skip_inpaint,
                     reference_mode=reference_project is not None,
+                    rename_on_conflict=rename_on_conflict,
+                    keep_clean_image=keep_clean_image,
                 )
                 # 标记块状态：仅嵌字被 _embed_image 实际处理的块
                 _mark_blocks_embedded(blocks, only_reviewed)
             except (EmbeddingError, OSError) as e:
                 logger.error("图片 %s 嵌字失败: %s", img_record.path, e)
                 _mark_blocks_failed(blocks, only_reviewed, str(e))
+                failed_blocks += len(blocks_to_count)
 
             if progress:
                 progress.increment(f"已嵌字 {idx + 1}/{len(images_with_blocks)} 张")
 
-        project.stage = STAGE_EMBEDDED
+        # V1.17.6：全部块嵌字失败时标记项目失败，确保前端状态与实际一致。
+        # 部分失败时保持 embedded（已成功的块已输出到 out_dir，失败块为 STATUS_FAILED
+        # 可在校对界面看到红色徽章并通过「重新嵌字此图」重试）。
+        if total_blocks > 0 and failed_blocks == total_blocks:
+            project.stage = STAGE_FAILED
+            logger.error("全部 %d 个块嵌字失败，项目标记为 failed", total_blocks)
+        else:
+            project.stage = STAGE_EMBEDDED
+            if failed_blocks > 0:
+                logger.warning("部分块嵌字失败: %d/%d", failed_blocks, total_blocks)
         save_project(project)
         if progress:
             progress.update(len(images_with_blocks), len(images_with_blocks), "嵌字完成", stage="embed")
@@ -261,6 +291,10 @@ def _embed_image(
     source_img_path: Path | None = None,
     skip_inpaint: bool = False,
     reference_mode: bool = False,
+    # V1.17.7 新增：重名自动重命名
+    rename_on_conflict: bool = False,
+    # V1.17.10 新增：是否保存无字版中间产物到 out_dir/clean/
+    keep_clean_image: bool = False,
 ) -> None:
     """嵌字单张图片。
 
@@ -273,6 +307,12 @@ def _embed_image(
     - skip_inpaint: True 时跳过 inpainter.fill 调用，不擦除原文字。
     - reference_mode: True 时从原项目原图 img_path 加载并调用 _extract_text_color
       提取文字颜色（V1.17 起不再强制黑色；无字版底图无原文字，故需从原图提取）。
+
+    V1.17.10 重构为两阶段流程（整图修复 + 批量嵌字）：
+    1. 预提取阶段：在修复前从原图提取所有块的文字颜色（避免修复后颜色丢失）
+    2. 整图修复阶段：合并所有 bbox 为单个 mask，单次 fill_many 调用
+    3. 批量渲染阶段：在修复后的底图上逐块渲染译文
+    效率提升：多块图从 N 次推理降到 1 次；同时消除逐块修复的接缝问题。
     """
     # V1.16：source_img_path 决定底图；img_path 仍用于确定输出文件名与 ICC 元数据
     base_img_path = source_img_path if source_img_path is not None else img_path
@@ -298,24 +338,31 @@ def _embed_image(
                 working, out_dir / out_name, jpeg_quality,
                 optimizer=optimizer, output_format=output_format,
                 source_ext=source_ext, icc_profile=icc_profile,
+                rename_on_conflict=rename_on_conflict,
             )
             return
 
         # 按面积降序处理（避免小区域被大区域覆盖时丢失）
         sorted_blocks = sorted(blocks_to_render, key=lambda b: b.area, reverse=True)
 
+        # ===== V1.17.10 阶段1：预提取文字颜色（修复前原图保留原始文字）=====
+        # reference_mode 时从原项目原图 img_path 提取；否则从当前底图 working 提取
+        if reference_mode:
+            with Image.open(img_path) as orig_img:
+                orig_img.load()
+                original_rgb = orig_img.convert("RGB")
+        else:
+            original_rgb = None  # 不需要，直接从 working 提取
+
+        block_tasks = []  # [(block, effective_bbox, block_renderer, text_color)]
+        bboxes_to_fill = []  # 待修复的 bbox 列表
         for block in sorted_blocks:
             if not block.translation:
                 logger.warning("块 %s 无译文，跳过", block.id)
                 continue
-            # bbox 优先级：TextBlock.embed_bbox 字段 > 原始 bbox
-            # 与 embed_block 保持一致，让项目级嵌字也尊重用户在校对界面调整后的位置。
             effective_bbox = block.embed_bbox or block.bbox
-            # 字体优先级：TextBlock.font_path 字段 > 全局 renderer（按 font_path 构造）
-            # 若块级字体覆盖了全局，为该块临时构造 TextRenderer；
-            # 否则复用外部传入的 renderer（按全局 font_path 构造，进程内复用）。
+            # 字体优先级：TextBlock.font_path 字段 > 全局 renderer
             if block.font_path:
-                # V1.16：块级字体仍保留全局描边参数，保证黑白双层效果不被破坏
                 block_renderer = TextRenderer(
                     block.font_path,
                     stroke_width=renderer._stroke_width,
@@ -323,24 +370,36 @@ def _embed_image(
                 )
             else:
                 block_renderer = renderer
-            # V1.17：reference_mode 也从原项目原图提取颜色，保持原文译文字颜色统一。
-            # working 来自无字版底图（无原文字），故需加载原项目原图 img_path 提取颜色。
-            # 失败时 _extract_text_color 内部回退默认色，不需在此额外兜底。
-            if reference_mode:
-                with Image.open(img_path) as orig_img:
-                    orig_img.load()
-                    original_rgb = orig_img.convert("RGB")
-                text_color = renderer._extract_text_color(original_rgb, effective_bbox)
-            else:
-                # 1. 从原图文字区域提取主色调（修复前原图仍保留原始文字）
-                text_color = renderer._extract_text_color(working, effective_bbox)
-            # 2. 修复原文字区域（无字版模式跳过）
+            # 提取文字颜色：reference_mode 从原图，否则从当前底图
+            color_source = original_rgb if reference_mode else working
+            text_color = renderer._extract_text_color(color_source, effective_bbox)
+            block_tasks.append((block, effective_bbox, block_renderer, text_color))
             if not skip_inpaint:
-                try:
-                    working = inpainter.fill(working, effective_bbox)
-                except (OSError, ValueError, RuntimeError) as e:
-                    raise EmbeddingError(f"块 {block.id} 修复失败: {e}") from e
-            # 3. 渲染译文
+                bboxes_to_fill.append(effective_bbox)
+
+        # ===== V1.17.10 阶段2：整图单次修复（合并所有 bbox）=====
+        if bboxes_to_fill:
+            try:
+                clean_image = inpainter.fill_many(working, bboxes_to_fill)
+            except (OSError, ValueError, RuntimeError, AttributeError) as e:
+                raise EmbeddingError(f"整图修复失败: {e}") from e
+        else:
+            clean_image = working
+
+        # V1.17.10：可选保存无字版中间产物到 out_dir/clean/
+        if keep_clean_image and bboxes_to_fill:
+            clean_dir = out_dir / "clean"
+            clean_dir.mkdir(parents=True, exist_ok=True)
+            save_image(
+                clean_image, clean_dir / img_path.name, jpeg_quality,
+                optimizer=optimizer, output_format=output_format,
+                source_ext=source_ext, icc_profile=icc_profile,
+                rename_on_conflict=rename_on_conflict,
+            )
+
+        # ===== V1.17.10 阶段3：批量渲染译文到修复后的底图 =====
+        working = clean_image
+        for block, effective_bbox, block_renderer, text_color in block_tasks:
             try:
                 working = block_renderer.render(
                     working, effective_bbox, block.translation, block.orientation,
@@ -352,7 +411,10 @@ def _embed_image(
         # 保存到导出目录，文件名保持原名
         out_name = img_path.name
         out_path = out_dir / out_name
-        save_image(working, out_path, jpeg_quality, optimizer, output_format, source_ext, icc_profile)
+        save_image(
+            working, out_path, jpeg_quality, optimizer, output_format,
+            source_ext, icc_profile, rename_on_conflict=rename_on_conflict,
+        )
 
 
 def save_image(
@@ -363,16 +425,41 @@ def save_image(
     output_format: str = "keep",
     source_ext: str | None = None,
     icc_profile: bytes | None = None,
+    rename_on_conflict: bool = False,
 ) -> Path:
     """保存图片，可选调用优化器压缩。
 
     拆分为路径解析 + Pillow 保存两步，便于单一职责维护。
+
+    V1.17.7 新增 rename_on_conflict：True 时若目标文件已存在，自动加序号后缀
+   （stem_1.ext, stem_2.ext...），避免重新嵌字时覆盖已有导出文件。
     """
     final_path = _resolve_output_path(out_path, output_format, source_ext)
+    if rename_on_conflict:
+        final_path = _resolve_conflict_path(final_path)
     _save_with_pillow(image, final_path, jpeg_quality, icc_profile)
     if optimizer is not None:
         final_path = optimizer.optimize(final_path)
     return final_path
+
+
+def _resolve_conflict_path(path: Path) -> Path:
+    """文件已存在时自动加序号后缀（_1, _2...）直到不冲突。
+
+    V1.17.7 新增：重新嵌字场景下保护已有导出文件不被覆盖。
+    例：page_001.jpg 存在 → page_001_1.jpg；page_001_1.jpg 也存在 → page_001_2.jpg。
+    """
+    if not path.exists():
+        return path
+    stem = path.stem
+    suffix = path.suffix
+    parent = path.parent
+    counter = 1
+    while True:
+        candidate = parent / f"{stem}_{counter}{suffix}"
+        if not candidate.exists():
+            return candidate
+        counter += 1
 
 
 def _resolve_output_path(out_path: Path, output_format: str, source_ext: str | None) -> Path:
@@ -446,6 +533,8 @@ def embed_block(
     skip_inpaint: bool = False,
     stroke_width: int = 0,
     stroke_color: tuple[int, int, int] = (255, 255, 255),
+    # V1.17.8 新增：LaMa bbox 扩边比例（默认 0.03），透传给 inpainter 构造
+    expand_ratio: float = 0.03,
 ) -> Path:
     """对单个块重新嵌字，返回输出图片路径。
 
@@ -520,6 +609,7 @@ def embed_block(
             inpainter_name,
             models_dir=models_dir,
             device=inpainter_device,
+            expand_ratio=expand_ratio,
         )
     # 字体优先级回退链：函数参数 > TextBlock.font_path 字段 > 全局 font_path
     # 这样支持「同项目内混排多种字体」（如对白用宋体、标题用黑体），
