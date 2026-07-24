@@ -302,3 +302,128 @@ def test_get_progress_uses_build_progress_snapshot(tmp_path: Path):
         assert data["task_status"] == "idle"
         assert data["current"] == 0
         assert data["ratio"] == 0.0
+
+
+# ---- Task 7: BatchTaskManager 事件订阅 + 批量 SSE 端点 ----
+
+
+def test_batch_sse_endpoint_returns_initial_snapshot(tmp_path: Path):
+    """批量 SSE 端点建立连接后先推一次当前 BatchStatus 快照。
+
+    用终态批量验证：避免 pending 批量导致 SSE 无限循环、TestClient 无法早退。
+    """
+    import json as json_module
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from manga_translator.web.batch_task_manager import BatchTaskManager
+    from manga_translator.web.routes.projects_batch import router
+    from manga_translator.web.schemas import BatchStatus, LeafBatchStatus
+
+    app = FastAPI()
+    tm = TaskManager(max_workers=1)
+    btm = BatchTaskManager(tm, max_workers=1)
+    app.state.task_manager = tm
+    app.state.batch_task_manager = btm
+    app.include_router(router)
+
+    # 用终态批量（done+failed>=total）验证初始快照内容，避免无限循环
+    batch_id = "test_batch_snapshot"
+    btm._batches[batch_id] = BatchStatus(
+        batch_id=batch_id,
+        total=2,
+        done=1,
+        failed=1,
+        leaf_statuses={
+            "ch1": LeafBatchStatus(leaf="ch1", status="done"),
+            "ch2": LeafBatchStatus(leaf="ch2", status="failed", error="mock error"),
+        },
+    )
+
+    with TestClient(app) as client:
+        with client.stream("GET", f"/api/projects/batch/{batch_id}/events") as resp:
+            assert resp.status_code == 200
+            assert resp.headers["content-type"].startswith("text/event-stream")
+            for line in resp.iter_lines():
+                if line.startswith("data: "):
+                    data = json_module.loads(line[len("data: "):])
+                    assert data["batch_id"] == batch_id
+                    assert data["total"] == 2
+                    assert data["done"] == 1
+                    assert data["failed"] == 1
+                    break
+    tm.shutdown()
+    btm.shutdown()
+
+
+def test_batch_sse_endpoint_returns_error_for_nonexistent_batch(tmp_path: Path):
+    """批量 SSE 端点对不存在的 batch_id 推送 error 事件后退出。"""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from manga_translator.web.batch_task_manager import BatchTaskManager
+    from manga_translator.web.routes.projects_batch import router
+
+    app = FastAPI()
+    tm = TaskManager(max_workers=1)
+    btm = BatchTaskManager(tm, max_workers=1)
+    app.state.task_manager = tm
+    app.state.batch_task_manager = btm
+    app.include_router(router)
+
+    with TestClient(app) as client:
+        with client.stream("GET", "/api/projects/batch/nonexistent/events") as resp:
+            assert resp.status_code == 200
+            found_error = False
+            for line in resp.iter_lines():
+                if line.startswith("event: error"):
+                    found_error = True
+                    break
+            assert found_error
+    tm.shutdown()
+    btm.shutdown()
+
+
+def test_batch_sse_endpoint_exits_on_terminal_state(tmp_path: Path):
+    """批量 SSE 端点在 batch 完成后推送终态快照并退出。"""
+    import json as json_module
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from manga_translator.web.batch_task_manager import BatchTaskManager
+    from manga_translator.web.routes.projects_batch import router
+    from manga_translator.web.schemas import BatchStatus, LeafBatchStatus
+
+    app = FastAPI()
+    tm = TaskManager(max_workers=1)
+    btm = BatchTaskManager(tm, max_workers=1)
+    app.state.task_manager = tm
+    app.state.batch_task_manager = btm
+    app.include_router(router)
+
+    # 构造已完成的 batch（done+failed >= total）
+    batch_id = "test_batch_terminal"
+    btm._batches[batch_id] = BatchStatus(
+        batch_id=batch_id,
+        total=1,
+        done=1,
+        leaf_statuses={
+            "ch1": LeafBatchStatus(leaf="ch1", status="done"),
+        },
+    )
+
+    with TestClient(app) as client:
+        with client.stream("GET", f"/api/projects/batch/{batch_id}/events") as resp:
+            assert resp.status_code == 200
+            received_terminal = False
+            for line in resp.iter_lines():
+                if line.startswith("data: "):
+                    data = json_module.loads(line[len("data: "):])
+                    if data["done"] + data["failed"] >= data["total"]:
+                        received_terminal = True
+                        break
+            assert received_terminal
+    tm.shutdown()
+    btm.shutdown()

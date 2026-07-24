@@ -6,7 +6,12 @@
 """
 from __future__ import annotations
 
+import asyncio
+import json
+import time
+
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import StreamingResponse
 
 from ...models.stage import StageSwitch as DomainStageSwitch
 from ..schemas import BatchStartRequest, BatchStatus
@@ -97,3 +102,39 @@ def cancel_batch(batch_id: str, request: Request) -> dict:
         # batch 存在但无 running / pending leaf 可取消：视为冲突
         raise HTTPException(status_code=409, detail="批量任务无可取消的子任务")
     return {"batch_id": batch_id, "status": "cancelling"}
+
+
+@router.get("/batch/{batch_id}/events")
+async def batch_events(batch_id: str, request: Request):
+    """批量任务 SSE 端点：推送 BatchStatus 全量快照。
+
+    V1.17.11：替代前端 2s 短轮询。各 leaf 状态变化时聚合推送，前端用
+    EventSource 接收。批量完成（done+failed>=total）后推一次终态快照并退出。
+
+    实现说明：采用 1s 间隔推送聚合状态（而非完整事件驱动聚合），因为
+    BatchTaskManager 的状态变化频率低，且批量任务的 SSE 连接数稳定（单连接）。
+    BatchTaskManager._run_single 已改事件订阅，状态变化延迟 <= _poll_interval；
+    本端点的 1s 间隔与此对齐，完整事件驱动聚合可在后续优化。
+    """
+    batch_task_manager = request.app.state.batch_task_manager
+    # 捕获事件循环引用，供 BatchTaskManager 子线程 _notify 跨线程投递
+    batch_task_manager._task_manager._ensure_loop()
+
+    async def event_stream():
+        last_ping = time.monotonic()
+        while True:
+            batch = batch_task_manager.get_batch_status(batch_id)
+            if batch is None:
+                yield "event: error\ndata: batch not found\n\n"
+                break
+            yield f"data: {batch.model_dump_json()}\n\n"
+            # 终态：所有 leaf 已 done/failed，推完终态快照后退出
+            if batch.done + batch.failed >= batch.total:
+                break
+            await asyncio.sleep(1.0)
+            # 心跳保活，防止代理超时断连
+            if time.monotonic() - last_ping >= 15:
+                yield ": ping\n\n"
+                last_ping = time.monotonic()
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream")

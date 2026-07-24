@@ -9,6 +9,7 @@ import 兼容：`from manga_translator.web.tasks import BatchTaskManager` 仍可
 from __future__ import annotations
 
 import logging
+import queue as thread_queue
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -29,8 +30,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# 批量任务轮询 TaskManager 状态的间隔：500ms 平衡响应速度与 CPU 开销
-# 过短会占用大量 CPU 进行无意义轮询，过长导致 BatchStatus 更新滞后
+# V1.17.11：事件订阅超时回查间隔。_run_single 已改为 thread-safe 事件订阅，
+# 此间隔仅用于 subscriber_queue.get(timeout=) 与防御性状态回查（极端竞态兜底），
+# 不再是高频轮询间隔。500ms 平衡响应速度与 CPU 开销。
 _BATCH_POLL_INTERVAL_SECONDS = 0.5
 
 
@@ -47,7 +49,9 @@ class BatchTaskManager:
     并发模型：
         BatchTaskManager 线程池（max_workers=N）→ 提交到 TaskManager 线程池（max_workers=M）
         实际并发上限由 TaskManager 的 max_workers 决定（M），BatchTaskManager 的 max_workers
-        仅控制同时「排队 + 轮询」的 leaf 数量；建议 N ≤ M 避免线程空转轮询
+        仅控制同时「排队 + 等待事件」的 leaf 数量；建议 N ≤ M 避免线程空等。
+        V1.17.11：_run_single 改用 thread-safe 事件订阅替代 500ms 轮询，
+        TaskManager._notify 在状态变化时直接 put 到订阅者 queue，子线程无需主动轮询。
     """
 
     def __init__(
@@ -127,12 +131,16 @@ class BatchTaskManager:
         stage_switches: dict | None,
         pause_after: dict | None,
     ) -> None:
-        """单个 leaf 任务的执行体：提交到 TaskManager 并轮询直到终态。
+        """单个 leaf 任务的执行体：提交到 TaskManager 并等待终态事件。
 
         状态机：pending → running → done/failed/cancelled。
         提交失败（已有同名任务在跑）时直接标记 failed，不阻塞队列其他任务。
-        仅捕获具体业务异常，避免吞未预期错误；轮询期间线程阻塞，故每个 leaf
-        占用本线程池一个线程直到 TaskManager 任务结束。
+        仅捕获具体业务异常，避免吞未预期错误。
+
+        V1.17.11：改用 thread-safe 事件订阅替代 500ms 轮询。先订阅再
+        start_pipeline，避免任务在订阅前已终态导致错过 _notify。subscriber_queue.get
+        阻塞等待事件，timeout 时防御性回查状态兜底极端竞态。线程在等待期间阻塞，
+        故每个 leaf 占用本线程池一个线程直到 TaskManager 任务结束。
         """
         leaf_path = Path(leaf)
 
@@ -153,29 +161,51 @@ class BatchTaskManager:
             if pause_after is not None:
                 cfg["pause_after"] = pause_after
 
-            submitted = self._task_manager.start_pipeline(
-                leaf_path, cfg, review_checkpoint=False,
-            )
-            if not submitted:
-                # 已有同名任务在跑：标记 failed 避免阻塞队列其他任务
-                # 不抛异常，因为这是预期的资源冲突而非程序错误
-                with self._lock:
-                    batch = self._batches[batch_id]
-                    leaf_status = batch.leaf_statuses[leaf]
-                    leaf_status.status = "failed"
-                    leaf_status.error = "项目已有任务在运行，未提交"
-                    batch.running -= 1
-                    batch.failed += 1
-                return
+            # V1.17.11：先订阅再 start_pipeline，避免任务在订阅前已终态导致错过 _notify。
+            # 线程安全 queue 由 TaskManager._notify 直接 put，子线程无需 loop 引用。
+            subscriber_queue = self._task_manager.subscribe_threadsafe(leaf_path)
+            try:
+                submitted = self._task_manager.start_pipeline(
+                    leaf_path, cfg, review_checkpoint=False,
+                )
+                if not submitted:
+                    # 已有同名任务在跑：标记 failed 避免阻塞队列其他任务
+                    # 不抛异常，因为这是预期的资源冲突而非程序错误
+                    with self._lock:
+                        batch = self._batches[batch_id]
+                        leaf_status = batch.leaf_statuses[leaf]
+                        leaf_status.status = "failed"
+                        leaf_status.error = "项目已有任务在运行，未提交"
+                        batch.running -= 1
+                        batch.failed += 1
+                    return
 
-            # 轮询 TaskManager 状态直到终态
-            # paused 也视为终态：阶段暂停是预期行为，前端可触发后续阶段
-            while True:
-                task_status = self._task_manager.get_status(leaf_path)
-                if task_status.status in ("done", "failed", "cancelled", "paused"):
-                    break
-                # S2-9：使用实例配置的轮询间隔，而非模块级硬编码常量
-                threading.Event().wait(self._poll_interval)
+                # 等待终态事件；paused 也视为终态（阶段暂停是预期行为，前端可触发后续阶段）。
+                # timeout 时回查状态防御极端竞态（_notify 在 subscribe 与 get 之间已触发）。
+                task_status = None
+                while True:
+                    try:
+                        snapshot = subscriber_queue.get(timeout=self._poll_interval)
+                        if snapshot is None:
+                            # clear_status 哨兵：项目记录被删除，视为终止
+                            task_status = self._task_manager.get_status(leaf_path)
+                            break
+                        if snapshot["task_status"] in (
+                            "done", "failed", "cancelled", "paused",
+                        ):
+                            task_status = self._task_manager.get_status(leaf_path)
+                            break
+                    except thread_queue.Empty:
+                        # 防御性回查：极端竞态下 _notify 可能在订阅前已触发，
+                        # 此时队列永远不会有事件，必须主动查状态跳出。
+                        current = self._task_manager.get_status(leaf_path)
+                        if current.status in (
+                            "done", "failed", "cancelled", "paused",
+                        ):
+                            task_status = current
+                            break
+            finally:
+                self._task_manager.unsubscribe_threadsafe(leaf_path, subscriber_queue)
 
             # 同步最终状态到 LeafBatchStatus
             with self._lock:
