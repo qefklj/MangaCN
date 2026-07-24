@@ -8,10 +8,13 @@
 """
 from __future__ import annotations
 
+import asyncio
+import json
+import time
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, StreamingResponse
 
 from ...models.project import Project
 from ...models.stage import StageSwitch as DomainStageSwitch
@@ -232,6 +235,8 @@ def start_pipeline(
         dict(cfg.pause_after) if cfg.pause_after else None
     )
     cfg_dict["pause_after"] = pause_after_dict
+    # V1.17.7：透传 force_rerun，工作流完成后点「重新开始」时强制重做勾选阶段
+    cfg_dict["force_rerun"] = cfg.force_rerun
 
     if not task_manager.start_pipeline(
         leaf_path, cfg_dict, review_checkpoint=review_checkpoint,
@@ -360,24 +365,53 @@ def get_progress(
     leaf_path: Path = Depends(validate_leaf),
     task_manager: TaskManager = Depends(get_task_manager),
 ) -> ProgressResponse:
-    """获取任务进度（轮询接口）。
+    """获取任务进度（一次性查询，页面加载/SSE 连接前补刷用）。
 
-    未启动任务时返回 task_status=idle 的默认进度。
-    stage 优先取任务表中的 stage，回退到 project.stage。
+    V1.17.11：改用 TaskManager._build_progress_snapshot 与 SSE 端点复用同一实现，
+    避免两处实现漂移。未启动任务时返回 task_status=idle 的默认进度。
     """
-    status = task_manager.get_status(leaf_path)
-    proj = load_project(leaf_path)
-    errors = proj.errors if proj else []
-    return ProgressResponse(
-        stage=status.stage or (proj.stage if proj else ""),
-        current=status.progress.current,
-        total=status.progress.total,
-        message=status.progress.message,
-        ratio=status.progress.ratio,
-        task_status=status.status,
-        errors=errors,
-        error_detail=status.error_detail,
-    )
+    return ProgressResponse(**task_manager._build_progress_snapshot(leaf_path))
+
+
+@router.get("/{leaf:path}/events")
+async def project_events(
+    leaf_path: Path = Depends(validate_leaf),
+    task_manager: TaskManager = Depends(get_task_manager),
+):
+    """SSE 端点：推送指定项目的任务状态事件。
+
+    V1.17.11：替代前端 2s 短轮询，状态变化实时推送全量快照。
+    clear_status 清理订阅时投递 None 哨兵，端点收到后退出。
+    终态（done/failed/cancelled/paused）不退出连接 —— 用户可能点
+    「校正继续」/「重新开始」触发后续变化，SSE 应保持连接。
+    """
+    task_manager._ensure_loop()
+    queue = await task_manager.subscribe(leaf_path)
+
+    async def event_stream():
+        try:
+            # 先推一次当前快照，解决 SSE 连接建立空窗
+            snapshot = task_manager._build_progress_snapshot(leaf_path)
+            yield f"data: {json.dumps(snapshot, ensure_ascii=False)}\n\n"
+            last_ping = time.monotonic()
+            while True:
+                try:
+                    snapshot = await asyncio.wait_for(queue.get(), timeout=1.0)
+                    if snapshot is None:
+                        break  # clear_status 哨兵，退出
+                    yield f"data: {json.dumps(snapshot, ensure_ascii=False)}\n\n"
+                except asyncio.TimeoutError:
+                    # 心跳：每 15s 推送注释，防反向代理超时
+                    if time.monotonic() - last_ping >= 15:
+                        yield ": ping\n\n"
+                        last_ping = time.monotonic()
+                    # 双重退出保险：clear_status 后 leaf 不在 _tasks，主动退出
+                    if task_manager.is_leaf_cleared(leaf_path):
+                        break
+        finally:
+            task_manager.unsubscribe(leaf_path, queue)
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream")
 
 
 @router.patch("/{leaf:path}/stage-switches", status_code=200)

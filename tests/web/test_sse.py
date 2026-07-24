@@ -226,3 +226,79 @@ def test_is_leaf_cleared(task_manager, tmp_path: Path):
     with task_manager._lock:
         task_manager._tasks[leaf] = TaskStatus(leaf=leaf, status="running")
     assert task_manager.is_leaf_cleared(leaf) is False
+
+
+# ---- Task 6: SSE 端点集成测试 ----
+
+
+def test_sse_endpoint_returns_initial_snapshot(tmp_path: Path):
+    """SSE 端点建立连接后先推一次当前快照（task_status=idle）。"""
+    import json as json_module
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from manga_translator.web.routes.projects_lifecycle import router
+
+    # 构造最小 app：绕过 validate_leaf 的 root 检查
+    leaf_dir = tmp_path / "ch1"
+    leaf_dir.mkdir()
+    (leaf_dir / ".manga_translator").mkdir()
+
+    app = FastAPI()
+    tm = TaskManager(max_workers=1)
+    app.state.task_manager = tm
+    app.state.root = tmp_path
+    app.include_router(router)
+
+    # 用 dependency_overrides 绕过 get_root / validate_leaf
+    from manga_translator.web.deps import get_root, get_task_manager, validate_leaf
+
+    app.dependency_overrides[get_root] = lambda: tmp_path
+    app.dependency_overrides[get_task_manager] = lambda: tm
+    app.dependency_overrides[validate_leaf] = lambda: leaf_dir
+
+    with TestClient(app) as client:
+        with client.stream("GET", "/api/projects/ch1/events") as resp:
+            assert resp.status_code == 200
+            assert resp.headers["content-type"].startswith("text/event-stream")
+            # 读取第一行（初始快照）
+            lines = []
+            for line in resp.iter_lines():
+                lines.append(line)
+                if line.startswith("data: "):
+                    data = json_module.loads(line[len("data: "):])
+                    assert data["task_status"] == "idle"
+                    break
+
+
+def test_get_progress_uses_build_progress_snapshot(tmp_path: Path):
+    """get_progress 端点复用 _build_progress_snapshot，返回结构一致。"""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from manga_translator.web.routes.projects_lifecycle import router
+
+    leaf_dir = tmp_path / "ch2"
+    leaf_dir.mkdir()
+    (leaf_dir / ".manga_translator").mkdir()
+
+    app = FastAPI()
+    tm = TaskManager(max_workers=1)
+    app.state.task_manager = tm
+    app.state.root = tmp_path
+    app.include_router(router)
+
+    from manga_translator.web.deps import get_root, get_task_manager, validate_leaf
+
+    app.dependency_overrides[get_root] = lambda: tmp_path
+    app.dependency_overrides[get_task_manager] = lambda: tm
+    app.dependency_overrides[validate_leaf] = lambda: leaf_dir
+
+    with TestClient(app) as client:
+        resp = client.get("/api/projects/ch2/progress")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["task_status"] == "idle"
+        assert data["current"] == 0
+        assert data["ratio"] == 0.0
