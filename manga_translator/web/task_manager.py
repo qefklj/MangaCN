@@ -11,7 +11,9 @@ import 兼容：`from manga_translator.web.tasks import TaskManager` 仍可用�
 """
 from __future__ import annotations
 
+import asyncio
 import logging
+import queue as thread_queue
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -32,6 +34,8 @@ from ..models.text_block import (
     STAGE_AWAITING_EMBED_REVIEW,
     STAGE_AWAITING_EXTRACT_REVIEW,
     STAGE_AWAITING_REVIEW,
+    STAGE_CANCELLED,
+    STAGE_FAILED,
 )
 from ..pipeline.embed import embed
 from ..pipeline.runner import _load_reference_project, run_full_pipeline
@@ -147,6 +151,11 @@ class TaskManager:
         )
         self._tasks: dict[Path, TaskStatus] = {}
         self._lock = threading.Lock()
+        # V1.17.11：SSE 发布订阅
+        # asyncio 订阅者供 SSE 端点（事件循环线程），thread-safe 订阅者供 BatchTaskManager 子线程
+        self._subscribers: dict[Path, set[asyncio.Queue]] = {}
+        self._threadsafe_subscribers: dict[Path, set[thread_queue.Queue]] = {}
+        self._loop: asyncio.AbstractEventLoop | None = None  # 延迟捕获，首个 SSE 端点调用时填充
 
     def get_status(self, leaf: Path) -> TaskStatus:
         """获取任务状态，不存在则返回 idle 默认状态。"""
@@ -190,17 +199,130 @@ class TaskManager:
             # 同步标记状态，前端轮询能立即感知；
             # 子线程的 except PipelineCancelled 分支会做持久化 stage=cancelled
             status.status = "cancelled"
-            return True
+        # V1.17.11：SSE 推送 cancelled 状态（锁外调用避免 IO 持锁）
+        self._notify(leaf)
+        return True
+
+    # ---- V1.17.11：SSE 发布订阅 ----
+
+    def _ensure_loop(self) -> asyncio.AbstractEventLoop:
+        """延迟捕获事件循环引用。
+
+        TaskManager 在 create_app 同步上下文实例化（无运行中事件循环），
+        故在首个 SSE 端点调用时通过 asyncio.get_running_loop() 捕获。
+        仅可在 async 端点调用；子线程 _notify 通过 self._loop is None 短路。
+        """
+        if self._loop is None:
+            self._loop = asyncio.get_running_loop()
+        return self._loop
+
+    async def subscribe(self, leaf: Path) -> asyncio.Queue:
+        """订阅指定项目的状态事件，返回 asyncio.Queue（供 SSE 端点使用）。"""
+        q: asyncio.Queue = asyncio.Queue()
+        with self._lock:
+            self._subscribers.setdefault(leaf, set()).add(q)
+        return q
+
+    def unsubscribe(self, leaf: Path, q: asyncio.Queue) -> None:
+        """取消 asyncio 订阅。"""
+        with self._lock:
+            subs = self._subscribers.get(leaf)
+            if subs:
+                subs.discard(q)
+                if not subs:
+                    del self._subscribers[leaf]
+
+    def subscribe_threadsafe(self, leaf: Path) -> thread_queue.Queue:
+        """子线程订阅专用：返回 thread-safe queue，_notify 时直接 put。"""
+        q: thread_queue.Queue = thread_queue.Queue()
+        with self._lock:
+            self._threadsafe_subscribers.setdefault(leaf, set()).add(q)
+        return q
+
+    def unsubscribe_threadsafe(self, leaf: Path, q: thread_queue.Queue) -> None:
+        """子线程取消订阅。"""
+        with self._lock:
+            subs = self._threadsafe_subscribers.get(leaf)
+            if subs:
+                subs.discard(q)
+                if not subs:
+                    del self._threadsafe_subscribers[leaf]
+
+    def _build_progress_snapshot(self, leaf: Path) -> dict:
+        """构建进度快照，供 SSE _notify 与 GET /progress 端点复用。
+
+        返回 dict 结构与 ProgressResponse 字段一致，避免两处实现漂移。
+        """
+        status = self.get_status(leaf)
+        proj = load_project(leaf)
+        errors = proj.errors if proj else []
+        return {
+            "stage": status.stage or (proj.stage if proj else ""),
+            "current": status.progress.current,
+            "total": status.progress.total,
+            "message": status.progress.message,
+            "ratio": status.progress.ratio,
+            "task_status": status.status,
+            "errors": errors,
+            "error_detail": status.error_detail,
+        }
+
+    def _notify(self, leaf: Path) -> None:
+        """向订阅者推送当前快照。
+
+        asyncio 订阅者通过 loop.call_soon_threadsafe 投递（跨线程安全）；
+        thread-safe 订阅者直接 queue.put（put 本身线程安全）。
+        无订阅者时 no-op。锁外读 project 避免 IO 持锁。
+        """
+        if self._loop is None and not self._threadsafe_subscribers:
+            return
+        with self._lock:
+            async_subs = list(self._subscribers.get(leaf, ()))
+            ts_subs = list(self._threadsafe_subscribers.get(leaf, ()))
+        if not async_subs and not ts_subs:
+            return
+        snapshot = self._build_progress_snapshot(leaf)
+        # thread-safe queue 直接 put（put 本身线程安全，无需跨线程调度）
+        for q in ts_subs:
+            q.put(snapshot)
+        # asyncio.Queue 通过 loop.call_soon_threadsafe 投递到事件循环线程
+        if self._loop is not None and async_subs:
+            for q in async_subs:
+                self._loop.call_soon_threadsafe(q.put_nowait, snapshot)
+
+    def _make_progress_callback(self, leaf: Path):
+        """创建进度回调：ProgressTracker.update/increment 时触发 _notify。
+
+        ProgressTracker 已有 callback 调用点（pipeline/utils.py），
+        注入后无需修改 runner / embed 即可实现进度增量自动通知。
+        """
+        def _cb(_current: int, _total: int, _message: str) -> None:
+            self._notify(leaf)
+        return _cb
+
+    def is_leaf_cleared(self, leaf: Path) -> bool:
+        """leaf 是否已被 clear_status 清理（不在 _tasks 中）。供 SSE 端点退出检测。"""
+        with self._lock:
+            return leaf not in self._tasks
 
     def clear_status(self, leaf: Path) -> None:
-        """清理指定项目的任务状态记录。
+        """清理指定项目的任务状态记录与所有订阅者。
 
-        V1.16.9：用于「删除记录重新开始」场景。delete_project_record 端点删除
-        磁盘 .manga_translator/ 元数据后，内存任务表也应同步清理，否则前端
-        pollProgress 仍查到旧 task_status（paused/cancelled），按钮不复位为「开始」。
+        V1.16.9：用于「删除记录重新开始」场景。
+        V1.17.11：扩展为同步清理 _subscribers / _threadsafe_subscribers，
+        并向所有订阅者投递 None 哨兵，让 SSE 端点退出。
         """
         with self._lock:
             self._tasks.pop(leaf, None)
+            # 清理订阅者，投递哨兵让 SSE 端点退出
+            async_subs = self._subscribers.pop(leaf, set())
+            ts_subs = self._threadsafe_subscribers.pop(leaf, set())
+        # 锁外投递哨兵（put/put_nowait 不需锁）
+        for q in async_subs:
+            if self._loop is not None:
+                self._loop.call_soon_threadsafe(q.put_nowait, None)
+        for q in ts_subs:
+            q.put(None)
 
     def start_pipeline(
         self, leaf: Path, cfg: dict, review_checkpoint: bool = True,
@@ -222,6 +344,8 @@ class TaskManager:
                 stage="starting",
                 started_at=datetime.now().isoformat(timespec="seconds"),
             )
+            # V1.17.11：注入进度回调，update/increment 时自动 _notify
+            status.progress = ProgressTracker(callback=self._make_progress_callback(leaf))
             self._tasks[leaf] = status
         # 锁外提交，避免阻塞主线程；status 引用由闭包持有供子线程更新
         future = self._executor.submit(
@@ -279,8 +403,14 @@ class TaskManager:
                 pause_after=cfg.get("pause_after"),
                 stroke_width=stroke_width,
                 stroke_color=stroke_color,
+                # V1.17.8：透传 bbox 扩边比例
+                expand_ratio=cfg.get("inpainter_expand_ratio", 0.03),
+                # V1.17.10：透传是否保留无字版中间产物
+                keep_clean_image=cfg.get("keep_clean_image", False),
                 # V1.16.1：透传 AppConfig 让 embed 按命名规则导出到同层级文件夹
                 config=load_config(),
+                # V1.17.7：工作流完成后点「重新开始」时强制重做勾选阶段
+                force_rerun=cfg.get("force_rerun", False),
             )
             proj = load_project(leaf)
             final_stage = proj.stage if proj else ""
@@ -296,23 +426,33 @@ class TaskManager:
                 STAGE_AWAITING_EMBED_REVIEW,
             ):
                 status.status = "paused"
+            elif final_stage == STAGE_FAILED:
+                # V1.17.6：embed 全部块失败时 stage=failed，标记任务失败，
+                # 避免前端误显示 done 绿色"已嵌字"
+                status.status = "failed"
+                status.error = "嵌字失败：全部块嵌字失败"
+                status.error_detail = "全部块嵌字失败，请检查 run.log 或重试"
             else:
                 status.status = "done"
             status.stage = final_stage
+            # V1.17.11：SSE 推送终态/暂停态
+            self._notify(leaf)
         except PipelineCancelled:
             logger.info("流水线已中止: %s", leaf)
             status.status = "cancelled"
-            status.stage = "cancelled"
+            status.stage = STAGE_CANCELLED
             # 保存已完成阶段
             try:
                 proj = load_project(leaf)
                 if proj:
-                    proj.stage = "cancelled"
+                    proj.stage = STAGE_CANCELLED
                     from ..storage.project_store import save_project
                     save_project(proj, leaf)
             except (ProjectIOError, ProjectCorruptedError) as save_err:
                 # 持久化取消状态失败不应掩盖原始的 PipelineCancelled
                 logger.warning("保存 cancelled 状态失败 %s: %s", leaf, save_err)
+            # V1.17.11：SSE 推送 cancelled 状态
+            self._notify(leaf)
         except (MangaTranslatorError, ProjectIOError, ProjectCorruptedError) as e:
             # 捕获具体业务异常：避免吞未预期错误，同时记入 status.error 供前端展示
             # V1.17：error_detail 存储原始 str(e)，供前端按关键词分类弹窗
@@ -324,11 +464,13 @@ class TaskManager:
             try:
                 proj = load_project(leaf)
                 if proj is not None:
-                    proj.stage = "failed"
+                    proj.stage = STAGE_FAILED
                     from ..storage.project_store import save_project
                     save_project(proj, leaf)
             except (ProjectIOError, ProjectCorruptedError) as save_err:
                 logger.warning("保存 failed 状态失败 %s: %s", leaf, save_err)
+            # V1.17.11：SSE 推送 failed 状态
+            self._notify(leaf)
         finally:
             status.finished_at = datetime.now().isoformat(timespec="seconds")
             _detach_log_handler(log_handler)
@@ -349,6 +491,8 @@ class TaskManager:
                 stage="embedding",
                 started_at=datetime.now().isoformat(timespec="seconds"),
             )
+            # V1.17.11：注入进度回调，update/increment 时自动 _notify
+            status.progress = ProgressTracker(callback=self._make_progress_callback(leaf))
             self._tasks[leaf] = status
         future = self._executor.submit(self._run_embed, leaf, cfg, status)
         status.future = future
@@ -392,13 +536,32 @@ class TaskManager:
                 stroke_width=stroke_width,
                 stroke_color=stroke_color,
                 export_cfg=app_cfg,
+                # V1.17.8：透传 bbox 扩边比例
+                expand_ratio=cfg.get("inpainter_expand_ratio", 0.03),
+                # V1.17.10：透传是否保留无字版中间产物
+                keep_clean_image=cfg.get("keep_clean_image", False),
             )
-            status.status = "done"
-            status.stage = "embedded"
+            # V1.17.6：embed() 可能因全部块失败而在内部设置 stage=STAGE_FAILED，
+            # 需重新加载 proj 读取实际 stage，避免硬编码 "embedded" 掩盖失败状态。
+            # 回退到空串而非 "embedded"，与 _run_pipeline 的 None 回退语义一致，
+            # 避免 load_project 返回 None 时误标为成功
+            proj_after = load_project(leaf)
+            final_stage = proj_after.stage if proj_after else ""
+            if final_stage == STAGE_FAILED:
+                status.status = "failed"
+                status.error = "嵌字失败：全部块嵌字失败"
+                status.error_detail = "全部块嵌字失败，请检查 run.log 或重试"
+            else:
+                status.status = "done"
+            status.stage = final_stage
+            # V1.17.11：SSE 推送终态/失败态
+            self._notify(leaf)
         except PipelineCancelled:
             logger.info("嵌字已中止: %s", leaf)
             status.status = "cancelled"
-            status.stage = "cancelled"
+            status.stage = STAGE_CANCELLED
+            # V1.17.11：SSE 推送 cancelled 状态
+            self._notify(leaf)
         except (MangaTranslatorError, ProjectIOError, ProjectCorruptedError, RuntimeError, OSError, ValueError) as e:
             logger.exception("嵌字执行失败: %s", e)
             status.status = "failed"
@@ -408,11 +571,13 @@ class TaskManager:
             try:
                 proj = load_project(leaf)
                 if proj is not None:
-                    proj.stage = "failed"
+                    proj.stage = STAGE_FAILED
                     from ..storage.project_store import save_project
                     save_project(proj, leaf)
             except (ProjectIOError, ProjectCorruptedError) as save_err:
                 logger.warning("保存 failed 状态失败 %s: %s", leaf, save_err)
+            # V1.17.11：SSE 推送 failed 状态
+            self._notify(leaf)
         finally:
             status.finished_at = datetime.now().isoformat(timespec="seconds")
             _detach_log_handler(log_handler)

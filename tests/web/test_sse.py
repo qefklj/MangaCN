@@ -1,0 +1,228 @@
+"""TaskManager 发布订阅 + SSE 端点测试。
+
+V1.17.11 Part B：验证 subscribe/unsubscribe/_build_progress_snapshot/_notify
+的线程安全与正确性，覆盖 asyncio 与 thread-safe 两类订阅者。
+"""
+from __future__ import annotations
+
+import asyncio
+import queue as thread_queue
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+from manga_translator.web.task_manager import TaskManager, TaskStatus
+
+
+@pytest.fixture
+def task_manager():
+    return TaskManager(max_workers=1)
+
+
+# ---- Task 1: subscribe / unsubscribe / _build_progress_snapshot / _ensure_loop ----
+
+
+def test_subscribe_unsubscribe(task_manager, tmp_path: Path):
+    """subscribe 返回 asyncio.Queue 并加入订阅集；unsubscribe 移除。"""
+    leaf = tmp_path / "project"
+
+    async def _run():
+        q = await task_manager.subscribe(leaf)
+        assert leaf in task_manager._subscribers
+        assert q in task_manager._subscribers[leaf]
+        task_manager.unsubscribe(leaf, q)
+        assert leaf not in task_manager._subscribers
+        return q
+
+    asyncio.run(_run())
+
+
+def test_build_progress_snapshot_idle(task_manager, tmp_path: Path):
+    """无任务时返回 task_status=idle 的快照。"""
+    leaf = tmp_path / "project"
+    snapshot = task_manager._build_progress_snapshot(leaf)
+    assert snapshot["task_status"] == "idle"
+    assert snapshot["current"] == 0
+    assert snapshot["ratio"] == 0.0
+
+
+def test_ensure_loop_captures_running_loop():
+    """_ensure_loop 在事件循环线程捕获 loop 引用。"""
+    tm = TaskManager(max_workers=1)
+
+    async def _run():
+        loop = tm._ensure_loop()
+        assert loop is asyncio.get_running_loop()
+        # 幂等：再次调用返回同一实例
+        assert tm._ensure_loop() is loop
+
+    asyncio.run(_run())
+    assert tm._loop is not None
+
+
+def test_notify_noop_when_no_loop_and_no_threadsafe_subs(task_manager, tmp_path: Path):
+    """_loop=None 且无 thread-safe 订阅者时 _notify 不报错。"""
+    tm = task_manager
+    tm._notify(tmp_path / "nonexistent")  # 不应抛异常
+
+
+# ---- Task 2: _notify 跨线程投递 + ProgressTracker callback ----
+
+
+def test_notify_delivers_to_asyncio_subscriber(task_manager, tmp_path: Path):
+    """_notify 通过 loop.call_soon_threadsafe 向 asyncio 订阅者投递快照。"""
+    leaf = tmp_path / "project"
+
+    async def _run():
+        task_manager._ensure_loop()
+        q = await task_manager.subscribe(leaf)
+        with task_manager._lock:
+            task_manager._tasks[leaf] = TaskStatus(
+                leaf=leaf, status="running", stage="translating"
+            )
+        task_manager._notify(leaf)
+        # 让事件循环处理 call_soon_threadsafe 调度
+        await asyncio.sleep(0.01)
+        snapshot = q.get_nowait()
+        assert snapshot["task_status"] == "running"
+        assert snapshot["stage"] == "translating"
+
+    asyncio.run(_run())
+
+
+def test_notify_noop_without_subscribers(task_manager, tmp_path: Path):
+    """无订阅者时 _notify 不报错（_loop 已捕获但订阅集空）。"""
+    leaf = tmp_path / "project"
+
+    async def _run():
+        task_manager._ensure_loop()
+        task_manager._notify(leaf)  # 不应抛异常
+
+    asyncio.run(_run())
+
+
+def test_progress_callback_triggers_notify(task_manager, tmp_path: Path):
+    """ProgressTracker callback 注入后，update 触发 _notify。"""
+    leaf = tmp_path / "project"
+    task_manager._loop = MagicMock()  # mock loop 避免 call_soon_threadsafe 真实调度
+    # 添加 mock asyncio 订阅者，让 _notify 走 call_soon_threadsafe 分支
+    mock_queue = MagicMock()
+    with task_manager._lock:
+        task_manager._subscribers.setdefault(leaf, set()).add(mock_queue)
+
+    from manga_translator.pipeline.utils import ProgressTracker
+
+    tracker = ProgressTracker(callback=task_manager._make_progress_callback(leaf))
+    status = TaskStatus(leaf=leaf, status="running")
+    status.progress = tracker
+    with task_manager._lock:
+        task_manager._tasks[leaf] = status
+
+    tracker.update(1, 3, "processing")
+
+    # _notify 被调用，loop.call_soon_threadsafe 被调用（mock 验证）
+    assert task_manager._loop.call_soon_threadsafe.called
+
+
+# ---- Task 3: cancel 触发 _notify ----
+
+
+def test_cancel_triggers_notify(task_manager, tmp_path: Path):
+    """cancel() 内 status.status='cancelled' 后调用 _notify。"""
+    leaf = tmp_path / "project"
+    task_manager._loop = MagicMock()
+    # 添加 mock asyncio 订阅者，让 _notify 走 call_soon_threadsafe 分支
+    mock_queue = MagicMock()
+    with task_manager._lock:
+        task_manager._subscribers.setdefault(leaf, set()).add(mock_queue)
+
+    status = TaskStatus(leaf=leaf, status="running")
+    with task_manager._lock:
+        task_manager._tasks[leaf] = status
+
+    task_manager.cancel(leaf)
+
+    assert status.status == "cancelled"
+    # _notify 被调用（通过 loop.call_soon_threadsafe 调用验证）
+    assert task_manager._loop.call_soon_threadsafe.called
+
+
+# ---- Task 4: thread-safe 订阅 API ----
+
+
+def test_subscribe_threadsafe_returns_thread_safe_queue(task_manager, tmp_path: Path):
+    """subscribe_threadsafe 返回 queue.Queue（thread-safe）。"""
+    leaf = tmp_path / "project"
+    q = task_manager.subscribe_threadsafe(leaf)
+    assert isinstance(q, thread_queue.Queue)
+    assert leaf in task_manager._threadsafe_subscribers
+    assert q in task_manager._threadsafe_subscribers[leaf]
+
+
+def test_unsubscribe_threadsafe_removes_queue(task_manager, tmp_path: Path):
+    """unsubscribe_threadsafe 移除订阅。"""
+    leaf = tmp_path / "project"
+    q = task_manager.subscribe_threadsafe(leaf)
+    task_manager.unsubscribe_threadsafe(leaf, q)
+    assert leaf not in task_manager._threadsafe_subscribers
+
+
+def test_notify_delivers_to_threadsafe_subscriber(task_manager, tmp_path: Path):
+    """_notify 向 thread-safe 订阅者直接 put 快照。"""
+    leaf = tmp_path / "project"
+    q = task_manager.subscribe_threadsafe(leaf)
+
+    with task_manager._lock:
+        task_manager._tasks[leaf] = TaskStatus(
+            leaf=leaf, status="running", stage="embedding"
+        )
+
+    task_manager._notify(leaf)  # _loop=None 但有 thread-safe 订阅者
+
+    snapshot = q.get_nowait()
+    assert snapshot["task_status"] == "running"
+    assert snapshot["stage"] == "embedding"
+
+
+# ---- Task 5: clear_status 哨兵 + is_leaf_cleared ----
+
+
+def test_clear_status_sends_sentinel_to_asyncio_subscriber(task_manager, tmp_path: Path):
+    """clear_status 向 asyncio 订阅者投递 None 哨兵。"""
+    leaf = tmp_path / "project"
+
+    async def _run():
+        task_manager._ensure_loop()
+        q = await task_manager.subscribe(leaf)
+        with task_manager._lock:
+            task_manager._tasks[leaf] = TaskStatus(leaf=leaf, status="running")
+        task_manager.clear_status(leaf)
+        await asyncio.sleep(0.01)  # 让 call_soon_threadsafe 调度
+        sentinel = q.get_nowait()
+        assert sentinel is None
+        assert leaf not in task_manager._subscribers
+        assert leaf not in task_manager._tasks
+
+    asyncio.run(_run())
+
+
+def test_clear_status_sends_sentinel_to_threadsafe_subscriber(task_manager, tmp_path: Path):
+    """clear_status 向 thread-safe 订阅者投递 None 哨兵。"""
+    leaf = tmp_path / "project"
+    q = task_manager.subscribe_threadsafe(leaf)
+    with task_manager._lock:
+        task_manager._tasks[leaf] = TaskStatus(leaf=leaf, status="running")
+    task_manager.clear_status(leaf)
+    sentinel = q.get_nowait()
+    assert sentinel is None
+    assert leaf not in task_manager._threadsafe_subscribers
+
+
+def test_is_leaf_cleared(task_manager, tmp_path: Path):
+    """is_leaf_cleared 返回 leaf 是否在 _tasks 中。"""
+    leaf = tmp_path / "project"
+    assert task_manager.is_leaf_cleared(leaf) is True
+    with task_manager._lock:
+        task_manager._tasks[leaf] = TaskStatus(leaf=leaf, status="running")
+    assert task_manager.is_leaf_cleared(leaf) is False
