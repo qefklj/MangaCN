@@ -365,7 +365,24 @@ def update_config(payload: ConfigUpdate) -> ConfigResponse:
     save_config(cfg, target="user")
 
     # 重新加载以反映持久化后的真实状态
-    return _config_to_response(load_config())
+    response = _config_to_response(load_config())
+
+    # V1.17.5: 保存 cuda 配置时预检 CUDA 可用性
+    if data.get("inpainter_device") == "cuda":
+        try:
+            import onnxruntime as ort
+
+            providers = ort.get_available_providers()
+            if "CUDAExecutionProvider" not in providers:
+                response.warning = (
+                    "已保存 cuda 设备配置，但当前环境未检测到 CUDA 支持。"
+                    "请安装 onnxruntime-gpu 和 CUDA Toolkit，"
+                    "否则嵌字阶段将报错。当前可临时改回 auto 或 cpu。"
+                )
+        except ImportError:
+            response.warning = "未安装 onnxruntime，无法预检 CUDA 可用性。"
+
+    return response
 
 
 @router.post("/config/test-ollama", response_model=OllamaTestResponse)

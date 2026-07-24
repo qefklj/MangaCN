@@ -255,6 +255,8 @@ class ConfigResponse(BaseModel):
     api_key: str = ""
     api_base_url: str = ""
     api_model: str = ""
+    # V1.17.5: 配置保存时的预检警告（如 CUDA 不可用）
+    warning: str | None = None
 
 
 class ConfigUpdate(BaseModel):

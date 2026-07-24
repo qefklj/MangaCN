@@ -56,11 +56,16 @@ export async function saveSettings() {
             body: JSON.stringify(payload)
         });
         if (!resp.ok) {
-            const data = await resp.json();
-            alert('保存失败: ' + (data.detail || resp.status));
+            const errData = await resp.json();
+            alert('保存失败: ' + (errData.detail || resp.status));
             return;
         }
+        // V1.17.5: 检查后端预检 warning（如 CUDA 不可用）
+        const data = await resp.json();
         showToast('已保存', 'success');
+        if (data.warning) {
+            showToast(data.warning, 'warning');
+        }
     } catch (err) {
         console.error('保存配置失败:', err);
         showToast('保存配置失败', 'error');

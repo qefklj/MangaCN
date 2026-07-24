@@ -690,6 +690,9 @@ python -m playwright install chromium
 - 图块双向高亮联动（点击 canvas 块 ↔ 侧边栏行高亮）
 - 流程模块化（3 阶段开关 + 暂停校对）
 - V1.17.5：合并「嵌字」与「导出」为单一「嵌字并导出」阶段（前端 UI + localStorage 旧数据自动迁移）
+- V1.17.5：favicon.ico 图标添加（消除浏览器 404 请求）
+- V1.17.5：CUDA 预检 —— 保存 cuda 设备配置时检查 onnxruntime CUDAExecutionProvider 可用性，不可用返回 warning 提示安装环境
+- V1.17.5：onnxruntime → onnxruntime-gpu 1.23.2（自带 CUDA 运行时 DLL，RTX 4070 GPU 加速 LaMa 修复）
 - 校正继续按钮（自动读取 stage 选择 resume/translate/embed 端点）
 - 阶段开关与批量选择状态全局持久化（localStorage）
 - 任务失败弹出错误分类 modal（含建议操作）
