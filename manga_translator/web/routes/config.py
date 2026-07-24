@@ -78,9 +78,8 @@ _FIELD_MAP: dict[str, str] = {
     "model": "ollama_model",
 }
 
-# web_roots 最大长度，超出截断尾部，避免历史列表无限增长
-# 20 项足够覆盖常用漫画目录切换历史，超过则丢弃最旧条目
-_MAX_WEB_ROOTS = 20
+# web_roots 最大长度由 AppConfig.max_web_roots 控制（默认 20），
+# add_root 端点在 L251 引用 cfg.max_web_roots 截断尾部。
 
 
 def _config_to_response(cfg) -> ConfigResponse:
