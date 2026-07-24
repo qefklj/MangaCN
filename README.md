@@ -738,6 +738,15 @@ python -m playwright install chromium
 - PyTorch / torchvision / torchaudio 版本同步
 - 移除 output/ 导出模式 + 叶子文件夹检测增强
 - 快捷启动脚本（Windows + POSIX 双平台）
+- 代码结构优化（S1-3/S2/S3）：
+  - 巨型文件拆分：projects.py 拆为 4 个路由子模块（lifecycle/batch/rework/reference）；tasks.py 拆为 task_manager.py + batch_task_manager.py；app.js（4335 行）拆为 7 个 ESM 模块；style.css（2125 行）拆为 base/components/layout/modals 4 个文件
+  - HTTP 客户端复用：config.py 路由层直接 httpx.get 改用 OllamaTranslator.health_check() / list_models()，translator 实例统一 with 语法管理生命周期
+  - 魔法数提取：task_max_workers / http_timeout / batch_poll_interval / max_web_roots 提取到 AppConfig，CLI host/port 默认从配置读取
+  - warnings 局部化：comic_text_detector 模块级 filterwarnings('ignore') 移到调用边界 with catch_warnings()
+  - jpeg_quality 默认值统一为 100（AppConfig / DEFAULT_JPEG_QUALITY / OptimizerConfig 三处对齐），最大限度保证导出质量
+  - fs.py 盘符硬编码提取为 _WINDOWS_DRIVE_LETTERS 常量（跳过 A/B 软盘保留盘符）
+  - 死代码清理：_MAX_WEB_ROOTS 常量删除（已由 AppConfig.max_web_roots 取代）
+  - docstring 补充：build_project_tree / Project 类标注架构位置与未来拆分方向
 
 ---
 
