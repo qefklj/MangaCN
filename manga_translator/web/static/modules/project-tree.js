@@ -2,6 +2,7 @@
 // 依赖 utils.js（state/常量/工具）, settings.js（loadConfig）。
 import { state, STAGE_LABELS, PT_COLLAPSED_KEY, BATCH_STAGES, BATCH_STAGE_SWITCHES_KEY, showToast, formatError, debounce } from './utils.js';
 import { loadConfig } from './settings.js';
+import { playPauseBeep } from './error-modal.js';
 
 // 从 localStorage 读取批量阶段勾选状态
 export function loadBatchStageSwitches() {
@@ -436,6 +437,10 @@ function buildBatchPayload(leafPaths, enabledStages, cfg) {
         inpainter_models_dir: cfg.models_dir || null,
         output_format: cfg.output_format || 'keep',
         orientation_override: cfg.orientation_override || null,
+        // V1.17.11：补齐此前遗漏的字段，与 PipelineConfig 字段集对齐
+        keep_clean_image: cfg.keep_clean_image || false,
+        inpainter_expand_ratio: cfg.inpainter_expand_ratio ?? 0.03,
+        stroke_width: cfg.stroke_width ?? null,
         checkpoints: [],
     };
 }
@@ -532,6 +537,8 @@ export function startBatchPolling(batchId, total) {
             state.batchPollTimer = null;
             const msg = `批量任务完成：成功 ${status.done}，失败 ${status.failed}`;
             showToast(msg, status.failed > 0 ? 'error' : 'success');
+            // V1.17.9：批量全部完成时播放叮咚提示音
+            playPauseBeep();
             state.currentBatchId = null;
             // 完成后刷新树以反映新 stage 状态（保留当前检索词）
             const searchInput = document.getElementById('project-search');

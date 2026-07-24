@@ -6,8 +6,9 @@
 
 - **OCR 提取**：基于 comic-text-detector 自定义 TextDetector 实现的文字检测 + manga-ocr 的文字识别，支持竖排/横排自动检测
 - **LLM 翻译**：通过 Ollama 调用本地大模型翻译，故事级上下文 + 分块摘要保证连贯
-- **嵌字回填**：修复背景 + 渲染译文，支持块级位置/字体调整
+- **嵌字回填**：修复背景 + 渲染译文，支持块级位置/字体调整；V1.17.10 起改为整图修复（合并所有 bbox 单次推理，消除逐块接缝）
 - **无字版项目嵌字（V1.16 新增）**：选择无字版项目作为嵌字底图，按文件名对应原图嵌字，跳过背景修复
+- **保留无字版中间产物（V1.17.10 新增）**：勾选设置后嵌字时将修复后的无字版底图保存到导出目录 clean/ 子目录，可后续作为无字版项目嵌字底图
 - **描边字体（V1.16 新增）**：嵌字文字支持黑白双层描边，无背景修复也能在任何底色上清晰可读
 - **Web 工作台**：
   - 目录树浏览 + 检索 + 批量处理（V1.1 新增）
@@ -693,6 +694,21 @@ python -m playwright install chromium
 - V1.17.5：favicon.ico 图标添加（消除浏览器 404 请求）
 - V1.17.5：CUDA 预检 —— 保存 cuda 设备配置时检查 onnxruntime CUDAExecutionProvider 可用性，不可用返回 warning 提示安装环境
 - V1.17.5：onnxruntime → onnxruntime-gpu 1.23.2（自带 CUDA 运行时 DLL，RTX 4070 GPU 加速 LaMa 修复）
+- V1.17.6：嵌字失败状态一致性修复 —— 全部块嵌字失败时 project.stage 标记为 failed（不再误显示绿色"已嵌字"）；task_manager 读取实际 stage 决定 task_status；前端 polling done 分支动态使用 data.stage 渲染徽章（不再硬编码 embedded）
+- V1.17.6：CUDA 预检 warning 改进 —— warning 包含当前 Python 路径与 onnxruntime providers 列表，帮助诊断 Web 服务使用的 Python 与安装 onnxruntime-gpu 的环境不一致问题
+- V1.17.6：CUDA 环境诊断可视化面板 —— 设置页「嵌字」区域新增「检测 CUDA 环境」按钮，点击后渲染诊断面板：状态横幅（绿色/红色）、Python 路径、onnxruntime 版本、providers 徽章（CUDAExecutionProvider 绿色高亮）、GPU 名称与 torch.cuda 状态、针对性提示（环境不一致/未安装/CUDA Toolkit 缺失）；后端新增 GET /api/config/cuda-check 端点集中返回 onnxruntime + torch CUDA 检测结果
+- V1.17.6：翻译解析中文引号容错 —— LLM（如 qwen3.5-abliterated）在中文语境下倾向用中文引号 " " (U+201C/U+201D) 包裹 JSON 值导致 json.loads 失败（单块时容错生效，多块时全部失败）；_parse_translation_json 新增尝试 2（中文引号归一化）和尝试 4（正则逐项提取，处理截断场景）；翻译 prompt 新增「禁止使用中文引号」约束
+- V1.17.6：onnxruntime-gpu 覆盖防护 —— pyproject.toml [gpu] 依赖添加互斥注释，说明 onnxruntime（CPU）与 onnxruntime-gpu 模块名相同，同时安装会导致后装者覆盖前者文件
+- V1.17.7：工作流完成后「重新开始」支持按勾选阶段强制重做 —— 前端在 done/failed/cancelled 状态点「重新开始」时传 force_rerun=true；runner 对勾选启用的阶段传 force=True 给 translate/embed（绕过 stage=embedded 跳过判断）；导出图片重名自动重命名（stem_1.ext, stem_2.ext...）保护已有导出文件不被覆盖
+- V1.17.8：onnxruntime-gpu CUDA DLL 自动发现 —— Windows 下未安装系统级 CUDA Toolkit 时 onnxruntime-gpu 报 error 126（找不到 cudart64_12.dll / cudnn64_9.dll）。_onnx_utils 新增 _ensure_torch_cuda_dlls()，创建 ONNX session 前自动把 PyTorch 自带的 torch/lib 目录加入 DLL 搜索路径（os.add_dll_directory），复用 torch 2.6+cu124 已有的 CUDA 12 + cuDNN 9 DLL，免装系统级 CUDA；进程内只执行一次，找不到 torch 则静默跳过回退 CPU
+- V1.17.8：LaMa bbox 扩边比例可配置 —— 原 _lama_base 硬编码 0.1（10%）导致修复区域明显大于实际文字框。新增 AppConfig.inpainter_expand_ratio（默认 0.03=3%），前端设置页「修复扩边比例」输入框可调（0~0.5）；embed/runner/task_manager/blocks 全链路透传；settings.js 修复 step 含小数点的 number 字段用 parseFloat 避免 0.03 被截为 0
+- V1.17.9：工作流完成提示音 —— 单项目 done 状态与批量任务全部完成时播放叮咚提示音（复用 playPauseBeep，与暂停提示音同机制）；project-tree.js 新增 error-modal.js 的 playPauseBeep 导入
+- V1.17.9：white 后端改为背景色检测填充 —— 原 WhiteFillInpainter 硬编码纯白填充，对灰底/黑底漫画留下明显白块。改为检测 bbox 外围 5px 环带的中位数 RGB 作为背景色，用该颜色填充 bbox 区域；中位数对少量线稿/网点噪声鲁棒；bbox 覆盖整图无外围像素时回退白色；保留类名兼容已有配置与测试
+- V1.17.9：新增 big_lama_manga 漫画特化修复后端 —— 基于 dmMaze/anime-manga-inpainting 的 big-lama 漫画特化版权重（TorchScript .pt 格式），专为漫画线稿/网点还原优化，效果优于通用 LaMa large。需 torch 可选依赖；forward 签名 (image, mask) 与 manga_inpaintor 一致；输入尺寸 1024×1024 保留更多细节。解决 torch.jit.load 不支持中文路径问题：检测到路径含非 ASCII 字符时自动复制到系统临时英文路径加载，close() 时清理
+- V1.17.10：嵌字逻辑重构为整图修复 —— 原 _embed_image 逐块调用 inpainter.fill（N 块 = N 次推理），改为合并所有 bbox 为单个 mask 单次调用 inpainter.fill_many（N 块 = 1 次推理），效率提升并消除逐块修复接缝。InpainterBackend 协议新增 fill_many 接口，各后端（white / lama_large / big_lama_manga）实现整图修复逻辑；_embed_image 拆分为预提取颜色 → 整图修复 → 批量渲染三阶段，修复前从原图提取文字颜色避免修复后丢失
+- V1.17.10：新增「保留无字版」配置项 —— AppConfig.keep_clean_image（默认 False），前端设置页「修复扩边比例」下方新增复选框。勾选后嵌字时将修复后的无字版底图保存到导出目录 clean/ 子目录，便于后续作为无字版项目嵌字底图使用；settings.js 支持 checkbox 类型配置的加载与保存
+- V1.17.10：修复非 white 后端嵌字卡死 —— _InpainterWithFallback 包装器仅实现 fill 未实现 fill_many，V1.17.10 整图修复重构后 embed 调用 fill_many 抛 AttributeError 不在 embed/task_manager 捕获范围内，被 ThreadPoolExecutor 吞掉导致任务永远卡在 running。补全 fill_many 委托方法（与 fill 一致的 ModelDownloadError 回退逻辑）+ close 资源释放；embed.py 异常捕获增补 AttributeError 作为防御
+- V1.17.11 Part A：修复 keep_clean_image 与 inpainter_expand_ratio 链路断裂 —— PipelineConfig schema 未声明字段，pydantic v2 extra=ignore 静默丢弃前端配置，导致勾选「保留无字版」后 clean/ 子目录未生成、扩边比例调整不生效。补齐 schema 字段 + buildBatchPayload 枚举字段（含 stroke_width）
 - 校正继续按钮（自动读取 stage 选择 resume/translate/embed 端点）
 - 阶段开关与批量选择状态全局持久化（localStorage）
 - 任务失败弹出错误分类 modal（含建议操作）

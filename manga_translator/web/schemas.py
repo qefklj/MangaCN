@@ -143,6 +143,10 @@ class PipelineConfig(BaseModel):
     checkpoints: list[str] = Field(default_factory=list)  # ["extract", "review", "embed"]
     # V1.16：嵌字描边宽度（像素），None 表示用 AppConfig.embed_stroke_width 默认值
     stroke_width: int | None = None
+    # V1.17.10：保留无字版中间产物，勾选后嵌字时保存到导出目录 clean/ 子目录
+    keep_clean_image: bool = False
+    # V1.17.8：LaMa bbox 扩边比例，透传给 inpainter 后端
+    inpainter_expand_ratio: float = 0.03
 
 
 class StartRequest(PipelineConfig):
@@ -152,10 +156,15 @@ class StartRequest(PipelineConfig):
     支持项目详情页阶段开关面板下发的开关状态。两者缺省为空 dict，
     路由层会把空 dict 视为「未提供」，转换为 None 透传给 TaskManager，
     run_full_pipeline 内部兼容逻辑接管，行为与旧调用方一致。
+
+    V1.17.7：新增 force_rerun 字段，工作流完成后（done/failed/cancelled）
+    点「重新开始」时由前端置 True，后端对勾选启用的阶段强制重做
+    （传 force=True 给 translate/embed），而非因 stage=embedded 跳过。
     """
 
     stage_switches: dict[str, StageSwitch] = Field(default_factory=dict)
     pause_after: dict[str, bool] = Field(default_factory=dict)
+    force_rerun: bool = False
 
 
 # ---- 文件系统浏览（Task 1：无 root 启动 + 浏览器内选择目录）----
@@ -247,6 +256,10 @@ class ConfigResponse(BaseModel):
     inpainter_device: str = "auto"
     output_format: str = "keep"
     orientation_override: str | None = None
+    # V1.17.8：LaMa bbox 扩边比例
+    inpainter_expand_ratio: float = 0.03
+    # V1.17.10：是否保留无字版中间产物
+    keep_clean_image: bool = False
     # V1.1：导出命名配置，默认值与 AppConfig 保持一致
     export_prefix: str = ""
     export_suffix: str = " (lkj机翻)"
@@ -271,6 +284,10 @@ class ConfigUpdate(BaseModel):
     inpainter_device: str | None = None
     output_format: str | None = None
     orientation_override: str | None = None
+    # V1.17.8：LaMa bbox 扩边比例，None 表示不更新
+    inpainter_expand_ratio: float | None = None
+    # V1.17.10：是否保留无字版中间产物，None 表示不更新
+    keep_clean_image: bool | None = None
     # V1.1：导出命名配置，None 表示不更新该字段
     export_prefix: str | None = None
     export_suffix: str | None = None
@@ -357,6 +374,23 @@ class FontTestResponse(BaseModel):
 
     ok: bool
     family: str | None = None
+    error: str | None = None
+
+
+class CudaCheckResponse(BaseModel):
+    """V1.17.6：CUDA 环境诊断响应体。
+
+    供设置页「检测 CUDA 环境」可视化面板使用，集中返回 onnxruntime / torch
+    的 CUDA 支持信息，帮助用户诊断「已装 onnxruntime-gpu 但 Web 服务未检测到」
+    的环境不一致问题（通常是 Web 服务使用了不同的 Python 环境）。
+    """
+
+    python_path: str
+    onnxruntime_version: str | None = None
+    providers: list[str] = []
+    cuda_available: bool = False
+    torch_cuda_available: bool | None = None
+    gpu_name: str | None = None
     error: str | None = None
 
 
