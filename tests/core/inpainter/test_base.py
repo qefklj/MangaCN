@@ -2,7 +2,7 @@
 from pathlib import Path
 import numpy as np
 from PIL import Image
-from manga_translator.core.inpainter.base import mask_to_fill_bbox, BBox
+from manga_translator.core.inpainter.base import mask_to_fill_bbox
 
 
 def test_mask_path_none_returns_fallback_bbox():
