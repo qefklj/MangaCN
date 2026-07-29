@@ -24,6 +24,8 @@ from typing import Any
 from ..config import ensure_hf_home, load_config, resolve_font_path
 from ..core.detector import Detector
 from ..core.ocr import OCR
+from ..core.paddle_ocr import PaddleOCREngine  # V2.0.4.3：paddleocr 后端
+from ..core.paddle_ocr_vl import PaddleOCRVLEngine  # V1.19.4：PaddleOCR-VL 后端
 from ..exceptions import (
     MangaTranslatorError,
     PipelineCancelled,
@@ -382,13 +384,19 @@ class TaskManager:
             font_path = _resolve_font(cfg.get("font_path"))
             # V1.16：解析描边参数；cfg.stroke_width 为 None 时回退 AppConfig 默认值
             stroke_width, stroke_color = _resolve_stroke_params(cfg.get("stroke_width"))
+            # V2.0.3 修复：ocr_backend 未透传时（前端不传字段）从 AppConfig 读取，
+            # 避免回退到 manga_ocr 导致 VLM 后端不生效
+            ocr_backend_val = cfg.get("ocr_backend")
+            if ocr_backend_val is None:
+                ocr_backend_val = load_config().ocr_backend
+            logger.info("OCR 后端选择: %s", ocr_backend_val)
             run_full_pipeline(
                 leaf,
                 ollama_url=cfg["ollama_url"],
                 model=cfg["model"],
                 context_size=cfg["context_size"],
                 font_path=font_path,
-                inpainter_name=cfg.get("inpainter_name", "white"),
+                inpainter_name=cfg.get("inpainter_name", "solid_fill"),
                 inpainter_device=cfg.get("inpainter_device", "auto"),
                 inpainter_models_dir=cfg.get("inpainter_models_dir"),
                 output_format=cfg.get("output_format", "keep"),
@@ -403,14 +411,51 @@ class TaskManager:
                 pause_after=cfg.get("pause_after"),
                 stroke_width=stroke_width,
                 stroke_color=stroke_color,
-                # V1.17.8：透传 bbox 扩边比例
-                expand_ratio=cfg.get("inpainter_expand_ratio", 0.03),
+                # V1.18.1：透传 SolidFill/DominantFill 避角采样参数
+                corner_trim_ratio=cfg.get("solid_fill_corner_trim_ratio", 0.2),
+                ring_ratio=cfg.get("solid_fill_ring_ratio", 0.05),
                 # V1.17.10：透传是否保留无字版中间产物
                 keep_clean_image=cfg.get("keep_clean_image", False),
+                # V1.18.2：透传 LaMa 大图分块修复阈值
+                large_image_threshold=cfg.get("lama_large_image_threshold", 1048576),
+                bbox_side_threshold=cfg.get("lama_bbox_side_threshold", 683),
+                bbox_merge_threshold=cfg.get("lama_bbox_merge_threshold", 720),
+                bbox_sum_threshold=cfg.get("lama_bbox_sum_threshold", 1400),
+                topaz_exe_path=cfg.get("topaz_exe_path", ""),
+                # V1.18.6：透传填充扩边比例 + grid_fill 后端配置
+                fill_expand_ratio=cfg.get("fill_expand_ratio", 0.05),
+                grid_fill_period=cfg.get("grid_fill_period", 1),
+                grid_fill_interval_ratio=cfg.get("grid_fill_interval_ratio", 1.0),
+                # V1.19.0：透传 OCR mask 配置
+                ocr_use_mask=cfg.get("ocr_use_mask", True),
+                ocr_mask_dilate=cfg.get("ocr_mask_dilate", 5),
+                # V1.19.0：透传翻译思考模式
+                translation_think_mode=cfg.get("translation_think_mode", False),
+                translation_timeout=cfg.get("translation_timeout", 2),
                 # V1.16.1：透传 AppConfig 让 embed 按命名规则导出到同层级文件夹
                 config=load_config(),
                 # V1.17.7：工作流完成后点「重新开始」时强制重做勾选阶段
                 force_rerun=cfg.get("force_rerun", False),
+                # V1.19.4：透传 OCR 后端选择与引擎
+                # V2.0.3：paddleocr_vl_manga 使用漫画特化微调权重
+                # V2.0.4.3：paddleocr 后端引擎 + VL/PaddleOCR 扩边比例
+                paddle_engine=(
+                    get_paddle_engine()
+                    if ocr_backend_val == "paddleocr"
+                    else None
+                ),
+                vl_expand_ratio=cfg.get("vl_expand_ratio", 0.1),
+                # V2.0.4.3：透传 bbox 重叠抑制包含阈值
+                bbox_contain_threshold=cfg.get("bbox_contain_threshold", 0.8),
+                # ocr_backend_val 已在上方解析（cfg 未传时从 AppConfig 读取）
+                ocr_backend=ocr_backend_val,
+                paddle_vl_engine=(
+                    get_paddle_vl_engine(variant="manga")
+                    if ocr_backend_val == "paddleocr_vl_manga"
+                    else get_paddle_vl_engine()
+                    if ocr_backend_val == "paddleocr_vl"
+                    else None
+                ),
             )
             proj = load_project(leaf)
             final_stage = proj.stage if proj else ""
@@ -524,7 +569,7 @@ class TaskManager:
             embed(
                 proj,
                 font_path=font_path,
-                inpainter_name=cfg.get("inpainter_name", "white"),
+                inpainter_name=cfg.get("inpainter_name", "solid_fill"),
                 inpainter_device=cfg.get("inpainter_device", "auto"),
                 inpainter_models_dir=cfg.get("inpainter_models_dir"),
                 output_format=cfg.get("output_format", "keep"),
@@ -536,10 +581,21 @@ class TaskManager:
                 stroke_width=stroke_width,
                 stroke_color=stroke_color,
                 export_cfg=app_cfg,
-                # V1.17.8：透传 bbox 扩边比例
-                expand_ratio=cfg.get("inpainter_expand_ratio", 0.03),
+                # V1.18.1：透传 SolidFill/DominantFill 避角采样参数
+                corner_trim_ratio=cfg.get("solid_fill_corner_trim_ratio", 0.2),
+                ring_ratio=cfg.get("solid_fill_ring_ratio", 0.05),
                 # V1.17.10：透传是否保留无字版中间产物
                 keep_clean_image=cfg.get("keep_clean_image", False),
+                # V1.18.2：透传 LaMa 大图分块修复阈值
+                large_image_threshold=cfg.get("lama_large_image_threshold", 1048576),
+                bbox_side_threshold=cfg.get("lama_bbox_side_threshold", 683),
+                bbox_merge_threshold=cfg.get("lama_bbox_merge_threshold", 720),
+                bbox_sum_threshold=cfg.get("lama_bbox_sum_threshold", 1400),
+                topaz_exe_path=cfg.get("topaz_exe_path", ""),
+                # V1.18.6：透传填充扩边比例 + grid_fill 后端配置
+                fill_expand_ratio=cfg.get("fill_expand_ratio", 0.05),
+                grid_fill_period=cfg.get("grid_fill_period", 1),
+                grid_fill_interval_ratio=cfg.get("grid_fill_interval_ratio", 1.0),
             )
             # V1.17.6：embed() 可能因全部块失败而在内部设置 stage=STAGE_FAILED，
             # 需重新加载 proj 读取实际 stage，避免硬编码 "embedded" 掩盖失败状态。
@@ -595,6 +651,11 @@ _detector_singleton: Detector | None = None
 _ocr_singleton: OCR | None = None
 _detector_ocr_lock = threading.Lock()
 
+# V1.19.4：PaddleOCR-VL 引擎单例（paddleocr_vl 后端复用，避免重复加载 1.8GB 模型）
+# V2.0.3：缓存 variant 标记，切换 default/manga 时重建引擎
+_paddle_vl_engine_singleton: PaddleOCRVLEngine | None = None
+_paddle_vl_engine_variant: str | None = None
+
 
 def get_detector_and_ocr() -> tuple[Detector, OCR]:
     """获取进程级单例 Detector 与 OCR 实例（方案 A）。
@@ -619,3 +680,45 @@ def get_detector_and_ocr() -> tuple[Detector, OCR]:
         if _ocr_singleton is None:
             _ocr_singleton = OCR()
         return _detector_singleton, _ocr_singleton
+
+
+def get_paddle_vl_engine(variant: str = "default") -> PaddleOCRVLEngine:
+    """V1.19.4：获取进程级单例 PaddleOCRVLEngine 实例。
+
+    PaddleOCRVLEngine 内部懒加载：__init__ 仅创建 Python 对象，首次调用
+    recognize() / detect_and_recognize() 时才加载 PaddleOCR-VL 模型（~1.8GB，需 GPU）。
+    线程安全：复用 _detector_ocr_lock 保护单例赋值。
+
+    V2.0.3：variant 参数选择模型权重。"default" 用原版 PaddleOCR-VL，
+    "manga" 用 jzhang533/PaddleOCR-VL-For-Manga 漫画特化微调权重。
+    切换 variant 时丢弃旧单例并重建（旧模型显存在新引擎加载后由 Python GC 回收）。
+    """
+    global _paddle_vl_engine_singleton, _paddle_vl_engine_variant
+    with _detector_ocr_lock:
+        if _paddle_vl_engine_singleton is None or _paddle_vl_engine_variant != variant:
+            logger.info(
+                "创建 PaddleOCR-VL 引擎实例：variant=%s（旧 variant=%s）",
+                variant, _paddle_vl_engine_variant,
+            )
+            _paddle_vl_engine_singleton = PaddleOCRVLEngine(variant=variant)
+            _paddle_vl_engine_variant = variant
+        return _paddle_vl_engine_singleton
+
+
+# V2.0.4.3：PaddleOCR 引擎单例（paddleocr 后端复用，避免重复加载 ~50MB 模型）
+_paddle_engine_singleton: PaddleOCREngine | None = None
+
+
+def get_paddle_engine() -> PaddleOCREngine:
+    """V2.0.4.3：获取进程级单例 PaddleOCREngine 实例。
+
+    PaddleOCREngine 内部懒加载：__init__ 仅创建 Python 对象，首次调用
+    recognize() 时才加载 PaddleOCR PP-OCRv4 模型。
+    线程安全：复用 _detector_ocr_lock 保护单例赋值。
+    """
+    global _paddle_engine_singleton
+    with _detector_ocr_lock:
+        if _paddle_engine_singleton is None:
+            logger.info("创建 PaddleOCREngine 实例")
+            _paddle_engine_singleton = PaddleOCREngine()
+        return _paddle_engine_singleton
