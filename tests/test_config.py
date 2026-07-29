@@ -1,13 +1,14 @@
 """测试配置加载与字体解析。"""
 from __future__ import annotations
 
+import tempfile
 from pathlib import Path
 
 import pytest
 
 from manga_translator.config import (
     AppConfig,
-    INPAINTER_WHITE,
+    INPAINTER_SOLID_FILL,
     load_config,
     resolve_font_path,
     save_config,
@@ -19,7 +20,7 @@ def test_default_config():
     cfg = AppConfig()
     assert cfg.ollama_url == "http://localhost:11434"
     assert cfg.context_size == 4096
-    assert cfg.inpainter == INPAINTER_WHITE
+    assert cfg.inpainter == INPAINTER_SOLID_FILL
     assert cfg.jpeg_quality == 100
 
 
@@ -110,10 +111,16 @@ def test_app_config_loads_phase2_fields_from_toml(tmp_path: Path):
 
 
 def test_inpainter_options_includes_lama_mpe():
-    from manga_translator.config import INPAINTER_OPTIONS, INPAINTER_LAMA_MPE
+    from manga_translator.config import (
+        INPAINTER_GRID_FILL,
+        INPAINTER_OPTIONS,
+        INPAINTER_LAMA_MPE,
+    )
     assert INPAINTER_LAMA_MPE in INPAINTER_OPTIONS
-    # V1.17.9：新增 big_lama_manga 后端，共 4 个
-    assert len(INPAINTER_OPTIONS) == 4
+    assert INPAINTER_GRID_FILL in INPAINTER_OPTIONS
+    # V1.18.1：white 重命名为 solid_fill 并新增 dominant_fill，共 5 个
+    # V1.18.6：新增 grid_fill，共 6 个
+    assert len(INPAINTER_OPTIONS) == 6
 
 
 def test_output_format_options_complete():
@@ -234,3 +241,316 @@ def test_app_config_rstrip_no_change_for_clean_values():
     cfg = AppConfig(export_prefix="", export_suffix=" [klj机翻]")
     assert cfg.export_prefix == ""
     assert cfg.export_suffix == " [klj机翻]"
+
+
+# ---- V1.18.1：SolidFill 配置字段与 white 旧值拒绝 ----
+
+
+def test_load_config_rejects_white_inpainter():
+    """V1.18.1：旧 "white" 已重命名为 "solid_fill"，配置 inpainter="white" 应被拒绝。
+
+    检测到旧值时直接抛 ConfigError 而非静默回退，引导用户手动修改配置文件，
+    避免行为不一致。异常消息需点明新值 "solid_fill" 与版本 "V1.18.1" 便于排查。
+    """
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        config_path = Path(tmp_dir) / ".manga_translator.toml"
+        config_path.write_text(
+            'inpainter = "white"\n',
+            encoding="utf-8",
+        )
+        with pytest.raises(ConfigError) as exc_info:
+            load_config(workspace_override=config_path)
+        msg = str(exc_info.value)
+        assert "solid_fill" in msg
+        assert "V1.18.1" in msg
+
+
+def test_load_config_rejects_white_inpainter_name():
+    """V1.18.1：inpainter_name="white" 同样应被拒绝（Web 工作台并行字段）。"""
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        config_path = Path(tmp_dir) / ".manga_translator.toml"
+        config_path.write_text(
+            'inpainter_name = "white"\n',
+            encoding="utf-8",
+        )
+        with pytest.raises(ConfigError) as exc_info:
+            load_config(workspace_override=config_path)
+        msg = str(exc_info.value)
+        assert "solid_fill" in msg
+        assert "V1.18.1" in msg
+
+
+def test_solid_fill_corner_trim_ratio_clamps():
+    """V1.19.1：solid_fill_corner_trim_ratio 超范围时自动 clamp 到 [0, 0.5]。
+
+    用 clamp 替代 raise，避免配置错误导致项目无法启动。
+    """
+    cfg_high = AppConfig(solid_fill_corner_trim_ratio=0.7)
+    assert cfg_high.solid_fill_corner_trim_ratio == 0.5
+    cfg_low = AppConfig(solid_fill_corner_trim_ratio=-0.1)
+    assert cfg_low.solid_fill_corner_trim_ratio == 0.0
+
+
+def test_solid_fill_default_values():
+    """V1.18.1：AppConfig 默认 solid_fill 系列参数与 inpainter 后端。"""
+    cfg = AppConfig()
+    assert cfg.solid_fill_corner_trim_ratio == 0.2
+    assert cfg.solid_fill_ring_ratio == 0.05
+    assert cfg.inpainter == "solid_fill"
+    assert cfg.inpainter_name == "solid_fill"
+
+
+def test_solid_fill_fields_toml_roundtrip():
+    """V1.18.1：solid_fill 字段经 TOML 写入再加载保持一致。"""
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        config_path = Path(tmp_dir) / ".manga_translator.toml"
+        config_path.write_text(
+            'solid_fill_corner_trim_ratio = 0.3\n'
+            'solid_fill_ring_ratio = 0.08\n',
+            encoding="utf-8",
+        )
+        cfg = load_config(workspace_override=config_path)
+        assert cfg.solid_fill_corner_trim_ratio == 0.3
+        assert cfg.solid_fill_ring_ratio == 0.08
+
+
+# ---- V1.19.1：数值配置全量 clamp ----
+
+
+def test_clamp_fill_expand_ratio():
+    """V1.19.1：fill_expand_ratio 超 0.5 时自动 clamp 到 0.5。"""
+    cfg = AppConfig(fill_expand_ratio=1.0)
+    assert cfg.fill_expand_ratio == 0.5
+    cfg_low = AppConfig(fill_expand_ratio=-0.1)
+    assert cfg_low.fill_expand_ratio == 0.0
+
+
+def test_clamp_grid_fill_period():
+    """V1.19.3：grid_fill_period 为负/0 时自动 clamp 到 1（哨兵值=自动检测）。"""
+    cfg = AppConfig(grid_fill_period=-1)
+    assert cfg.grid_fill_period == 1
+    cfg2 = AppConfig(grid_fill_period=0)
+    assert cfg2.grid_fill_period == 1
+
+
+def test_clamp_grid_fill_interval_ratio():
+    """V1.19.1：grid_fill_interval_ratio 低于 0.1 时自动 clamp 到 0.1。"""
+    cfg = AppConfig(grid_fill_interval_ratio=0.0)
+    assert cfg.grid_fill_interval_ratio == 0.1
+
+
+def test_clamp_lama_thresholds():
+    """V1.19.1：LaMa 阈值低于下限时自动 clamp。"""
+    cfg = AppConfig(
+        lama_large_image_threshold=1,
+        lama_bbox_side_threshold=50,
+        lama_bbox_merge_threshold=50,
+        lama_bbox_sum_threshold=50,
+    )
+    assert cfg.lama_large_image_threshold == 100_000
+    assert cfg.lama_bbox_side_threshold == 100
+    assert cfg.lama_bbox_merge_threshold == 100
+    assert cfg.lama_bbox_sum_threshold == 100
+
+
+def test_clamp_context_size():
+    """V1.19.1：context_size 超出 [1024, 65536] 时自动 clamp。"""
+    cfg_low = AppConfig(context_size=0)
+    assert cfg_low.context_size == 1024
+    cfg_high = AppConfig(context_size=100_000)
+    assert cfg_high.context_size == 65536
+
+
+def test_no_duplicate_translation_fields():
+    """V1.19.1：translation_think_mode / translation_timeout 只定义一次。
+
+    重复定义会导致后定义覆盖前者，使 translation_timeout 类型从 int 变为 float。
+    """
+    cfg = AppConfig()
+    assert isinstance(cfg.translation_think_mode, bool)
+    assert isinstance(cfg.translation_timeout, int)
+    assert cfg.translation_timeout == 2
+
+
+# ---- V1.19.2：摘要预算参数 ----
+
+def test_summary_budget_defaults():
+    """V1.19.2：AppConfig 默认摘要预算参数正确。"""
+    cfg = AppConfig()
+    assert cfg.summary_budget_ratio == 0.05
+    assert cfg.summary_budget_min == 200
+    assert cfg.summary_budget_max == 800
+
+
+def test_summary_budget_ratio_clamp():
+    """V1.19.2：summary_budget_ratio 超出 [0.01, 0.20] 时 clamp 到边界。"""
+    cfg = AppConfig(summary_budget_ratio=0.001)
+    assert cfg.summary_budget_ratio == 0.01
+    cfg = AppConfig(summary_budget_ratio=0.5)
+    assert cfg.summary_budget_ratio == 0.20
+    cfg = AppConfig(summary_budget_ratio=0.10)
+    assert cfg.summary_budget_ratio == 0.10  # 合法值不变
+
+
+def test_summary_budget_min_max_clamp():
+    """V1.19.2：summary_budget_min/max 超出范围时 clamp 到边界。"""
+    cfg = AppConfig(summary_budget_min=50)
+    assert cfg.summary_budget_min == 100
+    # min=3000 clamp 到 2000，但 2000 > max=800（默认），触发 swap → min=800, max=2000
+    cfg = AppConfig(summary_budget_min=3000)
+    assert cfg.summary_budget_min == 800  # 交换后
+    assert cfg.summary_budget_max == 2000
+    cfg = AppConfig(summary_budget_max=100)
+    assert cfg.summary_budget_max == 200
+    cfg = AppConfig(summary_budget_max=5000)
+    assert cfg.summary_budget_max == 4000
+
+
+def test_summary_budget_min_gt_max_swap():
+    """V1.19.2：summary_budget_min > max 时交换两者，不抛错。"""
+    cfg = AppConfig(summary_budget_min=800, summary_budget_max=200)
+    # 交换后 min=200, max=800
+    assert cfg.summary_budget_min == 200
+    assert cfg.summary_budget_max == 800
+
+
+def test_summary_budget_toml_roundtrip(tmp_path: Path):
+    """V1.19.2：摘要预算参数可序列化到 TOML 并往返读回。"""
+    workspace_config = tmp_path / ".manga_translator.toml"
+    cfg = AppConfig(
+        summary_budget_ratio=0.08,
+        summary_budget_min=300,
+        summary_budget_max=1000,
+    )
+    save_config(cfg, target="workspace", workspace_override=workspace_config)
+    loaded = load_config(workspace_override=workspace_config)
+    assert loaded.summary_budget_ratio == 0.08
+    assert loaded.summary_budget_min == 300
+    assert loaded.summary_budget_max == 1000
+
+
+# ---- V1.19.2：chunk_strategy 配置 ----
+
+def test_default_chunk_strategy():
+    """V1.19.2：AppConfig 默认 chunk_strategy='by_image'。"""
+    cfg = AppConfig()
+    assert cfg.chunk_strategy == "by_image"
+
+
+def test_chunk_strategy_clamp_invalid():
+    """V1.19.2：非法 chunk_strategy 在 __post_init__ 中 clamp 到 'by_image'。"""
+    cfg = AppConfig(chunk_strategy="invalid")
+    assert cfg.chunk_strategy == "by_image"
+    # 边界：空字符串也 clamp
+    cfg2 = AppConfig(chunk_strategy="")
+    assert cfg2.chunk_strategy == "by_image"
+
+
+def test_chunk_strategy_toml_roundtrip(tmp_path):
+    """V1.19.2：chunk_strategy 能通过 TOML 序列化/反序列化往返。"""
+    from manga_translator.config import AppConfig, save_config, load_config
+    cfg = AppConfig(chunk_strategy="by_block")
+    ws_path = tmp_path / ".manga_translator.toml"
+    save_config(cfg, target="workspace", workspace_override=ws_path)
+    loaded = load_config(workspace_override=ws_path)
+    assert loaded.chunk_strategy == "by_block"
+
+
+def test_default_enable_adaptive_token_counting():
+    """V1.19.2：AppConfig 默认 enable_adaptive_token_counting=False。"""
+    cfg = AppConfig()
+    assert cfg.enable_adaptive_token_counting is False
+
+
+def test_enable_adaptive_token_counting_toml_roundtrip(tmp_path):
+    """V1.19.2：enable_adaptive_token_counting 能通过 TOML 序列化/反序列化往返。"""
+    from manga_translator.config import AppConfig, save_config, load_config
+    cfg = AppConfig(enable_adaptive_token_counting=True)
+    ws_path = tmp_path / ".manga_translator.toml"
+    save_config(cfg, target="workspace", workspace_override=ws_path)
+    loaded = load_config(workspace_override=ws_path)
+    assert loaded.enable_adaptive_token_counting is True
+
+
+# ---- V1.19.4：OCR 后端选择 ----
+
+
+def test_default_ocr_backend_is_manga_ocr():
+    """V1.19.4：AppConfig 默认 ocr_backend='manga_ocr'，向后兼容旧版。"""
+    cfg = AppConfig()
+    assert cfg.ocr_backend == "manga_ocr"
+
+
+def test_ocr_backend_accepts_legal_values():
+    """V1.19.4：合法 OCR 后端值均保留不变。
+    V2.0.4.2：移除 paddleocr 后端（效果差），仅保留 manga_ocr / paddleocr_vl / paddleocr_vl_manga。
+    """
+    for legal in ("manga_ocr", "paddleocr_vl", "paddleocr_vl_manga"):
+        cfg = AppConfig(ocr_backend=legal)
+        assert cfg.ocr_backend == legal
+
+
+def test_ocr_backend_clamps_invalid_value_to_manga_ocr():
+    """V1.19.4：非法 ocr_backend 在 __post_init__ 中 clamp 到 'manga_ocr'。
+
+    用 clamp 而非 raise：避免用户配置笔误导致项目卡死无法启动，
+    静默回退到最稳后端，让用户感知到行为变化后自查配置。
+    """
+    cfg = AppConfig(ocr_backend="invalid_backend")
+    assert cfg.ocr_backend == "manga_ocr"
+    # 边界：空字符串也 clamp
+    cfg2 = AppConfig(ocr_backend="")
+    assert cfg2.ocr_backend == "manga_ocr"
+
+
+def test_ocr_backend_clamps_removed_paddleocr_to_manga_ocr():
+    """V2.0.4.2：paddleocr 后端已移除（效果差），旧配置自动 clamp 到 manga_ocr。"""
+    cfg = AppConfig(ocr_backend="paddleocr")
+    assert cfg.ocr_backend == "manga_ocr"
+
+
+def test_ocr_backend_toml_roundtrip(tmp_path):
+    """V1.19.4：ocr_backend 能通过 TOML 序列化/反序列化往返。"""
+    ws_path = tmp_path / ".manga_translator.toml"
+    cfg = AppConfig(ocr_backend="paddleocr_vl")
+    save_config(cfg, target="workspace", workspace_override=ws_path)
+    loaded = load_config(workspace_override=ws_path)
+    assert loaded.ocr_backend == "paddleocr_vl"
+
+
+# ---------- V2.0.4.3：bbox_contain_threshold ----------
+
+
+def test_bbox_contain_threshold_default():
+    """默认值 0.8。"""
+    cfg = AppConfig()
+    assert cfg.bbox_contain_threshold == 0.8
+
+
+def test_bbox_contain_threshold_clamp_below_range():
+    """低于 0.5 clamp 到 0.8（不抛错，避免项目卡死）。"""
+    cfg = AppConfig(bbox_contain_threshold=0.3)
+    assert cfg.bbox_contain_threshold == 0.8
+
+
+def test_bbox_contain_threshold_clamp_above_range():
+    """高于 1.0 clamp 到 0.8。"""
+    cfg = AppConfig(bbox_contain_threshold=1.5)
+    assert cfg.bbox_contain_threshold == 0.8
+
+
+def test_bbox_contain_threshold_boundary_values():
+    """边界值 0.5 和 1.0 合法。"""
+    cfg = AppConfig(bbox_contain_threshold=0.5)
+    assert cfg.bbox_contain_threshold == 0.5
+    cfg = AppConfig(bbox_contain_threshold=1.0)
+    assert cfg.bbox_contain_threshold == 1.0
+
+
+def test_bbox_contain_threshold_toml_roundtrip(tmp_path):
+    """bbox_contain_threshold 能通过 TOML 序列化/反序列化往返。"""
+    ws_path = tmp_path / ".manga_translator.toml"
+    cfg = AppConfig(bbox_contain_threshold=0.65)
+    save_config(cfg, target="workspace", workspace_override=ws_path)
+    loaded = load_config(workspace_override=ws_path)
+    assert loaded.bbox_contain_threshold == 0.65

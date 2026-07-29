@@ -28,11 +28,13 @@ from .exceptions import ConfigError
 from .models.project import DEFAULT_CONTEXT_SIZE, DEFAULT_OLLAMA_URL
 
 # 修复后端选项
-INPAINTER_WHITE = "white"
+INPAINTER_SOLID_FILL = "solid_fill"
+INPAINTER_DOMINANT_FILL = "dominant_fill"
+INPAINTER_GRID_FILL = "grid_fill"
 INPAINTER_LAMA_MPE = "lama_mpe"
 INPAINTER_LAMA_LARGE = "lama_large"
 INPAINTER_BIG_LAMA_MANGA = "big_lama_manga"
-INPAINTER_OPTIONS = (INPAINTER_WHITE, INPAINTER_LAMA_MPE, INPAINTER_LAMA_LARGE, INPAINTER_BIG_LAMA_MANGA)
+INPAINTER_OPTIONS = (INPAINTER_SOLID_FILL, INPAINTER_DOMINANT_FILL, INPAINTER_GRID_FILL, INPAINTER_LAMA_MPE, INPAINTER_LAMA_LARGE, INPAINTER_BIG_LAMA_MANGA)
 
 # 输出格式
 OUTPUT_FORMAT_KEEP = "keep"
@@ -57,7 +59,8 @@ BACKEND_KIMI = "kimi"
 BACKEND_OPTIONS = (BACKEND_OLLAMA, BACKEND_DEEPSEEK, BACKEND_QWEN, BACKEND_GPT, BACKEND_KIMI)
 
 # 默认字体（包内内置）
-DEFAULT_FONT_NAME = "NotoSansCJKsc-Regular.otf"
+# V2.0：从 .otf 改为 .ttc，匹配实际打包的思源黑体 TTC 文件
+DEFAULT_FONT_NAME = "NotoSansCJKsc-Regular.ttc"
 
 
 def _workspace_root() -> Path:
@@ -103,9 +106,15 @@ class AppConfig:
     # OCR / 检测
     orientation: str = "auto"  # auto | vertical | horizontal
     manga_ocr_model: str = "kha-white/manga-ocr-base"
+    # V1.19.4：OCR 后端选择
+    # V2.0.4.2：所有后端恒定使用 comic-text-detector 检测，区别仅在识别引擎
+    # manga_ocr：comic-text-detector 检测 + manga-ocr 识别（适合有文字泡场景）
+    # paddleocr_vl：comic-text-detector 检测 + PaddleOCR-VL 识别（VLM，需 GPU + 1.8GB 模型）
+    # paddleocr_vl_manga：comic-text-detector 检测 + PaddleOCR-VL 漫画特化识别（V2.0.3）
+    ocr_backend: str = "manga_ocr"
 
     # 嵌字
-    inpainter: str = INPAINTER_WHITE
+    inpainter: str = INPAINTER_SOLID_FILL
     font_path: str = ""  # 空字符串表示使用内置字体
     jpeg_quality: int = 100  # S2-6：与 embed 实际行为对齐（用户优先质量）
     # Phase 2 嵌字增强
@@ -136,16 +145,65 @@ class AppConfig:
     web_roots: list[str] = field(default_factory=list)
 
     # Phase 3.1：Web 工作台独立运行模式新增字段
-    inpainter_name: str = INPAINTER_WHITE  # 默认修复后端（Web 工作台使用，与 CLI 的 inpainter 字段并行）
+    inpainter_name: str = INPAINTER_SOLID_FILL  # 默认修复后端（Web 工作台使用，与 CLI 的 inpainter 字段并行）
     orientation_override: str | None = None  # 排版方向覆盖（None/auto/vertical/horizontal）
-    # V1.17.8：LaMa 后端 bbox 向外扩展比例（提供上下文，0.03=3%）
-    # 原 0.1（10%）导致嵌字后修复区域明显大于实际文字框，降到 0.03 既保留
-    # 上下文又避免「背景过大」；前端设置页可调
-    inpainter_expand_ratio: float = 0.03
+    # V1.18.5：inpainter_expand_ratio 已移除（与 V1.18.2「只填回 bbox」逻辑冲突）
+    # 推理扩边改由 V1.18.2 档位算法自动决定（档1扩到 1024²、档3按 1/6 上下文扩边）
+    # V1.18.2：LaMa 大图分块修复阈值与 Topaz 超分配置
+    # 整图/分块切换：原图总像素 ≤ 此值走整图修复，否则走 bbox 为单位的分块策略
+    lama_large_image_threshold: int = 1048576
+    # bbox 长宽均 ≤ 此值时，从中心点扩至 1024×1024（推荐 683 = 1024×2/3，留 1/3 作上下文）
+    lama_bbox_side_threshold: int = 683
+    # bbox 长+宽 ≤ 此值时触发小 bbox 合并判定（加速推理，贴回仍按单 bbox）
+    lama_bbox_merge_threshold: int = 720
+    # bbox 长+宽 ≤ 此值时保比扩边；> 此值时整数比例缩放后走 Topaz 超分
+    lama_bbox_sum_threshold: int = 1400
+    # Topaz Gigapixel AI 可执行文件路径（档 3 超分回原像素用）
+    topaz_exe_path: str = r"C:\APP\Topaz Gigapixel AI 8.4.2\gigapixel.exe"
+    # V1.18.1：SolidFill/DominantFill 共享的避角采样参数
+    # corner_trim_ratio: bbox 长宽方向中心采样区比例（0~0.5），0.2 表示裁掉两侧各 20% 的角部
+    # ring_ratio: 采样环带向外扩展系数，按 (w+h)*ring_ratio 计算，0.05 即 1/20
+    solid_fill_corner_trim_ratio: float = 0.2
+    solid_fill_ring_ratio: float = 0.05
+    # V1.18.6：grid_fill 后端配置（网格背景填充）
+    # V1.19.3：grid_fill_period 哨兵值从 0 改为 1（1=自动检测，避免前端 falsy 清空）
+    # grid_fill_interval_ratio: 带宽倍数，带宽 = 检测周期 × ratio，默认 1.0
+    grid_fill_period: int = 1
+    grid_fill_interval_ratio: float = 1.0
+    # V1.18.6：填充扩边比例（仅影响贴回，0=不扩边）
+    # 修复后填充结果向外扩展比例，消除 bbox 边缘残留的文字点
+    # 仅控制贴回范围，不影响采样和推理
+    fill_expand_ratio: float = 0.05
+    # V1.19.0：OCR mask 引导
+    ocr_use_mask: bool = True  # 默认启用 mask 引导
+    ocr_mask_dilate: int = 5  # 默认膨胀 5 像素（覆盖 bbox 边缘噪声）
+    # V2.0.4.3：bbox 重叠抑制包含阈值
+    # 大框包含小框面积占小框面积的比例超过此值时删除小框
+    # 0.8=包含80%即删除（默认），1.0=完全包含才删除，范围 [0.5, 1.0]
+    bbox_contain_threshold: float = 0.8
+    # V1.19.0：翻译思考模式与超时
+    translation_think_mode: bool = False  # 全局默认关闭思考
+    translation_timeout: int = 2  # 分钟，可选 2 / 8 / 20
     # V1.17.10：是否保留无字版中间产物（整图修复后、嵌字前的干净底图）
     # True 时保存到导出目录的 clean/ 子目录，供用户检查修复质量或单独使用
     # False 时仅在内存中处理，不落盘
     keep_clean_image: bool = False
+    # V1.19.2：摘要预算可调（带上下限线性公式）
+    # summary_budget = clamp(floor(context_size × ratio), min, max)
+    # 默认 ratio=0.05：context_size=8192 时摘要预算 409 token（与旧版 400 接近）
+    # min=200：约 100 字中文，保证最简摘要能容纳"人物 + 事件"
+    # max=800：约 400 字中文，避免大上下文时摘要挤占输入预算
+    summary_budget_ratio: float = 0.05
+    summary_budget_min: int = 200
+    summary_budget_max: int = 800
+    # V1.19.2：分块策略
+    # "by_image"：按图切，同图 block 尽量在同 chunk，单图超预算时内部按 block 切
+    # "by_block"：纯按 token 贪心切（旧行为），对低上下文友好
+    chunk_strategy: str = "by_image"
+    # V1.19.2：自适应 token 计数（仅 ollama 后端生效）
+    # 开启后翻译流程结束自动学习 cjk_ratio/ascii_ratio/base_overhead 系数
+    # 学习结果持久化到 ~/.manga_translator/token_stats.json，下次翻译用学习后的系数
+    enable_adaptive_token_counting: bool = False
 
     # V1.16：嵌字描边配置（黑白双层效果，无字版模式下尤其有用）
     # embed_stroke_width 默认 0 不描边，向后兼容旧调用方；
@@ -183,6 +241,54 @@ class AppConfig:
         self.export_prefix = self.export_prefix.strip()
         self.export_suffix = self.export_suffix.rstrip()
 
+        # V1.19.1：全量 clamp 数值配置到合法范围，防止过高值导致卡死。
+        # 用 clamp 替代 raise：raise 会导致项目无法加载（卡死），
+        # clamp 自动修正到合法值并继续运行，用户无感知但不会卡死。
+        # SolidFill 系列
+        self.solid_fill_corner_trim_ratio = max(0.0, min(0.5, self.solid_fill_corner_trim_ratio))
+        self.solid_fill_ring_ratio = max(0.0, self.solid_fill_ring_ratio)
+        # 填充扩边
+        self.fill_expand_ratio = max(0.0, min(0.5, self.fill_expand_ratio))
+        # GridFill 系列
+        # V1.19.3：哨兵值 1=自动检测，clamp 下限从 0 改为 1
+        self.grid_fill_period = max(1, self.grid_fill_period)
+        self.grid_fill_interval_ratio = max(0.1, self.grid_fill_interval_ratio)
+        # OCR mask
+        self.ocr_mask_dilate = max(0, min(50, self.ocr_mask_dilate))
+        # V2.0.4.3：bbox_contain_threshold clamp 到 [0.5, 1.0]
+        # 非法值回退默认 0.8（不抛错，避免项目卡死，与 V1.19.1 clamp 策略一致）
+        if not (0.5 <= self.bbox_contain_threshold <= 1.0):
+            self.bbox_contain_threshold = 0.8
+        # LaMa 大图分块
+        self.lama_large_image_threshold = max(100_000, self.lama_large_image_threshold)
+        self.lama_bbox_side_threshold = max(100, self.lama_bbox_side_threshold)
+        self.lama_bbox_merge_threshold = max(100, self.lama_bbox_merge_threshold)
+        self.lama_bbox_sum_threshold = max(100, self.lama_bbox_sum_threshold)
+        # 上下文窗口
+        self.context_size = max(1024, min(65536, self.context_size))
+        # V1.19.2：摘要预算参数 clamp
+        # ratio 限定 [0.01, 0.20]：过低摘要无意义，过高挤占输入预算
+        self.summary_budget_ratio = max(0.01, min(0.20, self.summary_budget_ratio))
+        # min 限定 [100, 2000]：100 token 约 50 字中文下限，2000 已足够任何场景
+        self.summary_budget_min = max(100, min(2000, self.summary_budget_min))
+        # max 限定 [200, 4000]：200 必须大于等于 min 下限，4000 已足够任何场景
+        self.summary_budget_max = max(200, min(4000, self.summary_budget_max))
+        # 若 min > max，交换两者（不抛错，避免项目卡死，与 V1.19.1 clamp 策略一致）
+        if self.summary_budget_min > self.summary_budget_max:
+            self.summary_budget_min, self.summary_budget_max = (
+                self.summary_budget_max,
+                self.summary_budget_min,
+            )
+        # V1.19.2：chunk_strategy clamp 到合法值
+        # 非法值回退到默认 "by_image"（不抛错，避免项目卡死）
+        if self.chunk_strategy not in ("by_image", "by_block"):
+            self.chunk_strategy = "by_image"
+        # V1.19.4：ocr_backend clamp 到合法值
+        # V2.0.4.2：移除 paddleocr 后端（效果差），仅保留 manga_ocr / paddleocr_vl / paddleocr_vl_manga
+        # 非法值回退到默认 "manga_ocr"（不抛错，避免项目卡死）
+        if self.ocr_backend not in ("manga_ocr", "paddleocr_vl", "paddleocr_vl_manga"):
+            self.ocr_backend = "manga_ocr"
+
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
         d.pop("extra", None)
@@ -213,7 +319,7 @@ class AppConfig:
 
 
 def _builtin_font_path() -> Path:
-    """内置字体路径：manga_translator/fonts/NotoSansCJKsc-Regular.otf。"""
+    """内置字体路径：manga_translator/fonts/NotoSansCJKsc-Regular.ttc。"""
     return Path(__file__).parent / "fonts" / DEFAULT_FONT_NAME
 
 
@@ -300,10 +406,25 @@ def load_config(workspace_override: Path | None = None) -> AppConfig:
             raise ConfigError(f"读取工作区配置失败 {ws_path}: {e}") from e
 
     cfg = _dict_to_config(data)
+    # V1.18.1：旧版 "white" 已重命名为 "solid_fill"，检测到旧值时直接报错，
+    # 引导用户修改配置文件，避免静默回退导致行为不一致
+    if cfg.inpainter == "white" or cfg.inpainter_name == "white":
+        raise ConfigError(
+            '"white" 已在 V1.18.1 重命名为 "solid_fill"，请修改配置文件中的 '
+            'inpainter / inpainter_name 字段为 "solid_fill" 或 "dominant_fill"'
+        )
     # 透明迁移：旧版 TOML 仅写 web_root，加载时若 web_roots 为空则把 web_root 补到首位，
     # 避免老用户升级后 web_roots 丢失导致 Web 工作台找不到根目录
     if not cfg.web_roots and cfg.web_root:
         cfg.web_roots = [cfg.web_root]
+    # V1.19.0：clamp translation_timeout 到合法值
+    if cfg.translation_timeout not in (2, 8, 20):
+        if cfg.translation_timeout < 5:
+            cfg.translation_timeout = 2
+        elif cfg.translation_timeout < 15:
+            cfg.translation_timeout = 8
+        else:
+            cfg.translation_timeout = 20
     return cfg
 
 
