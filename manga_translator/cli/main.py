@@ -15,7 +15,7 @@ from .. import __version__
 from ..config import (
     INPAINTER_LAMA_LARGE,
     INPAINTER_OPTIONS,
-    INPAINTER_WHITE,
+    INPAINTER_SOLID_FILL,
     OPTIMIZER_OPTIONS,
     OUTPUT_FORMAT_KEEP,
     OUTPUT_FORMAT_OPTIONS,
@@ -133,19 +133,40 @@ def extract(
         help="排版方向：auto/vertical/horizontal",
     ),
     recursive: bool = typer.Option(False, "--recursive", "-r", help="递归处理所有叶子文件夹"),
+    ocr_backend: Optional[str] = typer.Option(
+        None, "--ocr-backend",
+        help="OCR 后端：manga_ocr/paddleocr_vl/paddleocr_vl_manga（默认从配置读取）",
+    ),
+    bbox_contain_threshold: Optional[float] = typer.Option(
+        None, "--bbox-contain-threshold",
+        help="bbox 重叠抑制包含阈值（0.5-1.0，默认从配置读取，0.8=包含80%即删除小框）",
+    ),
 ) -> None:
     """阶段1：提取文字（检测 + OCR）。"""
     orientation_override = _orientation_callback(orientation)
     progress = _make_progress()
+    # V1.19.4：OCR 后端，CLI 参数优先，否则从配置读取
+    cfg = load_config()
+    backend = ocr_backend or cfg.ocr_backend
+    # V2.0.4.3：bbox 重叠抑制阈值，CLI 参数优先，否则从配置读取
+    threshold = bbox_contain_threshold if bbox_contain_threshold is not None else cfg.bbox_contain_threshold
 
     if recursive:
         leaves = discover_leaf_folders(folder)
         console.print(f"发现 {len(leaves)} 个叶子文件夹")
         for leaf in leaves:
             console.print(f"\n[bold]处理 {leaf}[/bold]")
-            extract_stage(leaf, orientation_override=orientation_override, progress=progress)
+            extract_stage(
+                leaf, orientation_override=orientation_override,
+                progress=progress, ocr_backend=backend,
+                bbox_contain_threshold=threshold,
+            )
     else:
-        extract_stage(folder, orientation_override=orientation_override, progress=progress)
+        extract_stage(
+            folder, orientation_override=orientation_override,
+            progress=progress, ocr_backend=backend,
+            bbox_contain_threshold=threshold,
+        )
 
     console.print("[green]提取完成[/green]")
 
@@ -199,7 +220,7 @@ def translate(
 @app.command()
 def embed(
     folder: Path = typer.Argument(..., help="叶子文件夹路径"),
-    inpainter: str = typer.Option(INPAINTER_WHITE, "--inpainter", help=f"修复后端: {INPAINTER_OPTIONS}"),
+    inpainter: str = typer.Option(INPAINTER_SOLID_FILL, "--inpainter", help=f"修复后端: {INPAINTER_OPTIONS}"),
     font: Optional[str] = typer.Option(None, "--font", help="字体文件路径"),
     device: str = typer.Option("auto", "--device", help="修复后端推理设备: auto/cuda/cpu"),
     output_format: str = typer.Option(
@@ -280,7 +301,7 @@ def run(
     ollama_url: Optional[str] = typer.Option(None, "--ollama-url", help="Ollama 服务地址"),
     model: Optional[str] = typer.Option(None, "--model", "-m", help="LLM 模型名称"),
     context_size: Optional[int] = typer.Option(None, "--context-size", "-c", help="上下文窗口大小(tokens)"),
-    inpainter: str = typer.Option(INPAINTER_WHITE, "--inpainter", help=f"修复后端: {INPAINTER_OPTIONS}"),
+    inpainter: str = typer.Option(INPAINTER_SOLID_FILL, "--inpainter", help=f"修复后端: {INPAINTER_OPTIONS}"),
     font: Optional[str] = typer.Option(None, "--font", help="字体文件路径"),
     device: str = typer.Option("auto", "--device", help="修复后端推理设备: auto/cuda/cpu"),
     output_format: str = typer.Option(

@@ -32,7 +32,7 @@ def test_embed_command_accepts_new_options():
                 # 用一个不存在的文件夹触发"未翻译"错误退出，避免真实嵌字
                 result = runner.invoke(app, [
                     "embed", "/nonexistent/folder",
-                    "--inpainter", "white",
+                    "--inpainter", "solid_fill",
                     "--device", "cpu",
                     "--output-format", "png",
                     "--optimizer", "off",
@@ -58,7 +58,7 @@ def test_run_command_accepts_new_options():
             with patch("manga_translator.cli.main.discover_leaf_folders", return_value=[]):
                 result = runner.invoke(app, [
                     "run", "/nonexistent/folder",
-                    "--inpainter", "white",
+                    "--inpainter", "solid_fill",
                     "--device", "cuda",
                     "--output-format", "webp",
                     "--optimizer", "lossless",
@@ -85,7 +85,7 @@ def test_embed_invalid_output_format_rejected():
         with patch("manga_translator.cli.main.resolve_font_path", return_value=Path("/tmp/font.ttf")):
             result = runner.invoke(app, [
                 "embed", "/tmp",
-                "--inpainter", "white",
+                "--inpainter", "solid_fill",
                 "--output-format", "invalid_format",
             ])
     assert result.exit_code == 1
@@ -102,7 +102,7 @@ def test_embed_invalid_optimizer_rejected():
         with patch("manga_translator.cli.main.resolve_font_path", return_value=Path("/tmp/font.ttf")):
             result = runner.invoke(app, [
                 "embed", "/tmp",
-                "--inpainter", "white",
+                "--inpainter", "solid_fill",
                 "--optimizer", "invalid_mode",
             ])
     assert result.exit_code == 1
@@ -121,7 +121,7 @@ def test_embed_constructs_optimizer_when_mode_not_off():
                 with patch("manga_translator.cli.main.ImageOptimizer") as mock_opt_cls:
                     runner.invoke(app, [
                         "embed", "/nonexistent",
-                        "--inpainter", "white",
+                        "--inpainter", "solid_fill",
                         "--optimizer", "auto",
                     ])
     mock_opt_cls.assert_called_once()
@@ -159,7 +159,7 @@ def test_run_command_accepts_review_checkpoint():
             with patch("manga_translator.cli.main.discover_leaf_folders", return_value=[]):
                 result = runner.invoke(app, [
                     "run", "/tmp/test_lib",
-                    "--inpainter", "white",
+                    "--inpainter", "solid_fill",
                     "--review-checkpoint",
                     "--recursive",
                 ])
@@ -208,4 +208,63 @@ def test_web_command_accepts_no_root():
     mock_run.assert_called_once()
     # 输出应提示用户在浏览器内选择目录
     assert "选择漫画目录" in result.output
+
+
+# === V2.0.4.3：CLI --bbox-contain-threshold 选项 ===
+
+
+def test_extract_cli_has_bbox_contain_threshold_option():
+    """extract 命令支持 --bbox-contain-threshold 选项。"""
+    result = runner.invoke(app, ["extract", "--help"])
+    assert result.exit_code == 0
+    assert "--bbox-contain-threshold" in result.stdout
+
+
+def test_extract_cli_passes_bbox_contain_threshold_to_extract_stage(tmp_path):
+    """extract 命令将 --bbox-contain-threshold 透传给 extract_stage。"""
+    from manga_translator.models.project import Project
+
+    captured_kwargs: dict = {}
+
+    def fake_extract_stage(leaf, **kwargs):
+        captured_kwargs.update(kwargs)
+        return Project(root_path=str(leaf), stage="extracted")
+
+    fake_cfg = MagicMock()
+    fake_cfg.ocr_backend = "manga_ocr"
+    fake_cfg.bbox_contain_threshold = 0.8
+
+    with patch("manga_translator.cli.main.load_config", return_value=fake_cfg), \
+         patch("manga_translator.cli.main.extract_stage",
+               side_effect=fake_extract_stage):
+        result = runner.invoke(app, [
+            "extract", str(tmp_path),
+            "--bbox-contain-threshold", "0.65",
+        ])
+
+    assert result.exit_code == 0
+    assert captured_kwargs.get("bbox_contain_threshold") == 0.65
+
+
+def test_extract_cli_uses_config_default_when_option_not_given(tmp_path):
+    """extract 命令未传 --bbox-contain-threshold 时从配置读取默认值。"""
+    from manga_translator.models.project import Project
+
+    captured_kwargs: dict = {}
+
+    def fake_extract_stage(leaf, **kwargs):
+        captured_kwargs.update(kwargs)
+        return Project(root_path=str(leaf), stage="extracted")
+
+    fake_cfg = MagicMock()
+    fake_cfg.ocr_backend = "manga_ocr"
+    fake_cfg.bbox_contain_threshold = 0.9  # 配置中的非默认值
+
+    with patch("manga_translator.cli.main.load_config", return_value=fake_cfg), \
+         patch("manga_translator.cli.main.extract_stage",
+               side_effect=fake_extract_stage):
+        result = runner.invoke(app, ["extract", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert captured_kwargs.get("bbox_contain_threshold") == 0.9
 
