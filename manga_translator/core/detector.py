@@ -50,6 +50,83 @@ class TextRegion:
     bbox: tuple[int, int, int, int]  # (x1, y1, x2, y2) 像素坐标
     orientation: str  # ORIENTATION_VERTICAL | ORIENTATION_HORIZONTAL
     label: str = "text"
+    mask: np.ndarray | None = None  # V1.19.0 新增：与原图同尺寸的 mask_refined（uint8 0/255）
+
+
+def _area(bbox: tuple[int, int, int, int]) -> int:
+    """计算 bbox 面积。
+
+    V2.0.4.3：bbox 重叠抑制的辅助函数。
+    退化 bbox（宽或高为 0）返回 0。
+    """
+    return (bbox[2] - bbox[0]) * (bbox[3] - bbox[1])
+
+
+def _contain_ratio(
+    big: tuple[int, int, int, int],
+    small: tuple[int, int, int, int],
+) -> float:
+    """计算小框被大框包含的面积占小框自身面积的比例。
+
+    V2.0.4.3：重叠抑制判定核心。
+    小框完全在大框外返回 0.0，完全被包含返回 1.0。
+    小框面积为 0 时返回 0.0（避免除零）。
+
+    Args:
+        big: 大框 bbox (x1, y1, x2, y2)
+        small: 小框 bbox (x1, y1, x2, y2)
+
+    Returns:
+        0.0~1.0 的比例值
+    """
+    ix1 = max(big[0], small[0])
+    iy1 = max(big[1], small[1])
+    ix2 = min(big[2], small[2])
+    iy2 = min(big[3], small[3])
+    if ix2 <= ix1 or iy2 <= iy1:
+        return 0.0
+    inter = (ix2 - ix1) * (iy2 - iy1)
+    small_area = (small[2] - small[0]) * (small[3] - small[1])
+    return inter / small_area if small_area > 0 else 0.0
+
+
+def _suppress_overlapping(
+    regions: list[TextRegion],
+    contain_threshold: float = 0.8,
+) -> list[TextRegion]:
+    """V2.0.4.3：重叠抑制后处理。
+
+    规则：当大框包含小框面积 ≥ contain_threshold（默认 80%）时删除小框。
+    适用于 comic-text-detector 同时输出大框（多个区域合并）和小框的情况，
+    保留大框避免碎片化小框导致漏字。
+
+    Args:
+        regions: detector 原始输出（已按阅读顺序排序）
+        contain_threshold: 大框包含小框的面积比例阈值。小框被包含面积
+            占自身面积的比例超过此值时删除小框。
+            0.8=包含80%即删除（默认），1.0=完全包含才删除，0.5=一半重叠就删除
+
+    Returns:
+        抑制后的 regions 列表（保持原排序）
+    """
+    if len(regions) <= 1:
+        return list(regions)
+    # 按面积降序排序（大框优先），保留原索引以维持输出顺序
+    indexed = sorted(enumerate(regions), key=lambda x: -(_area(x[1].bbox)))
+    suppressed: set[int] = set()
+    for i, (idx_i, reg_i) in enumerate(indexed):
+        if idx_i in suppressed:
+            continue
+        for idx_j, reg_j in indexed[i + 1:]:
+            if idx_j in suppressed:
+                continue
+            # reg_i 是大框，reg_j 是小框
+            # 计算小框(reg_j)被大框(reg_i)包含的面积比例
+            contain_ratio = _contain_ratio(reg_i.bbox, reg_j.bbox)
+            if contain_ratio >= contain_threshold:
+                suppressed.add(idx_j)  # 删除小框
+    # 保持原始顺序返回（regions 的原始顺序是阅读顺序）
+    return [reg for idx, reg in enumerate(regions) if idx not in suppressed]
 
 
 class Detector:
@@ -154,7 +231,7 @@ class Detector:
             # S2-8：局部抑制 comic_text_detector 推理过程中的 DeprecationWarning
             with warnings.catch_warnings():
                 warnings.simplefilter('ignore')
-                _mask, _mask_refined, blk_list = self._model(img_bgr)
+                _mask, mask_refined, blk_list = self._model(img_bgr)
         # 模型推理可能抛：RuntimeError(torch 推理失败)、
         # ValueError(输入形状错误)、AttributeError(模型未加载)
         except (RuntimeError, ValueError, AttributeError) as e:
@@ -177,7 +254,7 @@ class Detector:
                 ORIENTATION_VERTICAL if getattr(blk, 'vertical', False)
                 else self._infer_orientation(bbox)
             )
-            regions.append(TextRegion(bbox=bbox, orientation=orientation, label="text"))
+            regions.append(TextRegion(bbox=bbox, orientation=orientation, label="text", mask=mask_refined))
 
         # 按从上到下、从右到左（漫画阅读顺序）排序
         regions.sort(key=lambda r: (r.bbox[1], -r.bbox[0]))
