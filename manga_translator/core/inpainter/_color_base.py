@@ -1,8 +1,7 @@
 """纯色填充修复后端共享基类：避角采样 + 子类聚合颜色。
 
 V1.18.1：从原 white.py 提取共享逻辑，子类只需覆盖 _aggregate_color。
-采样策略：bbox 内部中心区域向外扩展 ring_w 取环带样本，
-避开 bbox 四角（防止触碰气泡黑线导致颜色偏移）。
+采样策略：bbox 外部四条边环带采样（V1.18.3），避开四角气泡黑线。
 """
 from __future__ import annotations
 
