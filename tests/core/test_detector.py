@@ -7,6 +7,9 @@ V2.0.4.3：新增 _area / _contain_ratio / _suppress_overlapping 单元测试。
 """
 from __future__ import annotations
 
+import numpy as np
+from PIL import Image
+
 
 def test_detector_catches_specific_exceptions_not_bare_exception():
     """S1-5：Detector 应捕获具体异常类型，不应使用 except Exception。
@@ -159,3 +162,79 @@ def test_suppress_overlapping_nested_large_small_small():
     small2 = _make_region((100, 100, 150, 150))  # 完全在 big 内
     result = _suppress_overlapping([big, small1, small2], contain_threshold=0.8)
     assert result == [big]
+
+
+# ---------- V2.0.4.3：Detector 集成测试 ----------
+
+
+def test_detector_construct_accepts_contain_threshold():
+    """Detector 构造函数接受 contain_threshold 参数。"""
+    from manga_translator.core.detector import Detector
+
+    d1 = Detector(contain_threshold=0.8)
+    assert d1._contain_threshold == 0.8
+    d2 = Detector(contain_threshold=1.0)
+    assert d2._contain_threshold == 1.0
+    # 默认值 0.8
+    d3 = Detector()
+    assert d3._contain_threshold == 0.8
+
+
+def test_detector_detect_applies_suppression():
+    """Detector.detect() 末尾调用 _suppress_overlapping，抑制生效。"""
+    from manga_translator.core.detector import Detector
+
+    detector = Detector(contain_threshold=0.8)
+
+    class _FakeBlock:
+        def __init__(self, xyxy, vertical=False):
+            self.xyxy = xyxy
+            self.vertical = vertical
+
+    class _FakeModel:
+        def __call__(self, img_bgr):
+            # 返回 (mask, mask_refined, blk_list)
+            # 大框 + 完全在大框内的小框
+            blk_list = [
+                _FakeBlock([0, 0, 200, 200], vertical=False),
+                _FakeBlock([10, 10, 50, 50], vertical=False),
+            ]
+            mask = np.zeros(img_bgr.shape[:2], dtype=np.uint8)
+            return mask, mask, blk_list
+
+    detector._model = _FakeModel()
+
+    img = Image.new("RGB", (300, 300), color="white")
+    regions = detector.detect(img)
+
+    # 大框保留，小框被抑制
+    assert len(regions) == 1
+    assert regions[0].bbox == (0, 0, 200, 200)
+
+
+def test_detector_detect_no_suppression_when_threshold_1():
+    """contain_threshold=1.0 时仅完全包含才抑制。"""
+    from manga_translator.core.detector import Detector
+
+    detector = Detector(contain_threshold=1.0)
+
+    class _FakeBlock:
+        def __init__(self, xyxy, vertical=False):
+            self.xyxy = xyxy
+            self.vertical = vertical
+
+    class _FakeModel:
+        def __call__(self, img_bgr):
+            blk_list = [
+                _FakeBlock([0, 0, 200, 200], vertical=False),
+                # 部分重叠（不完全包含），threshold=1.0 不抑制
+                _FakeBlock([150, 150, 300, 300], vertical=False),
+            ]
+            mask = np.zeros(img_bgr.shape[:2], dtype=np.uint8)
+            return mask, mask, blk_list
+
+    detector._model = _FakeModel()
+
+    img = Image.new("RGB", (400, 400), color="white")
+    regions = detector.detect(img)
+    assert len(regions) == 2  # 都保留

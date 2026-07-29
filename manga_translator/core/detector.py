@@ -137,10 +137,17 @@ class Detector:
     模型权重自动下载到 .models/ 目录（~76 MB）。
     """
 
-    def __init__(self, device: str | None = None, input_size: int = DEFAULT_INPUT_SIZE):
+    def __init__(
+        self,
+        device: str | None = None,
+        input_size: int = DEFAULT_INPUT_SIZE,
+        contain_threshold: float = 0.8,
+    ):
         self._device = device
         self._input_size = input_size
         self._model: Any | None = None
+        # V2.0.4.3：bbox 重叠抑制包含阈值，detect() 末尾调用 _suppress_overlapping
+        self._contain_threshold = contain_threshold
 
     def _ensure_loaded(self) -> None:
         if self._model is not None:
@@ -258,6 +265,9 @@ class Detector:
 
         # 按从上到下、从右到左（漫画阅读顺序）排序
         regions.sort(key=lambda r: (r.bbox[1], -r.bbox[0]))
+        # V2.0.4.3：重叠抑制后处理（所有后端统一生效）
+        # 大框包含小框面积 ≥ contain_threshold 时删除小框，保留大框
+        regions = _suppress_overlapping(regions, contain_threshold=self._contain_threshold)
         return regions
 
     @staticmethod
