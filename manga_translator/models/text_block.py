@@ -67,6 +67,15 @@ class TextBlock:
     embed_bbox: tuple[float, float, float, float] | None = None
     # 块级字体路径；None 表示继承全局 font_path
     font_path: str | None = None
+    # V1.19.0 新增：mask PNG 相对路径（相对叶子文件夹根目录）
+    mask_path: str | None = None
+    # V2.0.4.3 新增：VL/PaddleOCR 空识别回退 manga-ocr 标记
+    # True 表示该块原后端识别为空，已回退 manga-ocr 识别；False 表示未发生回退
+    ocr_fallback: bool = False
+    # V2.0.4.4 新增：mask 过期标签
+    # True 表示 mask 需重新生成（bbox/embed_bbox 变更或新建块未跑检测）
+    # re-OCR 和嵌字阶段检测到 True 时重生成 mask 并清除标签
+    mask_dirty: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         """序列化为可 JSON 化的 dict（bbox / embed_bbox 转 list）。"""
@@ -98,6 +107,9 @@ class TextBlock:
             chunk_id=data.get("chunk_id"),
             embed_bbox=embed_bbox,
             font_path=data.get("font_path"),
+            mask_path=data.get("mask_path"),
+            ocr_fallback=data.get("ocr_fallback", False),
+            mask_dirty=data.get("mask_dirty", False),
         )
 
     @property
