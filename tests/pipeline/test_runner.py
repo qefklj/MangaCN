@@ -156,3 +156,108 @@ def test_runner_without_force_rerun_skips_embed_when_stage_embedded(tmp_path: Pa
 
     # embed 不应被调用（stage=embedded 且无 pending，跳过）
     mock_embed.assert_not_called()
+
+
+# === V2.0.4.3：paddle_engine / vl_expand_ratio 透传测试 ===
+
+
+def test_run_full_pipeline_passes_paddle_engine_and_expand_ratio_to_extract():
+    """run_full_pipeline 透传 paddle_engine 和 vl_expand_ratio 给 extract。"""
+    from unittest.mock import MagicMock, patch
+
+    from manga_translator.pipeline import runner as runner_module
+
+    fake_paddle_engine = MagicMock()
+    fake_vl_engine = MagicMock()
+
+    with patch.object(runner_module, "extract") as mock_extract, \
+         patch.object(runner_module, "load_project"), \
+         patch.object(runner_module, "translate"), \
+         patch.object(runner_module, "embed"):
+        mock_extract.return_value = MagicMock(
+            stage="embedded",
+            images=[],
+            errors=[],
+            root_path="",
+        )
+
+        # 模拟 load_project 返回 None 触发 extract
+        with patch.object(runner_module, "load_project", return_value=None):
+            runner_module.run_full_pipeline(
+                "dummy",
+                ollama_url="http://x",
+                model="m",
+                context_size=4096,
+                font_path="/tmp/x.ttf",
+                ocr_backend="paddleocr",
+                paddle_engine=fake_paddle_engine,
+                vl_expand_ratio=0.2,
+            )
+
+        _, kwargs = mock_extract.call_args
+        assert kwargs["paddle_engine"] is fake_paddle_engine
+        assert kwargs["vl_expand_ratio"] == 0.2
+
+
+# === V2.0.4.3：bbox_contain_threshold 透传测试 ===
+
+
+def test_run_full_pipeline_passes_bbox_contain_threshold_to_extract():
+    """run_full_pipeline 将 bbox_contain_threshold 透传给 extract。"""
+    from unittest.mock import MagicMock, patch
+
+    from manga_translator.pipeline import runner as runner_module
+
+    with patch.object(runner_module, "extract") as mock_extract, \
+         patch.object(runner_module, "load_project"), \
+         patch.object(runner_module, "translate"), \
+         patch.object(runner_module, "embed"):
+        mock_extract.return_value = MagicMock(
+            stage="embedded",
+            images=[],
+            errors=[],
+            root_path="",
+        )
+
+        with patch.object(runner_module, "load_project", return_value=None):
+            runner_module.run_full_pipeline(
+                "dummy",
+                ollama_url="http://x",
+                model="m",
+                context_size=4096,
+                font_path="/tmp/x.ttf",
+                bbox_contain_threshold=0.75,
+            )
+
+        _, kwargs = mock_extract.call_args
+        assert kwargs["bbox_contain_threshold"] == 0.75
+
+
+def test_run_full_pipeline_default_bbox_contain_threshold_0_8():
+    """run_full_pipeline 未传 bbox_contain_threshold 时，extract 收到默认 0.8。"""
+    from unittest.mock import MagicMock, patch
+
+    from manga_translator.pipeline import runner as runner_module
+
+    with patch.object(runner_module, "extract") as mock_extract, \
+         patch.object(runner_module, "load_project"), \
+         patch.object(runner_module, "translate"), \
+         patch.object(runner_module, "embed"):
+        mock_extract.return_value = MagicMock(
+            stage="embedded",
+            images=[],
+            errors=[],
+            root_path="",
+        )
+
+        with patch.object(runner_module, "load_project", return_value=None):
+            runner_module.run_full_pipeline(
+                "dummy",
+                ollama_url="http://x",
+                model="m",
+                context_size=4096,
+                font_path="/tmp/x.ttf",
+            )
+
+        _, kwargs = mock_extract.call_args
+        assert kwargs["bbox_contain_threshold"] == 0.8

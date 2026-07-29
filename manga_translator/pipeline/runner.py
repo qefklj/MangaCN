@@ -13,6 +13,8 @@ from pathlib import Path
 from ..core.detector import Detector
 from ..core.image_optimizer import ImageOptimizer
 from ..core.ocr import OCR
+from ..core.paddle_ocr import PaddleOCREngine
+from ..core.paddle_ocr_vl import PaddleOCRVLEngine
 from ..config import AppConfig
 from ..core.translator import TranslatorBackend
 from ..exceptions import MangaTranslatorError, PipelineCancelled
@@ -46,7 +48,7 @@ def run_full_pipeline(
     model: str,
     context_size: int,
     font_path: str | Path,
-    inpainter_name: str = "white",
+    inpainter_name: str = "solid_fill",
     orientation_override: str | None = None,
     detector: Detector | None = None,
     ocr: OCR | None = None,
@@ -81,10 +83,38 @@ def run_full_pipeline(
     # True 时对 stage_switches 中 enabled 的阶段传 force=True 给 translate/embed，
     # 绕过「stage=embedded 跳过」等已完成判断，实现按勾选阶段重新执行
     force_rerun: bool = False,
-    # V1.17.8 新增：LaMa bbox 扩边比例，透传给 embed()
-    expand_ratio: float = 0.03,
+    # V1.18.1：SolidFill/DominantFill 共享的避角采样参数，透传给 embed()
+    corner_trim_ratio: float = 0.2,
+    ring_ratio: float = 0.05,
     # V1.17.10 新增：是否保存无字版中间产物，透传给 embed()
     keep_clean_image: bool = False,
+    # V1.18.2：LaMa 大图分块修复阈值，透传给 embed()
+    large_image_threshold: int = 1048576,
+    bbox_side_threshold: int = 683,
+    bbox_merge_threshold: int = 720,
+    bbox_sum_threshold: int = 1400,
+    topaz_exe_path: str = "",
+    # V1.18.6：填充扩边比例（仅影响贴回），透传给 embed()
+    fill_expand_ratio: float = 0.05,
+    # V1.18.6：grid_fill 后端配置，透传给 embed()
+    grid_fill_period: int = 1,  # V1.19.3：哨兵值 1=自动检测
+    grid_fill_interval_ratio: float = 1.0,
+    # V1.19.0：OCR mask 引导配置，透传给 extract()
+    ocr_use_mask: bool = True,
+    ocr_mask_dilate: int = 5,
+    # V1.19.0：翻译思考模式配置，透传给 translate()
+    translation_think_mode: bool = False,
+    translation_timeout: int = 2,
+    # V1.19.4：OCR 后端选择，透传给 extract()
+    ocr_backend: str = "manga_ocr",
+    # V1.19.4：PaddleOCR-VL 引擎，透传给 extract()
+    paddle_vl_engine: PaddleOCRVLEngine | None = None,
+    # V2.0.4.3：PaddleOCR 引擎（paddleocr 后端），透传给 extract()
+    paddle_engine: PaddleOCREngine | None = None,
+    # V2.0.4.3：VL/PaddleOCR 后端 bbox 扩边比例，透传给 extract()
+    vl_expand_ratio: float = 0.1,
+    # V2.0.4.3：bbox 重叠抑制包含阈值，透传给 extract()
+    bbox_contain_threshold: float = 0.8,
 ) -> Project:
     """对单个叶子文件夹执行全流程：提取 → 翻译 → 嵌字 → 导出。
 
@@ -173,6 +203,17 @@ def run_full_pipeline(
                     ocr=ocr,
                     progress=progress,
                     force=project is None,
+                    # V1.19.0：透传 OCR mask 配置
+                    dilate_px=ocr_mask_dilate,
+                    ocr_use_mask=ocr_use_mask,
+                    # V1.19.4：透传 OCR 后端选择与引擎
+                    ocr_backend=ocr_backend,
+                    paddle_vl_engine=paddle_vl_engine,
+                    # V2.0.4.3：透传 PaddleOCR 引擎与扩边比例
+                    paddle_engine=paddle_engine,
+                    vl_expand_ratio=vl_expand_ratio,
+                    # V2.0.4.3：透传 bbox 重叠抑制阈值
+                    bbox_contain_threshold=bbox_contain_threshold,
                 )
             except PipelineCancelled:
                 project.stage = STAGE_CANCELLED
@@ -289,8 +330,17 @@ def run_full_pipeline(
                     # 并传 rename_on_conflict=True 保护已有导出文件不被覆盖
                     force=force_rerun,
                     rename_on_conflict=force_rerun,
-                    expand_ratio=expand_ratio,
+                    corner_trim_ratio=corner_trim_ratio,
+                    ring_ratio=ring_ratio,
                     keep_clean_image=keep_clean_image,
+                    large_image_threshold=large_image_threshold,
+                    bbox_side_threshold=bbox_side_threshold,
+                    bbox_merge_threshold=bbox_merge_threshold,
+                    bbox_sum_threshold=bbox_sum_threshold,
+                    topaz_exe_path=topaz_exe_path,
+                    fill_expand_ratio=fill_expand_ratio,
+                    grid_fill_period=grid_fill_period,
+                    grid_fill_interval_ratio=grid_fill_interval_ratio,
                 )
             except PipelineCancelled:
                 project.stage = STAGE_CANCELLED
@@ -401,7 +451,7 @@ def run_batch(
     model: str,
     context_size: int,
     font_path: str | Path,
-    inpainter_name: str = "white",
+    inpainter_name: str = "solid_fill",
     orientation_override: str | None = None,
     progress: ProgressTracker | None = None,
     resume: bool = True,
@@ -412,10 +462,17 @@ def run_batch(
     output_format: str = "keep",
     # Task 5 新增：多翻译后端配置
     config: AppConfig | None = None,
-    # V1.17.8 新增：LaMa bbox 扩边比例，透传给 run_full_pipeline
-    expand_ratio: float = 0.03,
+    # V1.18.1：SolidFill/DominantFill 共享的避角采样参数，透传给 run_full_pipeline
+    corner_trim_ratio: float = 0.2,
+    ring_ratio: float = 0.05,
     # V1.17.10 新增：是否保存无字版中间产物，透传给 run_full_pipeline
     keep_clean_image: bool = False,
+    # V1.18.2：LaMa 大图分块修复阈值，透传给 run_full_pipeline
+    large_image_threshold: int = 1048576,
+    bbox_side_threshold: int = 683,
+    bbox_merge_threshold: int = 720,
+    bbox_sum_threshold: int = 1400,
+    topaz_exe_path: str = "",
 ) -> list[Project]:
     """递归发现所有叶子文件夹，批量执行全流程。
 
@@ -475,8 +532,14 @@ def run_batch(
                 optimizer=optimizer,
                 output_format=output_format,
                 config=config,
-                expand_ratio=expand_ratio,
+                corner_trim_ratio=corner_trim_ratio,
+                ring_ratio=ring_ratio,
                 keep_clean_image=keep_clean_image,
+                large_image_threshold=large_image_threshold,
+                bbox_side_threshold=bbox_side_threshold,
+                bbox_merge_threshold=bbox_merge_threshold,
+                bbox_sum_threshold=bbox_sum_threshold,
+                topaz_exe_path=topaz_exe_path,
             )
             projects.append(project)
         # 批处理循环：单个叶子失败不中断其他叶子，但限制捕获范围避免吞掉
@@ -519,3 +582,6 @@ def _has_pending_translation(project: Project) -> bool:
 def _has_pending_embedding(project: Project) -> bool:
     """是否有块需要嵌字（translated 但未 embedded）。"""
     return any(b.status == "translated" for b in project.all_blocks())
+
+
+
