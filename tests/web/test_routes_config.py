@@ -13,9 +13,11 @@
 """
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import httpx
+import pytest
 
 from manga_translator.config import AppConfig
 
@@ -33,7 +35,7 @@ def test_get_config_returns_defaults(client):
     assert data["context_size"] == 4096
     # font_path 空字符串在响应中转为 None
     assert data["font_path"] is None
-    assert data["inpainter_name"] == "white"
+    assert data["inpainter_name"] == "solid_fill"
     assert data["inpainter_device"] == "auto"
     assert data["output_format"] == "keep"
     assert data["orientation_override"] is None
@@ -847,6 +849,35 @@ def test_cuda_check_onnxruntime_not_installed(client):
     assert data["error"] is not None
 
 
+def test_cuda_check_detects_paddle_gpu(client):
+    """V2.0.3：paddle 编译了 CUDA 时 paddle_cuda_available 为 True。"""
+    mock_paddle = MagicMock()
+    mock_paddle.__version__ = "3.2.1"
+    mock_paddle.is_compiled_with_cuda.return_value = True
+    mock_paddle.device.cuda.device_count.return_value = 1
+
+    with patch.dict("sys.modules", {"paddle": mock_paddle}):
+        resp = client.get("/api/config/cuda-check")
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["paddle_version"] == "3.2.1"
+    assert data["paddle_cuda_available"] is True
+    assert data["paddle_device_count"] == 1
+
+
+def test_cuda_check_paddle_not_installed(client):
+    """V2.0.3：未安装 paddle 时 paddle 字段全为 None。"""
+    with patch.dict("sys.modules", {"paddle": None}):
+        resp = client.get("/api/config/cuda-check")
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["paddle_version"] is None
+    assert data["paddle_cuda_available"] is None
+    assert data["paddle_device_count"] is None
+
+
 def test_settings_page_has_cuda_diagnostic_panel(client):
     """GET /settings 渲染的 HTML 含 CUDA 诊断面板元素。"""
     resp = client.get("/settings")
@@ -857,3 +888,248 @@ def test_settings_page_has_cuda_diagnostic_panel(client):
     assert 'id="cuda-status-banner"' in html
     assert 'id="cuda-providers"' in html
     assert "检测 CUDA 环境" in html
+
+
+# ---- V1.18.1：SolidFill 配置字段 API 透传 ----
+
+
+def test_config_response_includes_solid_fill_fields(client):
+    """V1.18.1：GET /api/config 响应包含 solid_fill 字段及默认值。"""
+    with patch("manga_translator.web.routes.config.load_config", return_value=AppConfig()):
+        resp = client.get("/api/config")
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["solid_fill_corner_trim_ratio"] == 0.2
+    assert data["solid_fill_ring_ratio"] == 0.05
+
+
+def test_config_patch_updates_solid_fill_fields(client):
+    """V1.18.1：PATCH /api/config 可更新 solid_fill 字段，再次 GET 反映新值。
+
+    load_config 始终返回同一 cfg 实例（return_value），PATCH 通过 setattr
+    修改该实例；save_config 被 mock 不落盘，避免污染用户真实配置文件。
+    后续 GET 调 load_config 仍拿到同一被修改的实例，从而验证端到端透传。
+    """
+    cfg = AppConfig()
+    with patch("manga_translator.web.routes.config.load_config", return_value=cfg), \
+         patch("manga_translator.web.routes.config.save_config"):
+        resp = client.patch(
+            "/api/config",
+            json={"solid_fill_corner_trim_ratio": 0.3, "solid_fill_ring_ratio": 0.08},
+        )
+        assert resp.status_code == 200
+        patch_data = resp.json()
+        assert patch_data["solid_fill_corner_trim_ratio"] == 0.3
+        assert patch_data["solid_fill_ring_ratio"] == 0.08
+
+        # 再次 GET 确认值已更新（load_config 返回同一被修改的 cfg 实例）
+        resp = client.get("/api/config")
+        assert resp.status_code == 200
+        get_data = resp.json()
+        assert get_data["solid_fill_corner_trim_ratio"] == 0.3
+        assert get_data["solid_fill_ring_ratio"] == 0.08
+
+
+# ---- V1.19.2：摘要预算参数 API 测试 ----
+
+
+def test_config_response_includes_summary_budget_fields(client):
+    """V1.19.2：GET /api/config 响应含 summary_budget 三字段。"""
+    cfg = AppConfig()
+    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
+        resp = client.get("/api/config")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["summary_budget_ratio"] == 0.05
+    assert data["summary_budget_min"] == 200
+    assert data["summary_budget_max"] == 800
+
+
+def test_patch_config_updates_summary_budget_fields(client):
+    """V1.19.2：PATCH /api/config 可更新 summary_budget 字段，再次 GET 反映新值。"""
+    cfg = AppConfig()
+    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
+        with patch("manga_translator.web.routes.config.save_config") as mock_save:
+            resp = client.patch("/api/config", json={
+                "summary_budget_ratio": 0.08,
+                "summary_budget_min": 300,
+                "summary_budget_max": 1000,
+            })
+
+    assert resp.status_code == 200
+    mock_save.assert_called_once()
+    saved_cfg = mock_save.call_args.args[0]
+    assert saved_cfg.summary_budget_ratio == 0.08
+    assert saved_cfg.summary_budget_min == 300
+    assert saved_cfg.summary_budget_max == 1000
+
+
+def test_patch_config_summary_budget_ratio_out_of_range_returns_400(client):
+    """V1.19.2：summary_budget_ratio 超限返回 400，不调用 save_config。"""
+    cfg = AppConfig()
+    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
+        with patch("manga_translator.web.routes.config.save_config") as mock_save:
+            resp = client.patch("/api/config", json={"summary_budget_ratio": 0.50})
+
+    assert resp.status_code == 400
+    assert "summary_budget_ratio" in resp.json()["detail"]
+    mock_save.assert_not_called()
+
+
+def test_patch_config_summary_budget_min_out_of_range_returns_400(client):
+    """V1.19.2：summary_budget_min 超限返回 400。"""
+    cfg = AppConfig()
+    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
+        with patch("manga_translator.web.routes.config.save_config"):
+            resp = client.patch("/api/config", json={"summary_budget_min": 50})
+
+    assert resp.status_code == 400
+    assert "summary_budget_min" in resp.json()["detail"]
+
+
+def test_patch_config_summary_budget_max_out_of_range_returns_400(client):
+    """V1.19.2：summary_budget_max 超限返回 400。"""
+    cfg = AppConfig()
+    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
+        with patch("manga_translator.web.routes.config.save_config"):
+            resp = client.patch("/api/config", json={"summary_budget_max": 5000})
+
+    assert resp.status_code == 400
+    assert "summary_budget_max" in resp.json()["detail"]
+
+
+def test_patch_config_summary_budget_min_gt_max_returns_400(client):
+    """V1.19.2：summary_budget_min > max 时返回 400。"""
+    cfg = AppConfig()  # 默认 min=200, max=800
+    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
+        with patch("manga_translator.web.routes.config.save_config"):
+            # 只更新 min=1000，与现有 max=800 冲突
+            resp = client.patch("/api/config", json={"summary_budget_min": 1000})
+
+    assert resp.status_code == 400
+    assert "不能大于" in resp.json()["detail"]
+
+
+def test_patch_config_summary_budget_max_lt_existing_min_returns_400(client):
+    """V1.19.2：只更新 max 使其小于现有 min 时返回 400。
+
+    校验顺序是「先范围后关系」，max=150 先触发范围校验（200 ≤ max ≤ 4000），
+    因此错误消息是范围而非关系。如需测试关系校验分支，应传 max=199（仍 < 200 范围下限）。
+    """
+    cfg = AppConfig()  # 默认 min=200, max=800
+    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
+        with patch("manga_translator.web.routes.config.save_config"):
+            # 只更新 max=150，与现有 min=200 冲突，但先触发范围校验
+            resp = client.patch("/api/config", json={"summary_budget_max": 150})
+
+    assert resp.status_code == 400
+    assert "summary_budget_max" in resp.json()["detail"]
+
+
+def test_patch_config_summary_budget_min_max_both_updated_valid(client):
+    """V1.19.2：同时更新 min 和 max，新关系合法时通过。"""
+    cfg = AppConfig()
+    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
+        with patch("manga_translator.web.routes.config.save_config") as mock_save:
+            resp = client.patch("/api/config", json={
+                "summary_budget_min": 500,
+                "summary_budget_max": 1500,
+            })
+
+    assert resp.status_code == 200
+    saved_cfg = mock_save.call_args.args[0]
+    assert saved_cfg.summary_budget_min == 500
+    assert saved_cfg.summary_budget_max == 1500
+
+
+def test_settings_page_has_summary_budget_inputs(client):
+    """V1.19.2：设置页含 3 个摘要预算输入框。"""
+    resp = client.get("/settings")
+    assert resp.status_code == 200
+    html = resp.text
+    assert 'id="cfg-summary-budget-ratio"' in html
+    assert 'data-field="summary_budget_ratio"' in html
+    assert 'id="cfg-summary-budget-min"' in html
+    assert 'data-field="summary_budget_min"' in html
+    assert 'id="cfg-summary-budget-max"' in html
+    assert 'data-field="summary_budget_max"' in html
+
+
+def test_get_config_returns_enable_adaptive_token_counting(client):
+    """V1.19.2：GET /api/config 返回 enable_adaptive_token_counting 字段。"""
+    with patch("manga_translator.web.routes.config.load_config", return_value=AppConfig()):
+        resp = client.get("/api/config")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert "enable_adaptive_token_counting" in data
+    assert data["enable_adaptive_token_counting"] is False  # 默认值
+
+
+def test_patch_config_enable_adaptive_token_counting(client):
+    """V1.19.2：PATCH /api/config 更新 enable_adaptive_token_counting=True 成功。"""
+    cfg = AppConfig()
+    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
+        with patch("manga_translator.web.routes.config.save_config"):
+            resp = client.patch(
+                "/api/config",
+                json={"enable_adaptive_token_counting": True},
+            )
+    assert resp.status_code == 200
+    assert resp.json()["enable_adaptive_token_counting"] is True
+
+
+# ---------- V2.0.4.3：bbox_contain_threshold ----------
+
+
+def test_config_response_includes_bbox_contain_threshold():
+    """ConfigResponse 包含 bbox_contain_threshold 字段，默认 0.8。"""
+    from manga_translator.web.schemas import ConfigResponse
+
+    fields = ConfigResponse.model_fields
+    assert "bbox_contain_threshold" in fields
+    assert fields["bbox_contain_threshold"].default == 0.8
+
+
+def test_config_update_includes_bbox_contain_threshold():
+    """ConfigUpdate 包含 bbox_contain_threshold 字段（可选，None 表示不更新）。"""
+    from manga_translator.web.schemas import ConfigUpdate
+
+    fields = ConfigUpdate.model_fields
+    assert "bbox_contain_threshold" in fields
+    assert fields["bbox_contain_threshold"].default is None
+
+
+def test_pipeline_config_includes_bbox_contain_threshold():
+    """PipelineConfig 包含 bbox_contain_threshold 字段，默认 0.8。"""
+    from manga_translator.web.schemas import PipelineConfig
+
+    fields = PipelineConfig.model_fields
+    assert "bbox_contain_threshold" in fields
+    assert fields["bbox_contain_threshold"].default == 0.8
+
+
+def test_get_config_returns_bbox_contain_threshold(client):
+    """GET /api/config 返回 bbox_contain_threshold 字段，默认 0.8。"""
+    with patch("manga_translator.web.routes.config.load_config", return_value=AppConfig()):
+        resp = client.get("/api/config")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert "bbox_contain_threshold" in data
+    assert data["bbox_contain_threshold"] == 0.8
+
+
+def test_patch_config_updates_bbox_contain_threshold(client):
+    """PATCH /api/config 更新 bbox_contain_threshold 并持久化。"""
+    cfg = AppConfig()
+    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
+        with patch("manga_translator.web.routes.config.save_config") as mock_save:
+            resp = client.patch(
+                "/api/config",
+                json={"bbox_contain_threshold": 1.0},
+            )
+    assert resp.status_code == 200
+    assert resp.json()["bbox_contain_threshold"] == 1.0
+    mock_save.assert_called_once()
+    saved_cfg = mock_save.call_args.args[0]
+    assert saved_cfg.bbox_contain_threshold == 1.0

@@ -25,7 +25,6 @@
     inpainter_device ↔ inpainter_device
     output_format ↔ output_format
     orientation_override ↔ orientation_override
-    inpainter_expand_ratio ↔ inpainter_expand_ratio  # V1.17.8
     keep_clean_image ↔ keep_clean_image  # V1.17.10
     export_prefix ↔ export_prefix        # V1.1
     export_suffix ↔ export_suffix        # V1.1
@@ -45,8 +44,9 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request
 from PIL import ImageFont
 
-from ...config import BACKEND_OPTIONS, load_config, save_config
+from ...config import BACKEND_OPTIONS, load_config, resolve_font_path, save_config
 from ...core.api_translator import OpenAICompatibleTranslator
+from .fs import _normalize_path_for_wsl
 from ...core.translator import (
     OllamaTranslator,
     create_translator,
@@ -104,7 +104,12 @@ def _config_to_response(cfg) -> ConfigResponse:
         inpainter_device=cfg.inpainter_device,
         output_format=cfg.output_format,
         orientation_override=cfg.orientation_override,
-        inpainter_expand_ratio=cfg.inpainter_expand_ratio,
+        solid_fill_corner_trim_ratio=cfg.solid_fill_corner_trim_ratio,
+        solid_fill_ring_ratio=cfg.solid_fill_ring_ratio,
+        # V1.18.6：填充扩边比例 + grid_fill 后端配置
+        fill_expand_ratio=cfg.fill_expand_ratio,
+        grid_fill_period=cfg.grid_fill_period,
+        grid_fill_interval_ratio=cfg.grid_fill_interval_ratio,
         keep_clean_image=cfg.keep_clean_image,
         export_prefix=cfg.export_prefix,
         export_suffix=cfg.export_suffix,
@@ -113,6 +118,29 @@ def _config_to_response(cfg) -> ConfigResponse:
         api_key=cfg.api_key,
         api_base_url=cfg.api_base_url,
         api_model=cfg.api_model,
+        # V1.19.0：OCR mask 引导 + 翻译思考模式
+        ocr_use_mask=cfg.ocr_use_mask,
+        ocr_mask_dilate=cfg.ocr_mask_dilate,
+        translation_think_mode=cfg.translation_think_mode,
+        translation_timeout=cfg.translation_timeout,
+        # V1.19.4：OCR 后端选择
+        ocr_backend=cfg.ocr_backend,
+        # V2.0.4.3：bbox 重叠抑制包含阈值
+        bbox_contain_threshold=cfg.bbox_contain_threshold,
+        # V1.19.2：摘要预算可调参数
+        summary_budget_ratio=cfg.summary_budget_ratio,
+        summary_budget_min=cfg.summary_budget_min,
+        summary_budget_max=cfg.summary_budget_max,
+        # V1.19.2：分块策略
+        chunk_strategy=cfg.chunk_strategy,
+        # V1.19.2：自适应 token 计数
+        enable_adaptive_token_counting=cfg.enable_adaptive_token_counting,
+        # V1.19.1：LaMa 大图分块参数
+        lama_large_image_threshold=cfg.lama_large_image_threshold,
+        lama_bbox_side_threshold=cfg.lama_bbox_side_threshold,
+        lama_bbox_merge_threshold=cfg.lama_bbox_merge_threshold,
+        lama_bbox_sum_threshold=cfg.lama_bbox_sum_threshold,
+        topaz_exe_path=cfg.topaz_exe_path,
     )
 
 
@@ -132,8 +160,10 @@ def set_root(payload: RootUpdate, request: Request) -> RootResponse:
 
     - 路径不存在或不是目录 → 400
     - 同时更新 app.state.root（运行时生效）与 AppConfig.web_root（持久化）
+    - V2.0.1：自动把 Windows 路径转为 WSL 路径
     """
-    path = Path(payload.path).resolve()
+    normalized = _normalize_path_for_wsl(payload.path)
+    path = Path(normalized).resolve()
     if not path.exists() or not path.is_dir():
         raise HTTPException(status_code=400, detail="路径不存在或不是目录")
 
@@ -241,8 +271,10 @@ def add_root(
     - 同步 web_root 为该路径
     - 限长 20 项，超出截断尾部
     - 更新 app.state.root
+    - V2.0.1：自动把 Windows 路径转为 WSL 路径
     """
-    path = Path(payload.path).resolve()
+    normalized = _normalize_path_for_wsl(payload.path)
+    path = Path(normalized).resolve()
     if not path.exists() or not path.is_dir():
         raise HTTPException(status_code=400, detail="路径不存在或不是目录")
 
@@ -365,10 +397,59 @@ def update_config(payload: ConfigUpdate) -> ConfigResponse:
             detail=f"不支持的翻译后端: {data['translator_backend']}",
         )
 
+    # V1.19.2：校验摘要预算参数，超限直接返回 400 不持久化
+    # 校验顺序：先各自范围，再 min <= max 关系
+    if "summary_budget_ratio" in data:
+        ratio = data["summary_budget_ratio"]
+        if not (0.01 <= ratio <= 0.20):
+            raise HTTPException(
+                status_code=400,
+                detail=f"summary_budget_ratio 必须在 [0.01, 0.20] 之间，当前: {ratio}",
+            )
+    if "summary_budget_min" in data:
+        sb_min = data["summary_budget_min"]
+        if not (100 <= sb_min <= 2000):
+            raise HTTPException(
+                status_code=400,
+                detail=f"summary_budget_min 必须在 [100, 2000] 之间，当前: {sb_min}",
+            )
+    if "summary_budget_max" in data:
+        sb_max = data["summary_budget_max"]
+        if not (200 <= sb_max <= 4000):
+            raise HTTPException(
+                status_code=400,
+                detail=f"summary_budget_max 必须在 [200, 4000] 之间，当前: {sb_max}",
+            )
+    # min <= max 关系校验：用 payload 中提供的值覆盖 cfg 中现有值后判断
+    # （处理用户同时更新 min 和 max，或只更新其中一个的情况）
+    effective_min = data.get("summary_budget_min", cfg.summary_budget_min)
+    effective_max = data.get("summary_budget_max", cfg.summary_budget_max)
+    if effective_min > effective_max:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"summary_budget_min({effective_min}) 不能大于 "
+                f"summary_budget_max({effective_max})"
+            ),
+        )
+
+    # V1.19.2：校验 chunk_strategy，非法值返回 400 不持久化
+    if "chunk_strategy" in data:
+        strategy = data["chunk_strategy"]
+        if strategy not in ("by_image", "by_block"):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"chunk_strategy 必须是 'by_image' 或 'by_block'，当前: {strategy}"
+                ),
+            )
+
     for api_field, value in data.items():
         cfg_field = _FIELD_MAP.get(api_field, api_field)
         if hasattr(cfg, cfg_field):
             setattr(cfg, cfg_field, value)
+    # V1.19.1：setattr 后重新触发 clamp，确保非法值不会落库
+    cfg.__post_init__()
     save_config(cfg, target="user")
 
     # 重新加载以反映持久化后的真实状态
@@ -542,12 +623,21 @@ def test_font(payload: FontTestRequest) -> FontTestResponse:
     """测试字体文件可加载性。
 
     成功时尝试读取 family_name；PIL 旧版本无该属性则 family 为 None。
+    空路径：走 resolve_font_path() 解析内置/系统字体，与嵌字实际行为一致。
     """
-    font_path = Path(payload.path)
-    if not font_path.exists():
-        return FontTestResponse(ok=False, error="文件不存在")
+    # V2.0：空路径走字体解析流程，与嵌字实际行为一致，避免 Path("") 解析为 CWD
+    if payload.path.strip():
+        font_path = Path(payload.path)
+        if not font_path.exists():
+            return FontTestResponse(ok=False, error="文件不存在")
+        resolved = str(font_path)
+    else:
+        try:
+            resolved = str(resolve_font_path())
+        except ConfigError as e:
+            return FontTestResponse(ok=False, error=str(e))
     try:
-        font = ImageFont.truetype(payload.path, 16)
+        font = ImageFont.truetype(resolved, 16)
     # ImageFont.truetype 可能抛 OSError(文件不可读/不是有效字体)、
     # ValueError(路径无效)；UnidentifiedImageError 是 OSError 子类已覆盖
     except (OSError, ValueError) as e:
@@ -566,8 +656,12 @@ def test_font(payload: FontTestRequest) -> FontTestResponse:
 def check_cuda() -> CudaCheckResponse:
     """V1.17.6：检测当前 Python 环境的 CUDA 支持状态。
 
-    集中收集 onnxruntime / torch 的 CUDA 可用性信息，供设置页可视化面板
+    集中收集 onnxruntime / torch / paddle 的 CUDA 可用性信息，供设置页可视化面板
     诊断「已装 onnxruntime-gpu 但 Web 服务未检测到」的环境不一致问题。
+
+    V2.0.3：新增 paddlepaddle-gpu 检测。paddleocr_vl 后端依赖 paddlepaddle-gpu，
+    独立于 onnxruntime（LaMa inpainting 用）。原代码只检测 onnxruntime/torch，
+    导致用户选 paddleocr_vl 时无法预先诊断 paddle GPU 可用性。
 
     返回字段：
     - python_path：当前解释器路径（用于对比 Web 服务与安装包的环境是否一致）
@@ -576,6 +670,9 @@ def check_cuda() -> CudaCheckResponse:
     - cuda_available：providers 是否含 CUDAExecutionProvider
     - torch_cuda_available：torch.cuda.is_available()，未安装 torch 时为 None
     - gpu_name：GPU 名称（torch 检测到时返回），否则 None
+    - paddle_version：paddlepaddle 版本，未安装时为 None
+    - paddle_cuda_available：paddle.is_compiled_with_cuda()，未安装时为 None
+    - paddle_device_count：paddle 可用 GPU 数量，未安装或无 GPU 时为 0
     - error：检测过程中的异常信息（非阻断，前端仍可展示已收集的部分信息）
     """
     response = CudaCheckResponse(python_path=sys.executable)
@@ -597,6 +694,21 @@ def check_cuda() -> CudaCheckResponse:
             response.gpu_name = torch.cuda.get_device_name(0)
     except ImportError:
         # torch 未安装不视为错误（CPU-only 修复后端无需 torch）
+        pass
+
+    # V2.0.3：paddlepaddle-gpu 检测（paddleocr_vl 后端依赖）
+    # 独立于 onnxruntime：onnxruntime 给 LaMa inpainting 用，paddle 给 OCR VLM 用
+    try:
+        import paddle
+
+        response.paddle_version = paddle.__version__
+        response.paddle_cuda_available = paddle.is_compiled_with_cuda()
+        if response.paddle_cuda_available:
+            response.paddle_device_count = paddle.device.cuda.device_count()
+        else:
+            response.paddle_device_count = 0
+    except ImportError:
+        # paddle 未安装不视为错误（manga_ocr 后端无需 paddle）
         pass
 
     return response

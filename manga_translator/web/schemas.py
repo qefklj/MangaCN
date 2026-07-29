@@ -32,6 +32,7 @@ class BlockUpdate(BaseModel):
     translation: str | None = None
     status: str | None = None
     bbox: list[int] | None = None  # [x1, y1, x2, y2]
+    embed_bbox: list[float] | None = None  # V1.19.0 新增：嵌字时使用的覆盖 bbox
 
 
 class CreateBlockRequest(BaseModel):
@@ -65,6 +66,7 @@ class BlockResponse(BaseModel):
 
     V1.1：新增 embed_bbox / font_path 两个可选字段，供前端嵌字调整模式
     读取块级覆盖值；未嵌字调整时为 None，前端回退到 bbox 与全局字体。
+    V2.0.4.3：新增 ocr_fallback 字段，标记 VL/PaddleOCR 空识别回退 manga-ocr。
     """
 
     id: str
@@ -76,6 +78,7 @@ class BlockResponse(BaseModel):
     orientation: str
     embed_bbox: list[float] | None = None  # [x1, y1, x2, y2]，用户拖拽后的新位置
     font_path: str | None = None           # 块级字体路径覆盖
+    ocr_fallback: bool = False  # V2.0.4.3：VL/PaddleOCR 空识别回退 manga-ocr 标记
 
 
 class TaskStatusResponse(BaseModel):
@@ -135,7 +138,7 @@ class PipelineConfig(BaseModel):
     model: str
     context_size: int = 4096
     font_path: str | None = None
-    inpainter_name: str = "white"
+    inpainter_name: str = "solid_fill"
     inpainter_device: str = "auto"
     inpainter_models_dir: str | None = None
     output_format: str = "keep"
@@ -145,8 +148,24 @@ class PipelineConfig(BaseModel):
     stroke_width: int | None = None
     # V1.17.10：保留无字版中间产物，勾选后嵌字时保存到导出目录 clean/ 子目录
     keep_clean_image: bool = False
-    # V1.17.8：LaMa bbox 扩边比例，透传给 inpainter 后端
-    inpainter_expand_ratio: float = 0.03
+    # V1.18.1：SolidFill/DominantFill 共享的避角采样参数，透传给 inpainter 后端
+    solid_fill_corner_trim_ratio: float = 0.2
+    solid_fill_ring_ratio: float = 0.05
+    # V1.18.6：填充扩边比例（仅影响贴回，0=不扩边），消除 bbox 边缘残留文字点
+    fill_expand_ratio: float = 0.05
+    # V1.18.6：grid_fill 后端配置（V1.19.3：哨兵值 1=自动检测，>1 手动指定）
+    grid_fill_period: int = 1
+    grid_fill_interval_ratio: float = 1.0
+    # V1.19.0
+    ocr_use_mask: bool = True
+    ocr_mask_dilate: int = 5
+    translation_think_mode: bool = False
+    translation_timeout: int = 2
+    # V2.0.3：OCR 后端选择透传（首次 extract 路径需要）
+    # 缺省 None 表示用 AppConfig.ocr_backend，避免前端不传时回退到 manga_ocr
+    ocr_backend: str | None = None
+    # V2.0.4.3：bbox 重叠抑制包含阈值（透传给 Detector）
+    bbox_contain_threshold: float = 0.8
 
 
 class StartRequest(PipelineConfig):
@@ -252,12 +271,18 @@ class ConfigResponse(BaseModel):
     context_size: int
     font_path: str | None = None
     models_dir: str | None = None
-    inpainter_name: str = "white"
+    inpainter_name: str = "solid_fill"
     inpainter_device: str = "auto"
     output_format: str = "keep"
     orientation_override: str | None = None
-    # V1.17.8：LaMa bbox 扩边比例
-    inpainter_expand_ratio: float = 0.03
+    # V1.18.1：SolidFill/DominantFill 共享的避角采样参数
+    solid_fill_corner_trim_ratio: float = 0.2
+    solid_fill_ring_ratio: float = 0.05
+    # V1.18.6：填充扩边比例（仅影响贴回，0=不扩边）
+    fill_expand_ratio: float = 0.05
+    # V1.18.6：grid_fill 后端配置
+    grid_fill_period: int = 0
+    grid_fill_interval_ratio: float = 1.0
     # V1.17.10：是否保留无字版中间产物
     keep_clean_image: bool = False
     # V1.1：导出命名配置，默认值与 AppConfig 保持一致
@@ -268,6 +293,30 @@ class ConfigResponse(BaseModel):
     api_key: str = ""
     api_base_url: str = ""
     api_model: str = ""
+    # V1.19.0
+    ocr_use_mask: bool = True
+    ocr_mask_dilate: int = 5
+    translation_think_mode: bool = False
+    translation_timeout: int = 2
+    # V1.19.4：OCR 后端选择
+    ocr_backend: str = "manga_ocr"
+    # V2.0.4.3：bbox 重叠抑制包含阈值
+    bbox_contain_threshold: float = 0.8
+
+    # V1.19.2：摘要预算可调参数
+    summary_budget_ratio: float = 0.05
+    summary_budget_min: int = 200
+    summary_budget_max: int = 800
+    # V1.19.2：分块策略
+    chunk_strategy: str = "by_image"
+    # V1.19.2：自适应 token 计数
+    enable_adaptive_token_counting: bool = False
+    # V1.19.1：LaMa 大图分块参数
+    lama_large_image_threshold: int = 1048576
+    lama_bbox_side_threshold: int = 683
+    lama_bbox_merge_threshold: int = 720
+    lama_bbox_sum_threshold: int = 1400
+    topaz_exe_path: str = ""
     # V1.17.5: 配置保存时的预检警告（如 CUDA 不可用）
     warning: str | None = None
 
@@ -284,8 +333,14 @@ class ConfigUpdate(BaseModel):
     inpainter_device: str | None = None
     output_format: str | None = None
     orientation_override: str | None = None
-    # V1.17.8：LaMa bbox 扩边比例，None 表示不更新
-    inpainter_expand_ratio: float | None = None
+    # V1.18.1：SolidFill/DominantFill 共享的避角采样参数，None 表示不更新
+    solid_fill_corner_trim_ratio: float | None = None
+    solid_fill_ring_ratio: float | None = None
+    # V1.18.6：填充扩边比例，None 表示不更新
+    fill_expand_ratio: float | None = None
+    # V1.18.6：grid_fill 后端配置，None 表示不更新
+    grid_fill_period: int | None = None
+    grid_fill_interval_ratio: float | None = None
     # V1.17.10：是否保留无字版中间产物，None 表示不更新
     keep_clean_image: bool | None = None
     # V1.1：导出命名配置，None 表示不更新该字段
@@ -296,6 +351,29 @@ class ConfigUpdate(BaseModel):
     api_key: str | None = None
     api_base_url: str | None = None
     api_model: str | None = None
+    # V1.19.0
+    ocr_use_mask: bool | None = None
+    ocr_mask_dilate: int | None = None
+    translation_think_mode: bool | None = None
+    translation_timeout: int | None = None
+    # V1.19.4：OCR 后端选择，None 表示不更新
+    ocr_backend: str | None = None
+    # V2.0.4.3：bbox 重叠抑制包含阈值，None 表示不更新
+    bbox_contain_threshold: float | None = None
+    # V1.19.2：摘要预算可调参数，None 表示不更新
+    summary_budget_ratio: float | None = None
+    summary_budget_min: int | None = None
+    summary_budget_max: int | None = None
+    # V1.19.2：分块策略，None 表示不更新
+    chunk_strategy: str | None = None
+    # V1.19.2：自适应 token 计数，None 表示不更新
+    enable_adaptive_token_counting: bool | None = None
+    # V1.19.1：LaMa 大图分块参数
+    lama_large_image_threshold: int | None = None
+    lama_bbox_side_threshold: int | None = None
+    lama_bbox_merge_threshold: int | None = None
+    lama_bbox_sum_threshold: int | None = None
+    topaz_exe_path: str | None = None
 
 
 class OllamaTestRequest(BaseModel):
@@ -380,9 +458,12 @@ class FontTestResponse(BaseModel):
 class CudaCheckResponse(BaseModel):
     """V1.17.6：CUDA 环境诊断响应体。
 
-    供设置页「检测 CUDA 环境」可视化面板使用，集中返回 onnxruntime / torch
+    供设置页「检测 CUDA 环境」可视化面板使用，集中返回 onnxruntime / torch / paddle
     的 CUDA 支持信息，帮助用户诊断「已装 onnxruntime-gpu 但 Web 服务未检测到」
     的环境不一致问题（通常是 Web 服务使用了不同的 Python 环境）。
+
+    V2.0.3：新增 paddle 字段，检测 paddlepaddle-gpu 是否可用。
+    paddleocr_vl 后端依赖 paddlepaddle-gpu，独立于 onnxruntime（LaMa inpainting 用）。
     """
 
     python_path: str
@@ -392,6 +473,10 @@ class CudaCheckResponse(BaseModel):
     torch_cuda_available: bool | None = None
     gpu_name: str | None = None
     error: str | None = None
+    # V2.0.3：paddlepaddle-gpu 检测（paddleocr_vl 后端依赖）
+    paddle_version: str | None = None
+    paddle_cuda_available: bool | None = None
+    paddle_device_count: int | None = None
 
 
 # ---- V1.1：目录树 / 阶段开关 / 批量启动（Task 1）----
@@ -525,6 +610,13 @@ class ReextractRequest(BaseModel):
 
 
 class ReocrRequest(BaseModel):
+    """V1.19.0：reocr 请求体，可选传 use_mask / dilate。"""
+
+    use_mask: bool = False
+    dilate: int | None = None  # 0-50 像素膨胀
+
+
+class ReocrImageRequest(BaseModel):
     """V1.1.5：对单张图片的所有文字块重新 OCR 识别。"""
 
     image_path: str
@@ -532,6 +624,15 @@ class ReocrRequest(BaseModel):
 
 class RetranslateRequest(BaseModel):
     """V1.1.5：对单张图片的所有文字块重新翻译。"""
+
+    image_path: str
+
+
+class RewriteSummaryRequest(BaseModel):
+    """V1.19.2：重写指定图片所在 chunk 的摘要（B7）。
+
+    仅含 image_path 字段，路由层根据 image_path 查找目标图所在 chunk。
+    """
 
     image_path: str
 
