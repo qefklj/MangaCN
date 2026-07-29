@@ -9,11 +9,15 @@ from __future__ import annotations
 import logging
 from datetime import datetime
 from pathlib import Path
+from typing import Callable
 
 from PIL import Image
 
 from ..core.detector import Detector, TextRegion
 from ..core.ocr import OCR
+from ..core.paddle_ocr import PaddleOCREngine
+from ..core.paddle_ocr_vl import PaddleOCRVLEngine
+from ..storage.mask_store import save_mask, save_mask_to_db
 from ..exceptions import (
     DetectionError,
     MangaTranslatorError,
@@ -34,6 +38,44 @@ from .utils import ProgressTracker, scan_images
 logger = logging.getLogger(__name__)
 
 
+def expand_bbox(
+    bbox: tuple[int, int, int, int] | list[int],
+    img_w: int,
+    img_h: int,
+    expand_ratio: float,
+) -> tuple[int, int, int, int]:
+    """按比例向外扩边，clamp 到图像边界（碰边停止）。
+
+    V2.0.4.3：公开函数，供 extract.py 内部和 reocr 路由（web 层）共同使用。
+    bbox 接受 tuple 或 list（block.bbox 是 list，TextRegion.bbox 是 tuple）。
+
+    扩边仅影响识别裁剪范围，不影响 TextBlock.bbox 和 mask 贴回。
+    扩边后的 bbox 用于 img.crop() 传给识别引擎；TextBlock.bbox 仍用原始 bbox。
+
+    Args:
+        bbox: (x1, y1, x2, y2) 像素坐标，接受 tuple 或 list
+        img_w: 图像宽度（用于 clamp 右边界）
+        img_h: 图像高度（用于 clamp 下边界）
+        expand_ratio: 扩边比例，0=不扩边，0.1=每边扩 10% 边长
+
+    Returns:
+        扩边后的 (x1, y1, x2, y2) tuple，clamp 到 [0, img_w] / [0, img_h]
+    """
+    if expand_ratio <= 0:
+        return tuple(bbox)  # type: ignore[return-value]
+    x1, y1, x2, y2 = bbox
+    w = x2 - x1
+    h = y2 - y1
+    dx = int(w * expand_ratio)
+    dy = int(h * expand_ratio)
+    return (
+        max(0, x1 - dx),
+        max(0, y1 - dy),
+        min(img_w, x2 + dx),
+        min(img_h, y2 + dy),
+    )
+
+
 def extract(
     leaf_folder: str | Path,
     orientation_override: str | None = None,
@@ -41,16 +83,32 @@ def extract(
     ocr: OCR | None = None,
     progress: ProgressTracker | None = None,
     force: bool = False,
+    dilate_px: int = 5,
+    ocr_use_mask: bool = True,  # V1.19.0：是否使用 mask 引导 OCR
+    ocr_backend: str = "manga_ocr",  # V1.19.4：OCR 后端选择
+    paddle_vl_engine: PaddleOCRVLEngine | None = None,  # V1.19.4：PaddleOCR-VL 引擎
+    paddle_engine: PaddleOCREngine | None = None,  # V2.0.4.3 新增
+    vl_expand_ratio: float = 0.1,                  # V2.0.4.3 新增
+    # V2.0.4.3：bbox 重叠抑制包含阈值，透传给 Detector
+    bbox_contain_threshold: float = 0.8,
 ) -> Project:
     """对叶子文件夹执行提取阶段。
 
     Args:
         leaf_folder: 叶子文件夹路径
         orientation_override: 强制方向（None=自动检测，"vertical"/"horizontal"=强制）
-        detector: 已构造的检测器（None 则内部新建）
-        ocr: 已构造的 OCR（None 则内部新建）
+        detector: 已构造的检测器（None 则内部新建；所有后端均使用 comic-text-detector）
+        ocr: 已构造的 OCR（None 则内部新建；manga_ocr 后端使用，VL/PaddleOCR 后端用于回退）
         progress: 进度追踪器
         force: True 则忽略已有 project.json 重新提取
+        ocr_backend: OCR 后端
+            "manga_ocr"=comic-text-detector 检测 + manga-ocr 识别
+            "paddleocr"=comic-text-detector 检测 + PaddleOCR PP-OCRv4 识别
+            "paddleocr_vl"=comic-text-detector 检测 + PaddleOCR-VL 识别
+            "paddleocr_vl_manga"=comic-text-detector 检测 + PaddleOCR-VL 漫画特化识别
+        paddle_vl_engine: 已构造的 PaddleOCR-VL 引擎（VL 后端且 None 时内部新建）
+        paddle_engine: 已构造的 PaddleOCR 引擎（paddleocr 后端且 None 时内部新建）
+        vl_expand_ratio: VL/PaddleOCR 后端 bbox 扩边比例（0=不扩边，0.1=每边扩10%）
 
     Returns:
         更新后的 Project
@@ -63,8 +121,33 @@ def extract(
     if progress:
         progress.update(0, len(images), "开始提取", stage="extract")
 
-    detector = detector or Detector()
+    # V2.0.4.3：所有后端恒定使用 comic-text-detector 检测，区别仅在识别引擎
+    # - manga_ocr：comic-text-detector 检测 + manga-ocr 识别（原有 mask 引导路径）
+    # - paddleocr / paddleocr_vl / paddleocr_vl_manga：comic-text-detector 检测 + VL/PP-OCRv4 识别
+    #   空识别回退 manga-ocr（混合提取模式）
+    use_hybrid = ocr_backend in ("paddleocr", "paddleocr_vl", "paddleocr_vl_manga")
+    logger.info(
+        "extract 开始：ocr_backend=%s, use_hybrid=%s, 图片数=%d",
+        ocr_backend, use_hybrid, len(images),
+    )
+
+    # 所有后端都需要 detector 和 ocr（manga-ocr 用于回退）
+    # V2.0.4.3：detector 若外部传入则不覆盖其 contain_threshold；
+    # 否则内部新建时传入 bbox_contain_threshold
+    if detector is None:
+        detector = Detector(contain_threshold=bbox_contain_threshold)
+    else:
+        detector._contain_threshold = bbox_contain_threshold
     ocr = ocr or OCR()
+
+    if use_hybrid:
+        if ocr_backend == "paddleocr":
+            # 优先用传入的 engine，None 时内部新建
+            paddle_engine = paddle_engine or PaddleOCREngine()
+        elif ocr_backend == "paddleocr_vl":
+            paddle_vl_engine = paddle_vl_engine or PaddleOCRVLEngine(variant="default")
+        elif ocr_backend == "paddleocr_vl_manga":
+            paddle_vl_engine = paddle_vl_engine or PaddleOCRVLEngine(variant="manga")
 
     project = Project(
         root_path=str(leaf_folder),
@@ -80,14 +163,35 @@ def extract(
         rel_path = img_path.name  # 叶子文件夹内直接存放图片
         logger.info("提取 [%d/%d] %s", idx + 1, len(images), rel_path)
         try:
-            blocks = _extract_image(
-                img_path,
-                image_idx=idx,
-                rel_path=rel_path,
-                detector=detector,
-                ocr=ocr,
-                orientation_override=orientation_override,
-            )
+            if use_hybrid:
+                # V2.0.4.3：混合提取模式（VL/PaddleOCR + 空回退 manga-ocr）
+                if ocr_backend == "paddleocr":
+                    recognize_fn = paddle_engine.recognize  # type: ignore[union-attr]
+                else:  # paddleocr_vl / paddleocr_vl_manga
+                    recognize_fn = paddle_vl_engine.recognize  # type: ignore[union-attr]
+
+                blocks = _extract_image_hybrid(
+                    img_path,
+                    image_idx=idx,
+                    rel_path=rel_path,
+                    detector=detector,
+                    ocr=ocr,
+                    recognize_fn=recognize_fn,
+                    orientation_override=orientation_override,
+                    expand_ratio=vl_expand_ratio,
+                    backend_name=ocr_backend,
+                    dilate_px=dilate_px,
+                )
+            else:
+                blocks = _extract_image(
+                    img_path,
+                    image_idx=idx,
+                    rel_path=rel_path,
+                    detector=detector,
+                    ocr=ocr,
+                    orientation_override=orientation_override,
+                    dilate_px=dilate_px,
+                )
             with Image.open(img_path) as img:
                 width, height = img.size
             record = ImageRecord(path=rel_path, width=width, height=height, blocks=blocks)
@@ -113,10 +217,12 @@ def _extract_image(
     detector: Detector,
     ocr: OCR,
     orientation_override: str | None,
+    dilate_px: int = 5,
 ) -> list[TextBlock]:
     """提取单张图片的所有文字块。"""
     with Image.open(img_path) as img:
         img.load()  # 确保数据加载
+        img_w, img_h = img.size
         regions: list[TextRegion] = detector.detect(img)
 
         blocks: list[TextBlock] = []
@@ -126,8 +232,11 @@ def _extract_image(
             x1, y1, x2, y2 = region.bbox
             crop = img.crop((x1, y1, x2, y2))
 
+            # V1.19.0：裁剪 mask 子区域用于 OCR 引导
+            mask_crop = region.mask[y1:y2, x1:x2] if region.mask is not None else None
+
             try:
-                text = ocr.recognize(crop)
+                text = ocr.recognize(crop, mask=mask_crop, dilate=dilate_px)
             except OCRError as e:
                 logger.warning("块 %s OCR 失败: %s", block_id, e)
                 blocks.append(TextBlock(
@@ -146,6 +255,21 @@ def _extract_image(
             if orientation_override and orientation_override != ORIENTATION_AUTO:
                 orientation = orientation_override
 
+            # V1.19.0：持久化 mask
+            mask_path: str | None = None
+            if region.mask is not None:
+                leaf_folder = img_path.parent
+                mask_path = save_mask(leaf_folder, rel_path, block_id, region.mask)
+                save_mask_to_db(
+                    leaf_folder,
+                    rel_path,
+                    block_id,
+                    mask_path,
+                    img_w,
+                    img_h,
+                    region.bbox,
+                )
+
             blocks.append(TextBlock(
                 id=block_id,
                 image_path=rel_path,
@@ -153,6 +277,203 @@ def _extract_image(
                 text=text,
                 orientation=orientation,
                 status=STATUS_EXTRACTED,
+                mask_path=mask_path,
+            ))
+
+        return blocks
+
+
+def _extract_image_vl(
+    img_path: Path,
+    image_idx: int,
+    rel_path: str,
+    detector: Detector,
+    paddle_vl_engine: PaddleOCRVLEngine,
+    orientation_override: str | None,
+) -> list[TextBlock]:
+    """V2.0.4.2：comic-text-detector 检测 + VL 识别的混合提取模式。
+
+    核心思路（恒定 comic-text-detector 检测，VL 只做识别）：
+    1. comic-text-detector 对整图做检测，得到 bbox + mask 列表
+    2. 对每个检测区域裁剪后送入 VL 模型做识别（paddle_vl_engine.recognize）
+    3. mask 来自 comic-text-detector，嵌字阶段可用
+
+    优势：
+    - 检测质量稳定（comic-text-detector 专为漫画训练，无 VL 版面分析漏检问题）
+    - VL 只做识别，发挥其文字识别质量高的优势
+    - mask 来自 comic-text-detector，嵌字阶段可用
+
+    Args:
+        img_path: 图片路径
+        image_idx: 图片在项目中的索引（用于 block_id 命名）
+        rel_path: 相对路径（用于 mask 持久化）
+        detector: comic-text-detector 实例
+        paddle_vl_engine: PaddleOCR-VL 引擎（仅做识别）
+        orientation_override: 强制方向
+    """
+    with Image.open(img_path) as img:
+        img.load()
+        img_w, img_h = img.size
+        regions: list[TextRegion] = detector.detect(img)
+        logger.info("VL 识别模式：comic-text-detector 检测到 %d 个区域", len(regions))
+
+        blocks: list[TextBlock] = []
+        for block_idx, region in enumerate(regions):
+            block_id = f"blk_{image_idx:03d}_{block_idx:03d}"
+            x1, y1, x2, y2 = region.bbox
+            crop = img.crop((x1, y1, x2, y2))
+
+            try:
+                text = paddle_vl_engine.recognize(crop)
+            except OCRError as e:
+                logger.warning("块 %s VL 识别失败: %s", block_id, e)
+                text = ""
+                error_msg = str(e)
+            else:
+                error_msg = None
+
+            # 方向处理：override 优先，否则用检测器推断
+            orientation = region.orientation
+            if orientation_override and orientation_override != ORIENTATION_AUTO:
+                orientation = orientation_override
+
+            # 持久化 mask（与 manga_ocr 路径一致）
+            mask_path: str | None = None
+            if region.mask is not None:
+                mask_path = save_mask(img_path.parent, rel_path, block_id, region.mask)
+                save_mask_to_db(
+                    img_path.parent, rel_path, block_id,
+                    mask_path, img_w, img_h, region.bbox,
+                )
+
+            blocks.append(TextBlock(
+                id=block_id,
+                image_path=rel_path,
+                bbox=region.bbox,
+                text=text,
+                orientation=orientation,
+                status=STATUS_EXTRACTED if text else STATUS_FAILED,
+                mask_path=mask_path,
+                error=error_msg,
+            ))
+
+        return blocks
+
+
+def _extract_image_hybrid(
+    img_path: Path,
+    image_idx: int,
+    rel_path: str,
+    detector: Detector,
+    ocr: OCR,
+    recognize_fn: Callable[[Image.Image], str],
+    orientation_override: str | None,
+    expand_ratio: float,
+    backend_name: str,
+    dilate_px: int = 5,
+) -> list[TextBlock]:
+    """V2.0.4.3：CT 检测 + 任意识别引擎的混合提取。
+
+    服务 paddleocr / paddleocr_vl / paddleocr_vl_manga 后端。
+    流程：
+    1. comic-text-detector 检测 bbox + mask
+    2. 对每个 bbox 按比例扩边（clamp 到图像边界）
+    3. 裁剪扩边后区域 → recognize_fn 识别
+    4. 识别为空 → 回退到 manga-ocr 识别（标记 ocr_fallback=True）
+    5. 持久化 mask（所有后端统一来自 CT）
+
+    Args:
+        img_path: 图片路径
+        image_idx: 图片在项目中的索引（用于 block_id 命名）
+        rel_path: 相对路径（用于 mask 持久化）
+        detector: comic-text-detector 实例
+        ocr: manga-ocr 实例（用于空识别回退）
+        recognize_fn: 识别函数（VL 或 PaddleOCR 的 recognize 方法）
+        orientation_override: 强制方向
+        expand_ratio: bbox 扩边比例（0=不扩边，0.1=每边扩10%）
+        backend_name: 后端名称（用于日志）
+        dilate_px: 回退 manga-ocr 时的 mask 膨胀像素
+
+    Returns:
+        TextBlock 列表
+    """
+    with Image.open(img_path) as img:
+        img.load()
+        img_w, img_h = img.size
+        regions: list[TextRegion] = detector.detect(img)
+        logger.info(
+            "%s 混合提取：CT 检测到 %d 个区域", backend_name, len(regions),
+        )
+
+        blocks: list[TextBlock] = []
+        for block_idx, region in enumerate(regions):
+            block_id = f"blk_{image_idx:03d}_{block_idx:03d}"
+            x1, y1, x2, y2 = region.bbox
+
+            # 扩边后的裁剪区域（仅用于识别，不影响 TextBlock.bbox）
+            ex1, ey1, ex2, ey2 = expand_bbox(
+                region.bbox, img_w, img_h, expand_ratio,
+            )
+            expanded_crop = img.crop((ex1, ey1, ex2, ey2))
+
+            # 原始 bbox 裁剪（回退 manga-ocr 时使用，带 mask 引导）
+            original_crop = img.crop((x1, y1, x2, y2))
+            mask_crop = (
+                region.mask[y1:y2, x1:x2]
+                if region.mask is not None
+                else None
+            )
+
+            ocr_fallback = False
+            error_msg: str | None = None
+            try:
+                text = recognize_fn(expanded_crop)
+            except OCRError as e:
+                logger.warning(
+                    "块 %s %s 识别失败，回退 manga-ocr: %s",
+                    block_id, backend_name, e,
+                )
+                text = ""
+
+            if not text:
+                # VL/PaddleOCR 识别为空 → 回退 manga-ocr
+                try:
+                    text = ocr.recognize(
+                        original_crop, mask=mask_crop, dilate=dilate_px,
+                    )
+                    if text:
+                        ocr_fallback = True
+                        logger.info("块 %s 回退 manga-ocr 成功", block_id)
+                except OCRError as e:
+                    logger.warning("块 %s manga-ocr 回退也失败: %s", block_id, e)
+                    error_msg = str(e)
+
+            # 方向处理：override 优先，否则用检测器推断
+            orientation = region.orientation
+            if orientation_override and orientation_override != ORIENTATION_AUTO:
+                orientation = orientation_override
+
+            # 持久化 mask（与 manga_ocr 路径一致，所有后端统一来自 CT）
+            mask_path: str | None = None
+            if region.mask is not None:
+                mask_path = save_mask(
+                    img_path.parent, rel_path, block_id, region.mask,
+                )
+                save_mask_to_db(
+                    img_path.parent, rel_path, block_id,
+                    mask_path, img_w, img_h, region.bbox,
+                )
+
+            blocks.append(TextBlock(
+                id=block_id,
+                image_path=rel_path,
+                bbox=region.bbox,
+                text=text,
+                orientation=orientation,
+                status=STATUS_EXTRACTED if text else STATUS_FAILED,
+                mask_path=mask_path,
+                ocr_fallback=ocr_fallback,
+                error=error_msg,
             ))
 
         return blocks
@@ -161,28 +482,38 @@ def _extract_image(
 def reextract_image(
     project: Project,
     image_path: str,
-    detector: Detector,
-    ocr: OCR,
+    detector: Detector | None = None,
+    ocr: OCR | None = None,
     *,
     orientation_override: str | None = None,
     progress: ProgressTracker | None = None,
+    ocr_backend: str = "manga_ocr",
+    paddle_vl_engine: PaddleOCRVLEngine | None = None,
+    paddle_engine: PaddleOCREngine | None = None,  # V2.0.4.3 新增
+    vl_expand_ratio: float = 0.1,                  # V2.0.4.3 新增
+    bbox_contain_threshold: float = 0.8,           # V2.0.4.3 新增
 ) -> Project:
     """重新提取单张图片的文字块。
 
     替换该 image 在 project.images 中的 blocks 列表，保留其他 image 不变。
     保存 project 后返回。
 
-    复用 extract() 内的 _extract_image 完成「检测 + OCR + TextBlock 构造」，
-    保证 id 命名规则、方向处理、单块 OCR 失败降级等行为与首次提取一致，
-    避免 reextract 与 extract 行为漂移。
+    复用 extract() 内的 _extract_image / _extract_image_hybrid
+    完成「检测 + OCR + TextBlock 构造」，保证 id 命名规则、方向处理、单块 OCR
+    失败降级等行为与首次提取一致，避免 reextract 与 extract 行为漂移。
 
     Args:
         project: 当前项目状态
         image_path: 相对项目根的图片路径（与 ImageRecord.path 一致）
-        detector: 已构造的检测器（调用方负责生命周期）
-        ocr: 已构造的 OCR（调用方负责生命周期）
+        detector: 已构造的检测器（所有后端必填，恒定使用 comic-text-detector）
+        ocr: 已构造的 OCR（manga_ocr 后端必填；VL/PaddleOCR 后端用于回退）
         orientation_override: 强制方向（None=沿用 project.orientation_override）
         progress: 进度追踪器（仅用于检查取消信号；进度推送由调用方负责）
+        ocr_backend: OCR 后端
+            "manga_ocr" / "paddleocr" / "paddleocr_vl" / "paddleocr_vl_manga"
+        paddle_vl_engine: PaddleOCR-VL 引擎（VL 后端且 None 时内部新建）
+        paddle_engine: PaddleOCR 引擎（paddleocr 后端且 None 时内部新建）
+        vl_expand_ratio: VL/PaddleOCR 后端 bbox 扩边比例
 
     Returns:
         更新后的 Project（已保存）
@@ -194,6 +525,9 @@ def reextract_image(
         OCRError: 图片整体加载失败（单块 OCR 失败已由 _extract_image 内部降级）
         ProjectIOError: 保存失败
     """
+    # V2.0.4.3：更新 detector 的重叠抑制阈值（外部传入 detector 时也应用新阈值）
+    if detector is not None:
+        detector._contain_threshold = bbox_contain_threshold
     # 定位要重提取的 ImageRecord；用 enumerate 取 image_idx 以保持 block_id 命名规则
     target_idx: int | None = None
     for idx, record in enumerate(project.images):
@@ -225,16 +559,49 @@ def reextract_image(
         else project.orientation_override
     )
 
-    # 复用 _extract_image：detector.detect / ocr.recognize 调用方式、
-    # block_id 命名规则、单块 OCR 失败降级策略均与首次提取完全一致
-    blocks = _extract_image(
-        full_path,
-        image_idx=target_idx,
-        rel_path=image_path,
-        detector=detector,
-        ocr=ocr,
-        orientation_override=effective_orientation,
-    )
+    # V2.0.4.3：所有后端恒定使用 comic-text-detector 检测，区别仅在识别引擎
+    # - manga_ocr：comic-text-detector 检测 + manga-ocr 识别（原有 mask 引导路径）
+    # - paddleocr / paddleocr_vl / paddleocr_vl_manga：comic-text-detector 检测 + VL/PP-OCRv4 识别
+    #   空识别回退 manga-ocr（混合提取模式）
+    logger.info("reextract_image：ocr_backend=%s, image_path=%s", ocr_backend, image_path)
+    if ocr_backend == "manga_ocr":
+        # manga_ocr 后端：detector / ocr 必填
+        if detector is None or ocr is None:
+            raise MangaTranslatorError("manga_ocr 后端需要 detector 和 ocr 实例")
+        blocks = _extract_image(
+            full_path,
+            image_idx=target_idx,
+            rel_path=image_path,
+            detector=detector,
+            ocr=ocr,
+            orientation_override=effective_orientation,
+        )
+    else:
+        # paddleocr / paddleocr_vl / paddleocr_vl_manga：混合提取模式
+        if detector is None:
+            raise MangaTranslatorError("混合提取后端需要 detector 实例（用于文字检测）")
+        if ocr is None:
+            raise MangaTranslatorError("混合提取后端需要 ocr 实例（manga-ocr 用于回退）")
+        if ocr_backend == "paddleocr":
+            engine = paddle_engine or PaddleOCREngine()
+        elif ocr_backend == "paddleocr_vl":
+            engine = paddle_vl_engine or PaddleOCRVLEngine(variant="default")
+        elif ocr_backend == "paddleocr_vl_manga":
+            engine = paddle_vl_engine or PaddleOCRVLEngine(variant="manga")
+        else:
+            raise MangaTranslatorError(f"未知 ocr_backend: {ocr_backend}")
+
+        blocks = _extract_image_hybrid(
+            full_path,
+            image_idx=target_idx,
+            rel_path=image_path,
+            detector=detector,
+            ocr=ocr,
+            recognize_fn=engine.recognize,
+            orientation_override=effective_orientation,
+            expand_ratio=vl_expand_ratio,
+            backend_name=ocr_backend,
+        )
 
     # 仅替换 blocks 字段；保留 width/height/path 等其他字段不变
     project.images[target_idx].blocks = blocks
@@ -245,11 +612,16 @@ def reextract_image(
 
 def reextract_all_images(
     project: Project,
-    detector: Detector,
-    ocr: OCR,
+    detector: Detector | None = None,
+    ocr: OCR | None = None,
     *,
     orientation_override: str | None = None,
     progress: ProgressTracker | None = None,
+    ocr_backend: str = "manga_ocr",
+    paddle_vl_engine: PaddleOCRVLEngine | None = None,
+    paddle_engine: PaddleOCREngine | None = None,  # V2.0.4.3 新增
+    vl_expand_ratio: float = 0.1,                  # V2.0.4.3 新增
+    bbox_contain_threshold: float = 0.8,           # V2.0.4.3 新增
 ) -> Project:
     """重新提取项目内所有图片的文字块。
 
@@ -258,10 +630,15 @@ def reextract_all_images(
 
     Args:
         project: 当前项目状态
-        detector: 已构造的检测器
-        ocr: 已构造的 OCR
+        detector: 已构造的检测器（所有后端必填，恒定 comic-text-detector）
+        ocr: 已构造的 OCR（manga_ocr 后端必填；VL/PaddleOCR 后端用于回退）
         orientation_override: 强制方向（None=沿用 project.orientation_override）
         progress: 进度追踪器
+        ocr_backend: OCR 后端
+            "manga_ocr" / "paddleocr" / "paddleocr_vl" / "paddleocr_vl_manga"
+        paddle_vl_engine: PaddleOCR-VL 引擎（VL 后端复用同一实例）
+        paddle_engine: PaddleOCR 引擎（paddleocr 后端复用同一实例）
+        vl_expand_ratio: VL/PaddleOCR 后端 bbox 扩边比例
 
     Returns:
         更新后的 Project（每张已增量保存）
@@ -288,6 +665,11 @@ def reextract_all_images(
                 ocr,
                 orientation_override=orientation_override,
                 progress=progress,
+                ocr_backend=ocr_backend,
+                paddle_vl_engine=paddle_vl_engine,
+                paddle_engine=paddle_engine,
+                vl_expand_ratio=vl_expand_ratio,
+                bbox_contain_threshold=bbox_contain_threshold,
             )
         except PipelineCancelled:
             # 用户中止：立即向上传播，避免继续后续图片浪费时间
