@@ -419,7 +419,9 @@ class AppConfig:
             self.sd_mask_dilate_mode = "ratio"
         self.sd_mask_dilate_ratio = max(0.001, min(0.2, self.sd_mask_dilate_ratio))
         self.sd_mask_dilate_px = max(0, min(200, self.sd_mask_dilate_px))
-        # V2.3.9：SD 色块检测参数校验（clamp 到合法范围）
+        # V2.3.9：SD 色块检测参数校验（clamp 到合法范围，修正而非抛错避免项目卡死）
+        # guidance 上限 2.0 对齐 CFG「超过 2.0 必崩」；denoise 上限 1.0 对齐 diffusers
+        # strength 语义（与 sd_denoise 的 2.0 配置上限不同，重修复直接透传推理层）
         self.sd_color_block_guidances = [
             max(1.0, min(2.0, g)) for g in self.sd_color_block_guidances
         ]

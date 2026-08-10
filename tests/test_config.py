@@ -7,8 +7,8 @@ from pathlib import Path
 import pytest
 
 from manga_translator.config import (
-    AppConfig,
     INPAINTER_SOLID_FILL,
+    AppConfig,
     load_config,
     resolve_font_path,
     save_config,
@@ -113,8 +113,8 @@ def test_app_config_loads_phase2_fields_from_toml(tmp_path: Path):
 def test_inpainter_options_includes_lama_mpe():
     from manga_translator.config import (
         INPAINTER_GRID_FILL,
-        INPAINTER_OPTIONS,
         INPAINTER_LAMA_MPE,
+        INPAINTER_OPTIONS,
     )
     assert INPAINTER_LAMA_MPE in INPAINTER_OPTIONS
     assert INPAINTER_GRID_FILL in INPAINTER_OPTIONS
@@ -450,7 +450,7 @@ def test_chunk_strategy_clamp_invalid():
 
 def test_chunk_strategy_toml_roundtrip(tmp_path):
     """V1.19.2：chunk_strategy 能通过 TOML 序列化/反序列化往返。"""
-    from manga_translator.config import AppConfig, save_config, load_config
+    from manga_translator.config import AppConfig, load_config, save_config
     cfg = AppConfig(chunk_strategy="by_block")
     ws_path = tmp_path / ".manga_translator.toml"
     save_config(cfg, target="workspace", workspace_override=ws_path)
@@ -466,7 +466,7 @@ def test_default_enable_adaptive_token_counting():
 
 def test_enable_adaptive_token_counting_toml_roundtrip(tmp_path):
     """V1.19.2：enable_adaptive_token_counting 能通过 TOML 序列化/反序列化往返。"""
-    from manga_translator.config import AppConfig, save_config, load_config
+    from manga_translator.config import AppConfig, load_config, save_config
     cfg = AppConfig(enable_adaptive_token_counting=True)
     ws_path = tmp_path / ".manga_translator.toml"
     save_config(cfg, target="workspace", workspace_override=ws_path)
@@ -643,6 +643,7 @@ def test_config_save_load_skew_detection(tmp_path: Path):
 
 
 def test_sd_color_block_defaults():
+    """V2.3.9：SD 色块检测配置默认值。"""
     cfg = AppConfig()
     assert cfg.sd_color_block_detect is True
     assert cfg.sd_color_block_guidances == [1.1, 1.5, 1.9]
@@ -653,6 +654,7 @@ def test_sd_color_block_defaults():
 
 
 def test_sd_color_block_clamp():
+    """V2.3.9：越界值 clamp 到合法范围（中间合法值保持不变）。"""
     cfg = AppConfig(
         sd_color_block_guidances=[0.5, 1.1, 2.5],
         sd_color_block_denoises=[0.05, 0.8, 1.5],
