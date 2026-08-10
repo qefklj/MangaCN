@@ -667,3 +667,15 @@ def test_sd_color_block_clamp():
     assert cfg.sd_color_block_grad_threshold == 1.0
     assert cfg.sd_color_block_area_ratio == 0.1
     assert cfg.sd_color_block_min_side == 8
+
+
+def test_sd_color_block_clamp_high_side():
+    """V2.3.9：色块检测阈值高侧 clamp 收敛到上限。"""
+    cfg = AppConfig(
+        sd_color_block_grad_threshold=100.0,
+        sd_color_block_area_ratio=2.0,
+        sd_color_block_min_side=256,
+    )
+    assert cfg.sd_color_block_grad_threshold == 50.0
+    assert cfg.sd_color_block_area_ratio == 1.0
+    assert cfg.sd_color_block_min_side == 128

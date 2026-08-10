@@ -237,8 +237,12 @@ class AppConfig:
     # guidance × denoise 组合依次重修复（步数不变），通过即采用该次结果；
     # 9 组全失败回退首次结果，并在状态栏声明「含色块」。
     sd_color_block_detect: bool = True
-    sd_color_block_guidances: list[float] = field(default_factory=lambda: [1.1, 1.5, 1.9])
-    sd_color_block_denoises: list[float] = field(default_factory=lambda: [0.6, 0.8, 1.0])
+    sd_color_block_guidances: list[float] = field(
+        default_factory=lambda: [1.1, 1.5, 1.9]
+    )
+    sd_color_block_denoises: list[float] = field(
+        default_factory=lambda: [0.6, 0.8, 1.0]
+    )
     sd_color_block_grad_threshold: float = 10.0
     sd_color_block_area_ratio: float = 0.7
     sd_color_block_min_side: int = 32
@@ -428,8 +432,14 @@ class AppConfig:
         self.sd_color_block_denoises = [
             max(0.1, min(1.0, d)) for d in self.sd_color_block_denoises
         ]
-        self.sd_color_block_grad_threshold = max(1.0, min(50.0, self.sd_color_block_grad_threshold))
-        self.sd_color_block_area_ratio = max(0.1, min(1.0, self.sd_color_block_area_ratio))
+        # grad_threshold / area_ratio / min_side 范围由检测算法经验值决定：
+        # 梯度阈值过低或占比过高会漏检色块，过高则误检；区域过小无统计意义
+        self.sd_color_block_grad_threshold = max(
+            1.0, min(50.0, self.sd_color_block_grad_threshold)
+        )
+        self.sd_color_block_area_ratio = max(
+            0.1, min(1.0, self.sd_color_block_area_ratio)
+        )
         self.sd_color_block_min_side = max(8, min(128, self.sd_color_block_min_side))
 
     def to_dict(self) -> dict[str, Any]:
