@@ -103,6 +103,16 @@ export async function refreshProject() {
         const resp = await fetch(`/api/projects/${state.currentLeaf}`);
         const data = await resp.json();
 
+        // V1.19.2：检测翻译中断回滚，toast 通知用户（B8）
+        if (data && data.interrupted_at) {
+            showToast('上次翻译中断，已自动回滚待翻译块', 'warning');
+        }
+
+        // V2.0.7：渲染阶段统计状态框（refreshProject 数据源含 stage_stats）
+        if (data && data.stage_stats) {
+            renderStageStats(data.stage_stats);
+        }
+
         // v1.1.5 修复：同步全局 window.projectImages，供 ReviewLayout 在创建块 /
         // 批量 OCR / 批量翻译后重新引用最新数组，避免 selectedImage 指向旧引用
         if (data && data.images) {
@@ -184,12 +194,12 @@ export async function refreshProject() {
                         <td><input type="checkbox" class="block-checkbox" data-block-id="${b.id}"></td>
                         <td><img class="block-thumb" src="/api/projects/${state.currentLeaf}/images/${img.path}/preview?show_bbox=false"
                              alt="缩略图" loading="lazy"
-                             onclick="openBboxEditor('${state.currentLeaf}', '${img.path}')"></td>
+                             onclick="window.reviewLayout &amp;&amp; reviewLayout.setSelectedBlock('${b.id}')"></td>
                         <td class="block-id-cell">${b.id}</td>
                         <td class="block-image-cell">${img.path}</td>
                         <td><textarea class="block-textarea" data-field="text" data-leaf="${state.currentLeaf}" data-block-id="${b.id}" rows="2">${escapeHtml(b.text)}</textarea></td>
                         <td><textarea class="block-textarea" data-field="translation" data-leaf="${state.currentLeaf}" data-block-id="${b.id}" rows="2">${escapeHtml(b.translation || '')}</textarea></td>
-                        <td><span class="badge badge-${b.status}">${STATUS_CN[b.status] || b.status}</span>
+                        <td><span class="badge badge-${b.status}">${STATUS_CN[b.status] || b.status}</span>${b.ocr_fallback ? '<span class="fallback-badge" title="VL/PaddleOCR 识别为空，已退回 manga-ocr 识别">退回至manga ocr识别</span>' : ''}${b.review_flag ? `<span class="badge badge-review-flag">${escapeHtml(b.review_flag)}</span>` : ''}
                             <span class="save-status" data-block-id="${b.id}"></span></td>
                     `;
                     tbody.appendChild(tr);
@@ -225,7 +235,7 @@ export async function refreshProject() {
                 card.innerHTML = `
                     <img src="/api/projects/${state.currentLeaf}/images/${img.path}/preview?show_bbox=false"
                          alt="${img.path}" loading="lazy"
-                         onclick="openBboxEditor('${state.currentLeaf}', '${img.path}')">
+                         >
                     <p>${img.path} (${img.width}x${img.height}, ${(img.blocks || []).length} 块)</p>
                     <button class="ghost-button reembed-btn" data-leaf="${state.currentLeaf}" data-img="${img.path}" style="font-size:11px;padding:2px 8px;">重新嵌字此图</button>
                 `;
@@ -420,7 +430,12 @@ function handleProgressData(data) {
         setActionState('done');
         // V1.1.2 Task 6：任务结束恢复开关可用
         setStageSwitchesDisabled(false);
-        showToast('嵌字完成', 'success');
+        // V1.19.1：部分块失败时弹 warning 而非 success
+        if (data.errors && data.errors.length > 0) {
+            showToast('嵌字完成（' + data.errors[0] + '）', 'warning');
+        } else {
+            showToast('嵌字完成', 'success');
+        }
         // V1.17.9：工作流完成时播放叮咚提示音（与暂停提示音同机制）
         playPauseBeep();
         // V1.1.2 Task 10：通知首页刷新项目列表（跨标签页通过 storage 事件感知）
@@ -439,6 +454,10 @@ function handleProgressData(data) {
     state.lastPollTaskStatus = data.task_status;
     // V1.17.7：同步 currentStage，供 startPipeline 判断 force_rerun
     state.currentStage = data.stage;
+    // V2.0.7：渲染阶段统计状态框
+    if (data.stage_stats) {
+        renderStageStats(data.stage_stats);
+    }
     // Task 11：任务运行中禁用画框/拖动/删除，非运行态恢复
     // 用 window.lastReviewReadonly 缓存上次状态，仅在变化时调用 setReadonly，
     // 避免每次 SSE 事件都重渲染 sidebar
@@ -573,6 +592,10 @@ export async function calibrateAndResume() {
         if (stage === 'awaiting_extract_review' || stage === 'awaiting_review' || stage === 'awaiting_embed_review') {
             endpoint = 'resume';
             action = '继续';
+        } else if (stage === 'corrected') {
+            // V2.3.1：校正后暂停，继续执行嵌字导出
+            endpoint = 'embed';
+            action = '嵌字';
         } else if (stage === 'extracted') {
             endpoint = 'translate';
             action = '翻译';
@@ -643,4 +666,86 @@ export function patchBlock(blockId, field, value) {
         console.error('保存失败:', err);
         throw err;
     });
+}
+
+// V2.0.7：渲染阶段统计状态框
+// stage_stats 结构：{ extract: {...}, translate: {...}, correct: {...}, embed: {...} }
+// 每个阶段的统计 dict 由后端 compute_*_stats 函数生成
+export function renderStageStats(stageStats) {
+    const panel = document.getElementById('stage-stats-panel');
+    const content = document.getElementById('stage-stats-content');
+    if (!panel || !content) return;
+
+    // 无任何阶段统计时隐藏面板
+    const stages = ['extract', 'translate', 'correct', 'embed'];
+    const hasStats = stages.some(s => stageStats[s]);
+    if (!hasStats) {
+        panel.style.display = 'none';
+        return;
+    }
+    panel.style.display = '';
+
+    const lines = [];
+    // 提取阶段
+    if (stageStats.extract) {
+        const s = stageStats.extract;
+        const fallbackIds = (s.fallback_block_ids || []).map(shortenBlockId).join(',');
+        const failedImgs = (s.failed_image_indices || []).join(',');
+        // V2.1.7.4：回退的不算成功，success_images 为 0 时不显示"成功 0 张"
+        let line = `提取：共 ${s.total_images} 张图片`;
+        if (s.success_images > 0) {
+            line += `，成功 ${s.success_images} 张`;
+        }
+        if (s.fallback_block_ids && s.fallback_block_ids.length > 0) {
+            line += `，回退 ${s.fallback_block_ids.length} 张（${fallbackIds}）`;
+        }
+        if (s.failed_image_indices && s.failed_image_indices.length > 0) {
+            line += `，失败 ${s.failed_image_indices.length} 张（${failedImgs}）`;
+        }
+        lines.push(line);
+    }
+    // 翻译阶段
+    if (stageStats.translate) {
+        const s = stageStats.translate;
+        const failedIds = (s.failed_block_ids || []).map(shortenBlockId).join(',');
+        let line = `翻译：共 ${s.total_blocks} 块，成功 ${s.success_blocks} 块`;
+        if (s.failed_block_ids && s.failed_block_ids.length > 0) {
+            line += `，失败 ${s.failed_block_ids.length} 块（${failedIds}）`;
+        }
+        lines.push(line);
+    }
+    // V2.1.9：自动校正阶段
+    if (stageStats.correct) {
+        const s = stageStats.correct;
+        let line = `自动校正：共 ${s.corrected_count || 0} 块`;
+        if (s.flagged_block_ids && s.flagged_block_ids.length > 0) {
+            const flaggedIds = s.flagged_block_ids.map(shortenBlockId).join(',');
+            line += `，标记 ${s.flagged_block_ids.length} 块（${flaggedIds}）`;
+        } else {
+            line += '，无标记';
+        }
+        lines.push(line);
+    }
+    // 嵌字阶段（V2.3.9：新增「含色块」声明，块编号用 shortenBlockId 保留原始格式）
+    if (stageStats.embed) {
+        const s = stageStats.embed;
+        const colorBlockIds = (s.color_block_ids || []).map(shortenBlockId).join('、');
+        const failedImgs = (s.failed_image_indices || []).join(',');
+        let line = `嵌字并导出：共 ${s.total_images} 张，成功 ${s.success_images} 张`;
+        if (colorBlockIds) {
+            line += `，${colorBlockIds} 含色块`;
+        }
+        if (s.failed_image_indices && s.failed_image_indices.length > 0) {
+            line += `，失败 ${s.failed_image_indices.length} 张（${failedImgs}）`;
+        }
+        lines.push(line);
+    }
+    content.innerHTML = lines.map(l => `<p class="stage-stats-line">${l}</p>`).join('');
+}
+
+// V2.0.7：block_id 简写：blk_002_004 → 002_004
+// V2.3.9：保留原始格式（不去前导零），使状态栏所有块编号一致
+function shortenBlockId(blockId) {
+    if (!blockId || !blockId.startsWith('blk_')) return blockId;
+    return blockId.slice(4);
 }
