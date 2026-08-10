@@ -344,11 +344,12 @@ class _InpainterWithFallback:
         mask: np.ndarray | None = None,
         mask_dilate_px: int = 0,
         color_block_report: list[str] | None = None,  # V2.3.9
+        report_id: str | None = None,                  # V2.3.9
     ) -> Image.Image:
         """V2.3.8.2：mask 仅透传给支持它的 sd_inpainting 后端，其余后端忽略。
         V2.3.8.3：mask_dilate_px 同步透传，膨胀统一由设置页控制。
-        V2.3.9：color_block_report 仅透传给 sd_inpainting 后端（其余后端
-        签名不支持该参数，忽略；SolidFill 回退分支同理忽略）。
+        V2.3.9：color_block_report / report_id 仅透传给 sd_inpainting 后端
+        （其余后端签名不支持该参数，忽略；SolidFill 回退分支同理忽略）。
         """
         if self._fallback is not None:
             return self._fallback.fill(image, bbox)
@@ -357,6 +358,7 @@ class _InpainterWithFallback:
                 return self._wrapped.fill(
                     image, bbox, mask=mask, mask_dilate_px=mask_dilate_px,
                     color_block_report=color_block_report,
+                    report_id=report_id,
                 )
             return self._wrapped.fill(image, bbox)
         except ModelDownloadError as e:

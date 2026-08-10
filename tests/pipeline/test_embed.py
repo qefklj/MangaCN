@@ -4,7 +4,7 @@
     - ICC 配置文件保留（JPEG / PNG）
     - output_format 路径解析（keep / jpeg / webp）
     - optimizer 调用与跳过
-    - embed 透传 inpainter_models_dir / inpainter_device 给 create_inpainter
+    - embed 透传 inpainter_models_dir / inpainter_device 给 get_inpainter
 """
 from __future__ import annotations
 
@@ -116,7 +116,7 @@ def test_save_image_optimizer_none_skips(tmp_path: Path):
 
 
 def test_embed_passes_models_dir_to_inpainter(tmp_path: Path):
-    """embed 应将 inpainter_models_dir / inpainter_device 透传给 create_inpainter。"""
+    """embed 应将 inpainter_models_dir / inpainter_device 透传给 get_inpainter。"""
     # 准备测试图片
     img_path = tmp_path / "page_001.jpg"
     Image.new("RGB", (200, 300), (255, 255, 255)).save(img_path, "JPEG")
@@ -140,7 +140,7 @@ def test_embed_passes_models_dir_to_inpainter(tmp_path: Path):
     img_record = ImageRecord(path="page_001.jpg", width=200, height=300, blocks=[block])
     project = Project(root_path=str(tmp_path), stage="translated", images=[img_record])
 
-    # mock create_inpainter 与 TextRenderer，让链路返回真实图片以便保存
+    # mock get_inpainter 与 TextRenderer，让链路返回真实图片以便保存
     mock_inpainter = MagicMock()
     mock_inpainter.fill.side_effect = lambda image, bbox: image
     mock_renderer = MagicMock()
@@ -148,7 +148,7 @@ def test_embed_passes_models_dir_to_inpainter(tmp_path: Path):
 
     with patch.object(
         _embed_module,
-        "create_inpainter",
+        "get_inpainter",
         return_value=mock_inpainter,
     ) as mock_create:
         embed(
@@ -159,13 +159,43 @@ def test_embed_passes_models_dir_to_inpainter(tmp_path: Path):
             renderer=mock_renderer,
         )
 
-    # V1.17.8：embed 透传 expand_ratio（默认 0.03）给 create_inpainter
-    mock_create.assert_called_once_with(
-        "white",
-        models_dir=Path("/tmp/models"),
-        device="cpu",
-        expand_ratio=0.03,
-    )
+    # V1.18.1：embed 透传 corner_trim_ratio/ring_ratio（默认 0.2/0.05）给 get_inpainter
+    # V1.18.2：embed 透传大图分块修复参数（默认 1048576/683/720/1400/""）
+    # V1.18.6：embed 透传 grid_fill 后端参数（V1.19.3：默认 manual_period=1 / interval_ratio=1.0）
+    # V2.3.5：embed 透传 SD inpainting 后端参数
+    # V2.3.6：主后端 solid_fill + dialogue 默认 dominant_fill（独立构造）；
+    #         sfx_inpainter="" 沿用主后端 → 复用主实例，仅 2 次构造
+    common_kwargs = {
+        "models_dir": Path("/tmp/models"),
+        "device": "cpu",
+        "corner_trim_ratio": 0.2,
+        "ring_ratio": 0.05,
+        "large_image_threshold": 1048576,
+        "bbox_side_threshold": 683,
+        "bbox_merge_threshold": 720,
+        "bbox_sum_threshold": 1400,
+        "topaz_exe_path": "",
+        "manual_period": 1,
+        "interval_ratio": 1.0,
+        "num_inference_steps": 6,
+        "guidance_scale": 1.5,
+        "prompt": "anime background, clean, no text, seamless texture",
+        "denoise": 0.6,
+        # V2.3.8.6：SD 蒙版膨胀系数（推理蒙版与贴回蒙版统一使用）
+        "mask_dilate_mode": "ratio",
+        "mask_dilate_ratio": 0.015,
+        "mask_dilate_px": 27,
+        # V2.3.9：SD 修复色块检测与重修复（透传给 inpainter 构造）
+        "color_block_detect": True,
+        "color_block_guidances": None,
+        "color_block_denoises": None,
+        "color_block_grad_threshold": 10.0,
+        "color_block_area_ratio": 0.7,
+        "color_block_min_side": 32,
+    }
+    assert mock_create.call_count == 2
+    mock_create.assert_any_call("solid_fill", **common_kwargs)
+    mock_create.assert_any_call("dominant_fill", **common_kwargs)
 
 
 def test_embed_only_reviewed_preserves_translated_blocks(
@@ -342,7 +372,7 @@ def test_embed_marks_blocks_failed_on_inpainter_error(tmp_path: Path):
 
     with patch.object(
         _embed_module,
-        "create_inpainter",
+        "get_inpainter",
         return_value=mock_inpainter,
     ):
         result = embed(project, font_path="dummy.ttf", renderer=mock_renderer)
@@ -413,7 +443,8 @@ def test_embed_partial_failure_keeps_embedded_stage(tmp_path: Path):
     mock_inpainter = MagicMock()
     call_count = [0]
 
-    def fill_many_side_effect(image, bboxes):
+    def fill_many_side_effect(image, bboxes, fill_expand_ratio=0.0, mask_paths=None, mask_dilate_px=0,
+                              color_block_report=None, report_ids=None):
         call_count[0] += 1
         if call_count[0] == 1:
             return image  # 第一张图成功
@@ -425,7 +456,7 @@ def test_embed_partial_failure_keeps_embedded_stage(tmp_path: Path):
 
     with patch.object(
         _embed_module,
-        "create_inpainter",
+        "get_inpainter",
         return_value=mock_inpainter,
     ):
         result = embed(project, font_path="dummy.ttf", renderer=mock_renderer)
@@ -435,6 +466,9 @@ def test_embed_partial_failure_keeps_embedded_stage(tmp_path: Path):
     assert result.block_by_id("blk_001_000").status == STATUS_FAILED
     # 部分失败时 stage 保持 embedded（有成功输出，用户可重试失败块）
     assert result.stage == "embedded"
+    # V1.19.1：部分失败时 project.errors 记录失败摘要，供前端弹 warning toast
+    assert len(result.errors) == 1
+    assert "[embed] 部分块嵌字失败: 1/2" in result.errors[0]
 
 
 # ---- V1.17.7：force_rerun 强制重做 + rename_on_conflict 重名自动重命名 ----
@@ -488,7 +522,7 @@ def test_embed_force_rerun_re_embeds_already_embedded_blocks(
     mock_renderer = MagicMock()
     mock_renderer.render.side_effect = lambda image, *args, **kwargs: image
 
-    with patch.object(_embed_module, "create_inpainter", return_value=mock_inpainter):
+    with patch.object(_embed_module, "get_inpainter", return_value=mock_inpainter):
         result = embed(project, font_path=available_font_path, force=True)
 
     # 块重新嵌字成功
@@ -628,11 +662,12 @@ def test_save_image_png_does_not_invoke_pngquant(tmp_path: Path):
     img = _make_test_image()
     out_path = tmp_path / "out.png"
 
-    # 准备假工具
-    oxipng_path = tmp_path / "oxipng.exe"
-    oxipng_path.write_bytes(b"fake")
-    pngquant_path = tmp_path / "pngquant.exe"
-    pngquant_path.write_bytes(b"fake")
+    # 准备假工具（跨平台：Windows 用 .exe，Linux/macOS 用无后缀名）
+    from manga_translator.core.image_optimizer import _TOOL_EXE_CANDIDATES
+    oxipng_name = _TOOL_EXE_CANDIDATES[0].format(name="oxipng")
+    pngquant_name = _TOOL_EXE_CANDIDATES[0].format(name="pngquant")
+    (tmp_path / oxipng_name).write_bytes(b"fake")
+    (tmp_path / pngquant_name).write_bytes(b"fake")
 
     cfg = OptimizerConfig(mode=MODE_LOSSLESS, tools_dir=tmp_path)
     optimizer = ImageOptimizer(cfg)
@@ -752,11 +787,11 @@ def test_embed_reference_mode_skips_inpaint_and_uses_black_text(
     Image.new("RGB", (300, 400), (200, 200, 200)).save(ref_dir / "page_001.jpg", "JPEG")
     ref_project = Project(root_path=str(ref_dir), stage="", images=[])
 
-    # mock create_inpainter 验证无字版模式下不被调用
+    # mock get_inpainter 验证无字版模式下不被调用
     with patch.object(
         _embed_module,
-        "create_inpainter",
-        side_effect=AssertionError("无字版模式不应调用 create_inpainter"),
+        "get_inpainter",
+        side_effect=AssertionError("无字版模式不应调用 get_inpainter"),
     ):
         result = embed(
             project,
@@ -895,8 +930,8 @@ def test_embed_skip_inpaint_param_alone_skips_inpainter_creation(
 
     with patch.object(
         _embed_module,
-        "create_inpainter",
-        side_effect=AssertionError("skip_inpaint=True 时不应调用 create_inpainter"),
+        "get_inpainter",
+        side_effect=AssertionError("skip_inpaint=True 时不应调用 get_inpainter"),
     ):
         result = embed(
             project,
@@ -1052,3 +1087,264 @@ def test_reference_mode_embed_block_extracts_color_from_original(
     _, render_kwargs = mock_renderer.render.call_args
     assert render_kwargs.get("text_color") == (255, 192, 203), \
         f"reference_mode 应使用提取的颜色，而非黑色。实际: {render_kwargs.get('text_color')}"
+
+
+# ==== V2.3.6：文字类型双后端路由 ====
+
+
+def test_effective_text_type_override_and_default():
+    """_effective_text_type：override 优先，None/未知归 sfx。"""
+    from manga_translator.models.text_block import TextBlock
+    from manga_translator.pipeline.embed import _effective_text_type
+
+    b_dialogue = TextBlock(id="a", image_path="x.jpg", bbox=(0, 0, 10, 10), text="t", text_type="dialogue")
+    b_sfx = TextBlock(id="b", image_path="x.jpg", bbox=(0, 0, 10, 10), text="t", text_type="sfx")
+    b_none = TextBlock(id="c", image_path="x.jpg", bbox=(0, 0, 10, 10), text="t", text_type=None)
+
+    # auto：按块判定
+    assert _effective_text_type(b_dialogue, "auto") == "dialogue"
+    assert _effective_text_type(b_sfx, "auto") == "sfx"
+    assert _effective_text_type(b_none, "auto") == "sfx"  # None → sfx
+    # 强制覆盖
+    assert _effective_text_type(b_sfx, "dialogue") == "dialogue"
+    assert _effective_text_type(b_dialogue, "sfx") == "sfx"
+
+
+def test_embed_image_routes_by_text_type(tmp_path: Path):
+    """_embed_image：dialogue/sfx 块分组，各调对应后端的 fill_many。
+
+    验证：
+    1. 纯 dialogue 块 → 只调 dialogue inpainter，sfx 不被调用
+    2. 混合块 → 两次 fill_many，各自只含本组 bbox
+    """
+    from manga_translator.models.text_block import (
+        ORIENTATION_HORIZONTAL,
+        STATUS_TRANSLATED,
+        TextBlock,
+    )
+
+    img_path = tmp_path / "page_001.jpg"
+    Image.new("RGB", (200, 200), (255, 255, 255)).save(img_path, "JPEG")
+
+    def _make_block(blk_id: str, y: int, text_type: str) -> TextBlock:
+        return TextBlock(
+            id=blk_id,
+            image_path="page_001.jpg",
+            bbox=(20, y, 120, y + 40),
+            text="こんにちは",
+            translation="你好",
+            orientation=ORIENTATION_HORIZONTAL,
+            status=STATUS_TRANSLATED,
+            text_type=text_type,
+        )
+
+    # dialogue 块 1 + sfx 块 1
+    blocks = [_make_block("blk_000_000", 20, "dialogue"), _make_block("blk_000_001", 80, "sfx")]
+
+    mock_dialogue = MagicMock()
+    mock_dialogue.fill_many.side_effect = lambda image, *a, **kw: image
+    mock_sfx = MagicMock()
+    mock_sfx.fill_many.side_effect = lambda image, *a, **kw: image
+    mock_renderer = MagicMock()
+    mock_renderer.render.side_effect = lambda image, *args, **kwargs: image
+    mock_renderer._extract_text_color.return_value = (0, 0, 0)
+
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    _embed_image(
+        img_path, blocks, mock_dialogue, mock_renderer, out_dir,
+        100, None, "keep",
+        dialogue_inpainter=mock_dialogue,
+        sfx_inpainter=mock_sfx,
+        text_type_override="auto",
+    )
+
+    # dialogue 组只含 dialogue bbox
+    d_bboxes = mock_dialogue.fill_many.call_args[0][1]
+    assert d_bboxes == [(20, 20, 120, 60)]
+    # sfx 组只含 sfx bbox
+    s_bboxes = mock_sfx.fill_many.call_args[0][1]
+    assert s_bboxes == [(20, 80, 120, 120)]
+
+
+def test_embed_image_pure_dialogue_only_calls_dialogue(tmp_path: Path):
+    """纯 dialogue 块：sfx inpainter 不应被调用。"""
+    from manga_translator.models.text_block import (
+        ORIENTATION_HORIZONTAL,
+        STATUS_TRANSLATED,
+        TextBlock,
+    )
+
+    img_path = tmp_path / "page_001.jpg"
+    Image.new("RGB", (200, 200), (255, 255, 255)).save(img_path, "JPEG")
+
+    block = TextBlock(
+        id="blk_000_000",
+        image_path="page_001.jpg",
+        bbox=(20, 20, 120, 60),
+        text="こんにちは",
+        translation="你好",
+        orientation=ORIENTATION_HORIZONTAL,
+        status=STATUS_TRANSLATED,
+        text_type="dialogue",
+    )
+
+    mock_dialogue = MagicMock()
+    mock_dialogue.fill_many.side_effect = lambda image, *a, **kw: image
+    mock_sfx = MagicMock()
+    mock_renderer = MagicMock()
+    mock_renderer.render.side_effect = lambda image, *args, **kwargs: image
+    mock_renderer._extract_text_color.return_value = (0, 0, 0)
+
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    _embed_image(
+        img_path, [block], mock_dialogue, mock_renderer, out_dir,
+        100, None, "keep",
+        dialogue_inpainter=mock_dialogue,
+        sfx_inpainter=mock_sfx,
+        text_type_override="auto",
+    )
+
+    assert mock_dialogue.fill_many.call_count == 1
+    assert mock_sfx.fill_many.call_count == 0
+
+
+def test_embed_image_none_text_type_goes_to_sfx(tmp_path: Path):
+    """text_type=None（判定失败）→ 归 sfx 组。"""
+    from manga_translator.models.text_block import (
+        ORIENTATION_HORIZONTAL,
+        STATUS_TRANSLATED,
+        TextBlock,
+    )
+
+    img_path = tmp_path / "page_001.jpg"
+    Image.new("RGB", (200, 200), (255, 255, 255)).save(img_path, "JPEG")
+
+    block = TextBlock(
+        id="blk_000_000",
+        image_path="page_001.jpg",
+        bbox=(20, 20, 120, 60),
+        text="こんにちは",
+        translation="你好",
+        orientation=ORIENTATION_HORIZONTAL,
+        status=STATUS_TRANSLATED,
+        text_type=None,
+    )
+
+    mock_dialogue = MagicMock()
+    mock_sfx = MagicMock()
+    mock_sfx.fill_many.side_effect = lambda image, *a, **kw: image
+    mock_renderer = MagicMock()
+    mock_renderer.render.side_effect = lambda image, *args, **kwargs: image
+    mock_renderer._extract_text_color.return_value = (0, 0, 0)
+
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    _embed_image(
+        img_path, [block], mock_sfx, mock_renderer, out_dir,
+        100, None, "keep",
+        dialogue_inpainter=mock_dialogue,
+        sfx_inpainter=mock_sfx,
+        text_type_override="auto",
+    )
+
+    assert mock_dialogue.fill_many.call_count == 0
+    assert mock_sfx.fill_many.call_count == 1
+
+
+def test_embed_image_override_dialogue_forces_all(tmp_path: Path):
+    """text_type_override="dialogue"：全部块强制走 dialogue 组。"""
+    from manga_translator.models.text_block import (
+        ORIENTATION_HORIZONTAL,
+        STATUS_TRANSLATED,
+        TextBlock,
+    )
+
+    img_path = tmp_path / "page_001.jpg"
+    Image.new("RGB", (200, 200), (255, 255, 255)).save(img_path, "JPEG")
+
+    block = TextBlock(
+        id="blk_000_000",
+        image_path="page_001.jpg",
+        bbox=(20, 20, 120, 60),
+        text="こんにちは",
+        translation="你好",
+        orientation=ORIENTATION_HORIZONTAL,
+        status=STATUS_TRANSLATED,
+        text_type="sfx",  # 虽判 sfx，但 override=dialogue 强制走 dialogue
+    )
+
+    mock_dialogue = MagicMock()
+    mock_dialogue.fill_many.side_effect = lambda image, *a, **kw: image
+    mock_sfx = MagicMock()
+    mock_renderer = MagicMock()
+    mock_renderer.render.side_effect = lambda image, *args, **kwargs: image
+    mock_renderer._extract_text_color.return_value = (0, 0, 0)
+
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    _embed_image(
+        img_path, [block], mock_dialogue, mock_renderer, out_dir,
+        100, None, "keep",
+        dialogue_inpainter=mock_dialogue,
+        sfx_inpainter=mock_sfx,
+        text_type_override="dialogue",
+    )
+
+    assert mock_dialogue.fill_many.call_count == 1
+    assert mock_sfx.fill_many.call_count == 0
+
+
+def test_embed_collects_color_block_ids(tmp_path: Path):
+    """V2.3.9：embed 将 SD 后端回传的色块编号写入 stage_stats['embed']['color_block_ids']。"""
+    from manga_translator.models.project import ImageRecord, Project
+    from manga_translator.models.text_block import (
+        ORIENTATION_HORIZONTAL,
+        STATUS_TRANSLATED,
+        TextBlock,
+    )
+
+    img_path = tmp_path / "page_001.jpg"
+    Image.new("RGB", (200, 300), (255, 255, 255)).save(img_path, "JPEG")
+
+    # 块 id 形如 blk_002_004：传给 fill_many 的 report_ids 原样回传，汇总时去 blk_ 前缀
+    block = TextBlock(
+        id="blk_002_004",
+        image_path="page_001.jpg",
+        bbox=(20, 30, 120, 90),
+        text="こんにちは",
+        translation="你好",
+        orientation=ORIENTATION_HORIZONTAL,
+        status=STATUS_TRANSLATED,
+    )
+    img_record = ImageRecord(path="page_001.jpg", width=200, height=300, blocks=[block])
+    project = Project(root_path=str(tmp_path), stage="translated", images=[img_record])
+
+    # mock inpainter：模拟 SD 后端行为——检出色块时把 report_id 原样追加到 color_block_report
+    mock_inpainter = MagicMock()
+
+    def fill_many_side_effect(
+        image, bboxes, fill_expand_ratio=0.0, mask_paths=None,
+        mask_dilate_px=0, color_block_report=None, report_ids=None,
+    ):
+        if color_block_report is not None and report_ids:
+            color_block_report.append(report_ids[0])
+        return image
+
+    mock_inpainter.fill_many.side_effect = fill_many_side_effect
+    mock_renderer = MagicMock()
+    mock_renderer.render.side_effect = lambda image, *args, **kwargs: image
+
+    # 主/dialogue/sfx 全部复用同一 mock（sfx_inpainter="" 沿用主实例），
+    # get_inpainter 被 patch 避免真实构造
+    with patch.object(_embed_module, "get_inpainter", return_value=mock_inpainter):
+        result = embed(
+            project,
+            font_path="dummy.ttf",
+            renderer=mock_renderer,
+            sd_color_block_detect=True,
+        )
+
+    # 块 id 去掉 blk_ 前缀后写入 stage_stats['embed']['color_block_ids']
+    assert result.stage_stats["embed"]["color_block_ids"] == ["002_004"]

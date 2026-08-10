@@ -19,10 +19,14 @@ from .text_block import (
     STAGE_AWAITING_EXTRACT_REVIEW,
     STAGE_AWAITING_REVIEW,
     STAGE_CANCELLED,
+    STAGE_CORRECTED,
     STAGE_EMBEDDED,
     STAGE_EXTRACTED,
     STAGE_TRANSLATED,
+    STATUS_EMBEDDED,
     STATUS_EXTRACTED,
+    STATUS_FAILED,
+    STATUS_TRANSLATED,
     TARGET_LANGUAGE,
     TextBlock,
 )
@@ -35,6 +39,7 @@ DEFAULT_CONTEXT_SIZE = 4096
 _KNOWN_STAGES = frozenset({
     STAGE_EXTRACTED,
     STAGE_TRANSLATED,
+    STAGE_CORRECTED,
     STAGE_EMBEDDED,
     STAGE_AWAITING_REVIEW,
     STAGE_APPROVED,
@@ -46,12 +51,20 @@ _KNOWN_STAGES = frozenset({
 
 @dataclass
 class ImageRecord:
-    """单张图片的记录，含其上所有 TextBlock。"""
+    """单张图片的记录，含其上所有 TextBlock。
+
+    V2.0.7：新增 failed 字段，标记整图提取/嵌字失败。提取阶段整图失败时
+    （DetectionError/OCRError），该图为 blocks=[] + failed=True；正常无文字
+    的图为 blocks=[] + failed=False，两者可通过 failed 字段区分。
+    """
 
     path: str  # 相对项目根的路径
     width: int = 0
     height: int = 0
     blocks: list[TextBlock] = field(default_factory=list)
+    # V2.0.7：整图提取/嵌字失败标记。True 表示该图在提取或嵌字阶段整图失败
+    # （blocks 为空且非"无文字"场景）；False 表示正常（含成功提取或确实无文字）
+    failed: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -59,6 +72,7 @@ class ImageRecord:
             "width": self.width,
             "height": self.height,
             "blocks": [b.to_dict() for b in self.blocks],
+            "failed": self.failed,
         }
 
     @classmethod
@@ -68,6 +82,8 @@ class ImageRecord:
             width=data.get("width", 0),
             height=data.get("height", 0),
             blocks=[TextBlock.from_dict(b) for b in data.get("blocks", [])],
+            # V2.0.7：向后兼容，旧 project.json 无此字段时默认 False
+            failed=data.get("failed", False),
         )
 
 
@@ -80,6 +96,15 @@ class TranslationMeta:
     context_size: int = DEFAULT_CONTEXT_SIZE
     chunk_count: int = 0
     translated_at: str | None = None
+    # V1.19.2：记录上次翻译使用的分块策略（B5）
+    # 供前端显示与 B6 整图重翻时判断是否复用旧摘要
+    # 旧 project.json 无此字段时为空字符串（from_dict 用 get 默认值）
+    last_chunk_strategy: str = ""
+    # V1.19.2：翻译中断回滚时间戳（B8）
+    # 翻译流程崩溃后，下次加载项目时检测到 marker 残留并执行回滚，
+    # 回滚完成后记录此时间戳供前端 toast 通知用户。
+    # None 表示未发生过中断回滚；旧 project.json 无此字段时为 None（向后兼容）
+    interrupted_at: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -92,6 +117,10 @@ class TranslationMeta:
             context_size=data.get("context_size", DEFAULT_CONTEXT_SIZE),
             chunk_count=data.get("chunk_count", 0),
             translated_at=data.get("translated_at"),
+            # V1.19.2：旧 project.json 无此字段时为空字符串（向后兼容）
+            last_chunk_strategy=data.get("last_chunk_strategy", ""),
+            # V1.19.2：旧 project.json 无此字段时为 None（向后兼容）
+            interrupted_at=data.get("interrupted_at"),
         )
 
 
@@ -127,6 +156,20 @@ class Project:
     # V1.16：无字版项目路径（相对 root 或绝对路径），嵌字时从该项目读取同名图片作为底图。
     # None 表示不启用无字版模式，使用本项目原图嵌字（传统流程）。
     reference_project_path: str | None = None
+    # V2.0.7：各阶段完成时的统计快照，key 为阶段名（extract/translate/embed），
+    # value 为该阶段的统计 dict。每个阶段完成时由 pipeline 函数计算并写入，
+    # 重跑该阶段时覆盖。结构示例：
+    # {
+    #   "extract": {"total_images": 172, "success_images": 170,
+    #               "fallback_block_ids": ["blk_016_001", "blk_019_003"],
+    #               "failed_image_indices": [17, 23]},
+    #   "translate": {"total_blocks": 680, "success_blocks": 678,
+    #                 "failed_block_ids": ["blk_006_001", "blk_008_003"]},
+    #   "embed": {"total_images": 170, "success_images": 168,
+    #             "failed_image_indices": [17, 23]}
+    # }
+    # 旧 project.json 无此字段时为空 dict（向后兼容）
+    stage_stats: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -138,12 +181,17 @@ class Project:
             "updated_at": self.updated_at,
             "stage": self.stage,
             "images": [img.to_dict() for img in self.images],
+            # V2.1.6：缓存字段，避免列表页展开 all_blocks()
+            "image_count": len(self.images),
+            "block_count": sum(len(img.blocks) for img in self.images),
             "translation_meta": self.translation_meta.to_dict(),
             "errors": self.errors,
             "stage_switches": {
                 k: v.to_dict() for k, v in self.stage_switches.items()
             },
             "reference_project_path": self.reference_project_path,
+            # V2.0.7：阶段统计快照
+            "stage_stats": self.stage_stats,
         }
 
     @classmethod
@@ -176,6 +224,8 @@ class Project:
             stage_switches=stage_switches,
             # V1.16：向后兼容，旧 project.json 无此字段时返回 None
             reference_project_path=data.get("reference_project_path"),
+            # V2.0.7：向后兼容，旧 project.json 无此字段时返回空 dict
+            stage_stats=data.get("stage_stats", {}),
         )
 
     def all_blocks(self) -> list[TextBlock]:
@@ -368,3 +418,98 @@ class Project:
                     image.blocks.remove(block)
                     return True
         return False
+
+
+# ---- V2.0.7：阶段统计辅助函数 ----
+
+
+def compute_extract_stats(project: Project) -> dict[str, Any]:
+    """计算提取阶段的统计快照。
+
+    在 extract() 函数尾部调用，基于当前 Project 状态聚合：
+    - total_images: project.images 总数
+    - success_images: 非失败图片数（failed=False）
+    - fallback_block_ids: ocr_fallback=True 的块 ID 列表（完整格式 blk_xxx_xxx）
+    - failed_image_indices: failed=True 的图片在 project.images 中的 1-based 索引列表
+
+    Returns:
+        统计 dict，写入 project.stage_stats["extract"]
+    """
+    fallback_block_ids = [b.id for b in project.all_blocks() if b.ocr_fallback]
+    failed_image_indices = [
+        idx + 1 for idx, img in enumerate(project.images) if img.failed
+    ]
+    success_images = len(project.images) - len(failed_image_indices)
+    return {
+        "total_images": len(project.images),
+        "success_images": success_images,
+        "fallback_block_ids": fallback_block_ids,
+        "failed_image_indices": failed_image_indices,
+    }
+
+
+def compute_translate_stats(project: Project) -> dict[str, Any]:
+    """计算翻译阶段的统计快照。
+
+    在 translate() 函数尾部调用，基于当前 Project 状态聚合：
+    - total_blocks: 全部块数
+    - success_blocks: status=translated 的块数
+    - failed_block_ids: status=failed 的块 ID 列表（完整格式 blk_xxx_xxx）
+
+    注意：翻译阶段的 failed 块可能包含提取阶段就已 failed 的块（未进入翻译）。
+    本函数不做区分，统计所有 status=failed 的块。若需精确区分，可结合
+    chunk_id 是否非 None 判断（翻译阶段分配 chunk_id），但当前需求不要求。
+
+    Returns:
+        统计 dict，写入 project.stage_stats["translate"]
+    """
+    blocks = project.all_blocks()
+    success_blocks = sum(1 for b in blocks if b.status == STATUS_TRANSLATED)
+    failed_block_ids = [b.id for b in blocks if b.status == STATUS_FAILED]
+    return {
+        "total_blocks": len(blocks),
+        "success_blocks": success_blocks,
+        "failed_block_ids": failed_block_ids,
+    }
+
+
+def compute_embed_stats(project: Project) -> dict[str, Any]:
+    """计算嵌字阶段的统计快照。
+
+    在 embed() 函数尾部调用，基于当前 Project 状态聚合：
+    - total_images: 参与嵌字的图片数
+    - success_images: 参与嵌字且未整图失败的图片数
+    - failed_image_indices: 参与嵌字且 failed=True 的图片 1-based 索引列表
+
+    V2.3.9：color_block_ids（SD 修复后检出色块的编号列表）不在此计算，
+    由 embed() 在调用后注入本函数返回的 dict（embed 层收集 fill_many 回传的
+    report_id 并去掉 blk_ 前缀）。
+
+    参与嵌字的图片判定（排除翻译阶段失败但未进入嵌字的图片）：
+    - 含 STATUS_EMBEDDED 块的图片（嵌字成功），或
+    - 含 STATUS_FAILED 块且 img.failed=True 的图片（嵌字整图失败）
+    排除：提取阶段整图失败的图片（blocks=[] 不含任何块）；
+          翻译阶段失败但未进入嵌字的图片（块 status=STATUS_FAILED 但
+          img.failed=False，因为嵌字阶段未处理它不会设置 failed=True）。
+
+    Returns:
+        统计 dict，写入 project.stage_stats["embed"]
+    """
+    embed_images = []
+    for idx, img in enumerate(project.images):
+        has_embedded = any(b.status == STATUS_EMBEDDED for b in img.blocks)
+        has_failed_block = any(b.status == STATUS_FAILED for b in img.blocks)
+        # 含嵌字成功块，或（含失败块且整图标记失败）
+        # 后者排除翻译阶段失败的图片（img.failed=False）
+        if has_embedded or (has_failed_block and img.failed):
+            embed_images.append((idx, img))
+
+    failed_image_indices = [
+        idx + 1 for idx, img in embed_images if img.failed
+    ]
+    success_images = len(embed_images) - len(failed_image_indices)
+    return {
+        "total_images": len(embed_images),
+        "success_images": success_images,
+        "failed_image_indices": failed_image_indices,
+    }
