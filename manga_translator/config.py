@@ -34,7 +34,10 @@ INPAINTER_GRID_FILL = "grid_fill"
 INPAINTER_LAMA_MPE = "lama_mpe"
 INPAINTER_LAMA_LARGE = "lama_large"
 INPAINTER_BIG_LAMA_MANGA = "big_lama_manga"
-INPAINTER_OPTIONS = (INPAINTER_SOLID_FILL, INPAINTER_DOMINANT_FILL, INPAINTER_GRID_FILL, INPAINTER_LAMA_MPE, INPAINTER_LAMA_LARGE, INPAINTER_BIG_LAMA_MANGA)
+INPAINTER_LAMA_MANGA = "lama_manga"
+INPAINTER_LAMA_MANGA_DYNAMIC = "lama_manga_dynamic"
+INPAINTER_SD_INPAINTING = "sd_inpainting"
+INPAINTER_OPTIONS = (INPAINTER_SOLID_FILL, INPAINTER_DOMINANT_FILL, INPAINTER_GRID_FILL, INPAINTER_LAMA_MPE, INPAINTER_LAMA_LARGE, INPAINTER_BIG_LAMA_MANGA, INPAINTER_LAMA_MANGA, INPAINTER_LAMA_MANGA_DYNAMIC, INPAINTER_SD_INPAINTING)
 
 # 输出格式
 OUTPUT_FORMAT_KEEP = "keep"
@@ -61,6 +64,10 @@ BACKEND_OPTIONS = (BACKEND_OLLAMA, BACKEND_DEEPSEEK, BACKEND_QWEN, BACKEND_GPT, 
 # 默认字体（包内内置）
 # V2.0：从 .otf 改为 .ttc，匹配实际打包的思源黑体 TTC 文件
 DEFAULT_FONT_NAME = "NotoSansCJKsc-Regular.ttc"
+
+# 工具自身产生的子目录名，在叶子判定时忽略
+# V2.1.12：从 pipeline/utils.py 迁入，打破 storage → pipeline 反向依赖
+TOOL_DIRS = frozenset({"output", ".manga_translator"})
 
 
 def _workspace_root() -> Path:
@@ -108,10 +115,35 @@ class AppConfig:
     manga_ocr_model: str = "kha-white/manga-ocr-base"
     # V1.19.4：OCR 后端选择
     # V2.0.4.2：所有后端恒定使用 comic-text-detector 检测，区别仅在识别引擎
+    # V2.0.4.5：paddleocr_vl 已移除（与 paddleocr_vl_manga 重复），新增 qwen3_vl_8b 后端
     # manga_ocr：comic-text-detector 检测 + manga-ocr 识别（适合有文字泡场景）
-    # paddleocr_vl：comic-text-detector 检测 + PaddleOCR-VL 识别（VLM，需 GPU + 1.8GB 模型）
+    # paddleocr：comic-text-detector 检测 + PaddleOCR PP-OCRv4 识别（CPU 可用，轻量）
     # paddleocr_vl_manga：comic-text-detector 检测 + PaddleOCR-VL 漫画特化识别（V2.0.3）
+    # qwen3_vl_4b / qwen3_vl_8b：Qwen3-VL 整图检测+识别（不走 comic-text-detector，需 Ollama）
     ocr_backend: str = "manga_ocr"
+    # V2.2.2：倾斜文本检测（classic 流程）
+    # 启用后 CTD 检测完成会用 PP-OCRv6Det 检测倾斜文本，丢弃包含倾斜中心的 bbox
+    enable_skew_detection: bool = True
+    # 倾斜角度阈值（度），既不接近 0°（水平）也不接近 -90°（竖排）的文本视为倾斜
+    # 默认 5.0：角度偏差 ≥5° 的文本被判定为倾斜
+    skew_angle_threshold: float = 5.0
+    # V2.0.4.3：VL/PaddleOCR 后端 bbox 扩边比例
+    # 仅影响识别裁剪范围，不影响 TextBlock.bbox 和 mask 贴回
+    # 0=不扩边，0.1=每边扩10%边长（推荐），范围 [0.0, 1.0]
+    vl_expand_ratio: float = 0.1
+    # V2.0.4.4：Qwen3-VL OCR 后端使用的 Ollama 模型名
+    # V2.0.4.5：改为空字符串，由 ocr_backend（qwen3_vl_4b / qwen3_vl_8b）自动绑定默认模型
+    # 高级用户可在 config.toml 手动填写覆盖（留空=用后端默认模型）
+    qwen_vl_model: str = ""
+    # V2.3.0：VL OCR 后端双模式配置（Ollama + 通用 API）
+    # vl_backend：VL 调用方式，ollama=本地 Ollama，api=OpenAI 兼容 API
+    # vl_ollama_url：VL Ollama 模式独立 URL（不再复用全局 ollama_url，与 LLM 翻译解耦）
+    # vl_api_key / vl_api_base_url / vl_api_model：VL API 模式配置（OpenAI 兼容 /v1/chat/completions）
+    vl_backend: str = "ollama"
+    vl_ollama_url: str = DEFAULT_OLLAMA_URL
+    vl_api_key: str = ""
+    vl_api_base_url: str = ""
+    vl_api_model: str = ""
 
     # 嵌字
     inpainter: str = INPAINTER_SOLID_FILL
@@ -123,7 +155,7 @@ class AppConfig:
     optimizer: str = OPTIMIZER_LOSSLESS
     # S0-1：默认空字符串，避免硬编码开发机路径。部署时通过 config.toml 或设置页配置。
     optimizer_tools_dir: str = ""
-    webp_quality: int = 95
+    webp_quality: int = 100  # 与 embed._save_with_pillow 的 WebP quality=100 对齐
     png_lossy_quality: str = "90-99"
 
     # 路径
@@ -135,7 +167,9 @@ class AppConfig:
     web_port: int = 8000
     web_root: str = ""  # 空字符串表示使用 cwd
     # S2-9/S3-4：原硬编码在各模块的魔法数统一提到配置层
-    task_max_workers: int = 2          # web/app.py TaskManager/BatchTaskManager 线程池大小
+    # V2.1.4：阶段串行+项目并发模型，默认 1（串行），可调 1-3
+    # 4070s 12GB 轻量配置支持 2-3 并发；调高会增加 VRAM 占用
+    task_max_workers: int = 1          # web/app.py TaskManager/BatchTaskManager 线程池大小
     http_timeout: float = 5.0          # translator/config 路由 HTTP 连接测试超时（秒）
     batch_poll_interval: float = 0.5   # BatchTaskManager 轮询间隔（秒）
     max_web_roots: int = 20            # web/routes/config.py 历史根目录列表最大长度
@@ -170,6 +204,44 @@ class AppConfig:
     # grid_fill_interval_ratio: 带宽倍数，带宽 = 检测周期 × ratio，默认 1.0
     grid_fill_period: int = 1
     grid_fill_interval_ratio: float = 1.0
+    # V2.3.5：SD inpainting 后端配置（anything-4.0 + LCM-LoRA）
+    # sd_num_steps: LCM 推理步数（4-8，推荐 6，再多反而变糊）
+    # sd_guidance_scale: CFG 引导强度（1.0-2.0，推荐 1.5，超过 2.0 必崩）
+    # sd_prompt: 修复提示词（指导背景生成方向）
+    sd_num_steps: int = 6
+    sd_guidance_scale: float = 1.5
+    sd_prompt: str = "anime background, clean, no text, seamless texture"
+    # V2.3.6：文字类型路由 + SD denoise 配置
+    # dialogue_inpainter: 气泡内文本（dialogue）专用修复后端
+    # sfx_inpainter: 游离文本（sfx）专用修复后端，留空=沿用全局 inpainter_name
+    # text_type_override: auto（按判定器）/ dialogue（强制全部当气泡）/ sfx（强制全部当游离）
+    # sd_denoise: SD 重绘强度（0.1-2.0，默认 0.6）。
+    #   V2.3.7：推理前对 mask 区域做环带颜色预填充（cv2.inpaint TELEA），
+    #   SD 从带颜色的 latent 出发重绘，避免完全重绘在 CG 彩漫大块游离文字上
+    #   从纯噪声生成渐变灰块。推理层对 strength 仍按 diffusers 语义 clamp 到 1.0，
+    #   配置 >1.0 等同 1.0。
+    #   effective_steps = max(steps, ceil(steps/denoise)) 补偿步数，保证实际去噪步数不缩水
+    dialogue_inpainter: str = INPAINTER_DOMINANT_FILL
+    sfx_inpainter: str = ""
+    text_type_override: str = "auto"
+    sd_denoise: float = 0.6
+    # V2.3.8.6：SD 蒙版膨胀系数（推理蒙版与贴回蒙版统一使用）
+    # mode: "ratio" = 按图片长边比例（默认 0.015，1920 长边 ≈ 27px）
+    #       "fixed" = 固定像素
+    # 用于文字 mask 蒙版的膨胀，覆盖背景边缘给 SD 生成锚点
+    sd_mask_dilate_mode: str = "ratio"
+    sd_mask_dilate_ratio: float = 0.015
+    sd_mask_dilate_px: int = 27
+    # V2.3.9：SD 修复色块检测与重修复
+    # 检测修复 mask 区域是否出现纯色/慢渐变纯色块；检测到则用
+    # guidance × denoise 组合依次重修复（步数不变），通过即采用该次结果；
+    # 9 组全失败回退首次结果，并在状态栏声明「含色块」。
+    sd_color_block_detect: bool = True
+    sd_color_block_guidances: list[float] = field(default_factory=lambda: [1.1, 1.5, 1.9])
+    sd_color_block_denoises: list[float] = field(default_factory=lambda: [0.6, 0.8, 1.0])
+    sd_color_block_grad_threshold: float = 10.0
+    sd_color_block_area_ratio: float = 0.7
+    sd_color_block_min_side: int = 32
     # V1.18.6：填充扩边比例（仅影响贴回，0=不扩边）
     # 修复后填充结果向外扩展比例，消除 bbox 边缘残留的文字点
     # 仅控制贴回范围，不影响采样和推理
@@ -177,10 +249,15 @@ class AppConfig:
     # V1.19.0：OCR mask 引导
     ocr_use_mask: bool = True  # 默认启用 mask 引导
     ocr_mask_dilate: int = 5  # 默认膨胀 5 像素（覆盖 bbox 边缘噪声）
-    # V2.0.4.3：bbox 重叠抑制包含阈值
-    # 大框包含小框面积占小框面积的比例超过此值时删除小框
-    # 0.8=包含80%即删除（默认），1.0=完全包含才删除，范围 [0.5, 1.0]
-    bbox_contain_threshold: float = 0.8
+    # V2.1.7.3：PaddleOCR 推理设备
+    # auto：自动检测 paddlepaddle-gpu 可用性，可用则用 GPU，否则 cpu
+    # gpu：强制 GPU（加载失败抛 OCRError）
+    # cpu：强制 CPU（轻量模式，paddleocr 注释里写"CPU 可用"）
+    paddle_device: str = "auto"
+    # V2.2.3：bbox 重叠合并阈值
+    # 大框覆盖小框面积占小框面积的比例超过此值时取并集合并为大框
+    # 0.5=一半重叠就合并（默认），1.0=完全包含才合并，范围 [0.5, 1.0]
+    bbox_contain_threshold: float = 0.5
     # V1.19.0：翻译思考模式与超时
     translation_think_mode: bool = False  # 全局默认关闭思考
     translation_timeout: int = 2  # 分钟，可选 2 / 8 / 20
@@ -211,12 +288,33 @@ class AppConfig:
     # 嵌字阶段由 tasks 层解析为 tuple[int, int, int] 传给 TextRenderer。
     embed_stroke_width: int = 0
     embed_stroke_color: str = "255,255,255"
-
     # V1.1：导出文件夹命名规则（Task 3）
-    # 默认后缀带前导空格「 [klj机翻]」是为了与 V1.0 实际使用习惯保持一致，
+    # 默认后缀带前导空格「 [lkj机翻]」是为了与 V1.0 实际使用习惯保持一致，
     # 避免导出目录与原漫画目录同名紧贴导致用户难以辨认
     export_prefix: str = ""
     export_suffix: str = " [klj机翻]"
+
+    # V2.1.0：LLM 翻译预设参数
+    llm_system_prompt: str = (
+        "你是一位专业的日文漫画翻译，擅长将日文对白翻译为简体中文。"
+    )
+    llm_user_prompt_template: str = "将下列日文对白翻译为简体中文。\n\n要求：\n- 保持角色语气与情感\n- 译文简洁，适合漫画气泡（避免冗长）\n- 考虑上下文连贯性\n- 严格输出 JSON 数组，每项 {{\"id\": \"<原id>\", \"translation\": \"<译文>\"}}\n- JSON 中的引号必须使用 ASCII 标准双引号 (\")，禁止使用中文引号\n- 不要输出 JSON 以外的任何内容\n\n{context_section}待翻译文本：\n{payload}"
+    llm_temperature: float = 0.3
+    llm_top_p: float = 0.9
+    llm_top_k: int = 40
+    llm_repeat_penalty: float = 1.1
+    llm_seed: int = 0  # 0=随机，非0=固定种子
+    # V2.1.0：LLM 摘要预设参数
+    llm_summary_system_prompt: str = "你是漫画剧情摘要助手。"
+    llm_summary_temperature: float = 0.5
+    # V2.1.0：VL OCR 预设参数
+    vl_recognize_prompt: str = (
+        "识别图中文字，保持原文不翻译。"
+        "仅输出文字，多行用换行分隔，无文字输出空行。"
+    )
+    vl_temperature: float = 0.0
+    vl_num_predict: int = 512
+    vl_repeat_penalty: float = 1.3
 
     # 额外自由字段（透传，不强制 schema）
     extra: dict[str, Any] = field(default_factory=dict)
@@ -255,10 +353,14 @@ class AppConfig:
         self.grid_fill_interval_ratio = max(0.1, self.grid_fill_interval_ratio)
         # OCR mask
         self.ocr_mask_dilate = max(0, min(50, self.ocr_mask_dilate))
-        # V2.0.4.3：bbox_contain_threshold clamp 到 [0.5, 1.0]
-        # 非法值回退默认 0.8（不抛错，避免项目卡死，与 V1.19.1 clamp 策略一致）
+        # V2.2.3：bbox_contain_threshold clamp 到 [0.5, 1.0]
+        # 非法值回退默认 0.5（不抛错，避免项目卡死，与 V1.19.1 clamp 策略一致）
         if not (0.5 <= self.bbox_contain_threshold <= 1.0):
-            self.bbox_contain_threshold = 0.8
+            self.bbox_contain_threshold = 0.5
+        # V2.0.4.7：vl_expand_ratio clamp 到 [0.0, 2.0]（旧版上限 1.0，按短边计算后需更大范围）
+        # 非法值回退默认 0.1（不抛错，避免项目卡死）
+        if not (0.0 <= self.vl_expand_ratio <= 2.0):
+            self.vl_expand_ratio = 0.1
         # LaMa 大图分块
         self.lama_large_image_threshold = max(100_000, self.lama_large_image_threshold)
         self.lama_bbox_side_threshold = max(100, self.lama_bbox_side_threshold)
@@ -284,10 +386,49 @@ class AppConfig:
         if self.chunk_strategy not in ("by_image", "by_block"):
             self.chunk_strategy = "by_image"
         # V1.19.4：ocr_backend clamp 到合法值
-        # V2.0.4.2：移除 paddleocr 后端（效果差），仅保留 manga_ocr / paddleocr_vl / paddleocr_vl_manga
+        # V2.0.4.3：恢复 paddleocr 后端（仅识别，检测由 comic-text-detector 完成）
+        # V2.0.4.4：新增 qwen3_vl_4b 后端（Qwen3-VL 整图检测+识别，不走 comic-text-detector）
+        # V2.0.4.5：新增 qwen3_vl_8b 后端；移除 paddleocr_vl 后端（与 paddleocr_vl_manga 重复）
         # 非法值回退到默认 "manga_ocr"（不抛错，避免项目卡死）
-        if self.ocr_backend not in ("manga_ocr", "paddleocr_vl", "paddleocr_vl_manga"):
+        # V2.0.4.5+：旧配置 paddleocr_vl 自动迁移到 paddleocr_vl_manga
+        if self.ocr_backend == "paddleocr_vl":
+            self.ocr_backend = "paddleocr_vl_manga"
+        if self.ocr_backend not in (
+            "manga_ocr", "paddleocr", "paddleocr_vl_manga",
+            "qwen3_vl_4b", "qwen3_vl_8b",
+            "ppocrv6",  # V2.2.0 Spec 5 新增
+        ):
             self.ocr_backend = "manga_ocr"
+        # V2.1.7.3：paddle_device clamp 到合法值
+        # V2.2.2：倾斜角度阈值范围校验
+        if not (0.0 <= self.skew_angle_threshold <= 45.0):
+            self.skew_angle_threshold = 5.0
+        if self.paddle_device not in ("auto", "gpu", "cpu"):
+            self.paddle_device = "auto"
+        # V2.3.0：校验 vl_backend 合法性
+        if self.vl_backend not in ("ollama", "api"):
+            self.vl_backend = "ollama"
+        # V2.3.6：文字类型路由 + SD denoise 校验
+        # text_type_override 非法值回退默认 "auto"（不抛错，避免项目卡死）
+        if self.text_type_override not in ("auto", "dialogue", "sfx"):
+            self.text_type_override = "auto"
+        # sd_denoise clamp 到 [0.1, 2.0]（过低重绘不彻底；上限放宽供误配容错，推理层仍按 1.0 语义）
+        self.sd_denoise = max(0.1, min(2.0, self.sd_denoise))
+        # V2.3.8.6：SD 蒙版膨胀系数校验
+        if self.sd_mask_dilate_mode not in ("ratio", "fixed"):
+            self.sd_mask_dilate_mode = "ratio"
+        self.sd_mask_dilate_ratio = max(0.001, min(0.2, self.sd_mask_dilate_ratio))
+        self.sd_mask_dilate_px = max(0, min(200, self.sd_mask_dilate_px))
+        # V2.3.9：SD 色块检测参数校验（clamp 到合法范围）
+        self.sd_color_block_guidances = [
+            max(1.0, min(2.0, g)) for g in self.sd_color_block_guidances
+        ]
+        self.sd_color_block_denoises = [
+            max(0.1, min(1.0, d)) for d in self.sd_color_block_denoises
+        ]
+        self.sd_color_block_grad_threshold = max(1.0, min(50.0, self.sd_color_block_grad_threshold))
+        self.sd_color_block_area_ratio = max(0.1, min(1.0, self.sd_color_block_area_ratio))
+        self.sd_color_block_min_side = max(8, min(128, self.sd_color_block_min_side))
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -318,9 +459,14 @@ class AppConfig:
         return Path(self.web_root) if self.web_root else _workspace_root()
 
 
-def _builtin_font_path() -> Path:
-    """内置字体路径：manga_translator/fonts/NotoSansCJKsc-Regular.ttc。"""
-    return Path(__file__).parent / "fonts" / DEFAULT_FONT_NAME
+def _builtin_font_path(config: AppConfig | None = None) -> Path:
+    """内置字体路径：.models/fonts/NotoSansCJKsc-Regular.ttc。
+
+    V2.0.6：字体文件从 manga_translator/fonts/ 迁移到 .models/fonts/，
+    与其他大体积模型文件统一管理。
+    """
+    models_dir = config.effective_models_dir() if config else _default_models_dir()
+    return models_dir / "fonts" / DEFAULT_FONT_NAME
 
 
 # 系统常见 CJK 字体回退路径（按优先级）
@@ -358,7 +504,7 @@ def resolve_font_path(config: AppConfig | None = None) -> Path:
         raise ConfigError(f"配置指定的字体不存在: {p}")
 
     # 内置字体
-    builtin = _builtin_font_path()
+    builtin = _builtin_font_path(config)
     if builtin.exists():
         return builtin
 
@@ -369,7 +515,7 @@ def resolve_font_path(config: AppConfig | None = None) -> Path:
 
     raise ConfigError(
         "未找到可用的 CJK 字体。请：\n"
-        "  1. 下载 Noto Sans CJK SC 放到 manga_translator/fonts/\n"
+        "  1. 下载 Noto Sans CJK SC 放到 .models/fonts/\n"
         "  2. 或在配置中指定 font_path\n"
         "  3. 或安装系统 CJK 字体（如 simhei.ttf）"
     )

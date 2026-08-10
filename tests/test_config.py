@@ -80,7 +80,7 @@ def test_app_config_defaults_phase2():
     assert cfg.output_format == "keep"
     assert cfg.optimizer == "lossless"
     assert cfg.optimizer_tools_dir == ""
-    assert cfg.webp_quality == 95
+    assert cfg.webp_quality == 100  # V2.1.11：与 embed._save_with_pillow 的 WebP quality=100 对齐
     assert cfg.png_lossy_quality == "90-99"
 
 
@@ -120,7 +120,9 @@ def test_inpainter_options_includes_lama_mpe():
     assert INPAINTER_GRID_FILL in INPAINTER_OPTIONS
     # V1.18.1：white 重命名为 solid_fill 并新增 dominant_fill，共 5 个
     # V1.18.6：新增 grid_fill，共 6 个
-    assert len(INPAINTER_OPTIONS) == 6
+    # V2.0.3：新增 big_lama_manga / lama_manga / lama_manga_dynamic，共 9 个
+    # V2.3.5：新增 sd_inpainting，共 9 个
+    assert len(INPAINTER_OPTIONS) == 9
 
 
 def test_output_format_options_complete():
@@ -483,9 +485,13 @@ def test_default_ocr_backend_is_manga_ocr():
 
 def test_ocr_backend_accepts_legal_values():
     """V1.19.4：合法 OCR 后端值均保留不变。
-    V2.0.4.2：移除 paddleocr 后端（效果差），仅保留 manga_ocr / paddleocr_vl / paddleocr_vl_manga。
+    V2.0.4.3：恢复 paddleocr 后端（仅识别，检测由 comic-text-detector 完成）。
+    V2.0.4.5：移除 paddleocr_vl 后端（与 paddleocr_vl_manga 重复），新增 qwen3_vl_8b。
     """
-    for legal in ("manga_ocr", "paddleocr_vl", "paddleocr_vl_manga"):
+    for legal in (
+        "manga_ocr", "paddleocr", "paddleocr_vl_manga",
+        "qwen3_vl_4b", "qwen3_vl_8b",
+    ):
         cfg = AppConfig(ocr_backend=legal)
         assert cfg.ocr_backend == legal
 
@@ -503,40 +509,44 @@ def test_ocr_backend_clamps_invalid_value_to_manga_ocr():
     assert cfg2.ocr_backend == "manga_ocr"
 
 
-def test_ocr_backend_clamps_removed_paddleocr_to_manga_ocr():
-    """V2.0.4.2：paddleocr 后端已移除（效果差），旧配置自动 clamp 到 manga_ocr。"""
-    cfg = AppConfig(ocr_backend="paddleocr")
-    assert cfg.ocr_backend == "manga_ocr"
+def test_ocr_backend_paddleocr_vl_migrates_to_manga():
+    """V2.0.4.5：旧配置 paddleocr_vl 自动迁移到 paddleocr_vl_manga。
+
+    paddleocr_vl 与 paddleocr_vl_manga 功能重复（仅 variant 不同），
+    移除 paddleocr_vl 后旧配置自动迁移，避免项目卡死。
+    """
+    cfg = AppConfig(ocr_backend="paddleocr_vl")
+    assert cfg.ocr_backend == "paddleocr_vl_manga"
 
 
 def test_ocr_backend_toml_roundtrip(tmp_path):
     """V1.19.4：ocr_backend 能通过 TOML 序列化/反序列化往返。"""
     ws_path = tmp_path / ".manga_translator.toml"
-    cfg = AppConfig(ocr_backend="paddleocr_vl")
+    cfg = AppConfig(ocr_backend="paddleocr_vl_manga")
     save_config(cfg, target="workspace", workspace_override=ws_path)
     loaded = load_config(workspace_override=ws_path)
-    assert loaded.ocr_backend == "paddleocr_vl"
+    assert loaded.ocr_backend == "paddleocr_vl_manga"
 
 
 # ---------- V2.0.4.3：bbox_contain_threshold ----------
 
 
 def test_bbox_contain_threshold_default():
-    """默认值 0.8。"""
+    """默认值 0.5。"""
     cfg = AppConfig()
-    assert cfg.bbox_contain_threshold == 0.8
+    assert cfg.bbox_contain_threshold == 0.5
 
 
 def test_bbox_contain_threshold_clamp_below_range():
-    """低于 0.5 clamp 到 0.8（不抛错，避免项目卡死）。"""
+    """低于 0.5 clamp 到 0.5（不抛错，避免项目卡死）。"""
     cfg = AppConfig(bbox_contain_threshold=0.3)
-    assert cfg.bbox_contain_threshold == 0.8
+    assert cfg.bbox_contain_threshold == 0.5
 
 
 def test_bbox_contain_threshold_clamp_above_range():
-    """高于 1.0 clamp 到 0.8。"""
+    """高于 1.0 clamp 到 0.5。"""
     cfg = AppConfig(bbox_contain_threshold=1.5)
-    assert cfg.bbox_contain_threshold == 0.8
+    assert cfg.bbox_contain_threshold == 0.5
 
 
 def test_bbox_contain_threshold_boundary_values():
@@ -554,3 +564,104 @@ def test_bbox_contain_threshold_toml_roundtrip(tmp_path):
     save_config(cfg, target="workspace", workspace_override=ws_path)
     loaded = load_config(workspace_override=ws_path)
     assert loaded.bbox_contain_threshold == 0.65
+
+
+# ---------- V2.0.4.3：vl_expand_ratio ----------
+
+
+def test_vl_expand_ratio_default():
+    """默认值 0.1。"""
+    cfg = AppConfig()
+    assert cfg.vl_expand_ratio == 0.1
+
+
+def test_vl_expand_ratio_clamp_below_range():
+    """低于 0.0 clamp 到 0.1（不抛错，避免项目卡死）。"""
+    cfg = AppConfig(vl_expand_ratio=-0.1)
+    assert cfg.vl_expand_ratio == 0.1
+
+
+def test_vl_expand_ratio_clamp_above_range():
+    """V2.0.4.7：高于 2.0 clamp 到 0.1（旧版上限 1.0，按短边计算后提至 2.0）。"""
+    cfg = AppConfig(vl_expand_ratio=2.5)
+    assert cfg.vl_expand_ratio == 0.1
+
+
+def test_vl_expand_ratio_boundary_values():
+    """V2.0.4.7：边界值 0.0 和 2.0 合法（旧版上限 1.0）。"""
+    cfg = AppConfig(vl_expand_ratio=0.0)
+    assert cfg.vl_expand_ratio == 0.0
+    cfg = AppConfig(vl_expand_ratio=2.0)
+    assert cfg.vl_expand_ratio == 2.0
+
+
+def test_vl_expand_ratio_toml_roundtrip(tmp_path):
+    """vl_expand_ratio 能通过 TOML 序列化/反序列化往返。"""
+    ws_path = tmp_path / ".manga_translator.toml"
+    cfg = AppConfig(vl_expand_ratio=0.25)
+    save_config(cfg, target="workspace", workspace_override=ws_path)
+    loaded = load_config(workspace_override=ws_path)
+    assert loaded.vl_expand_ratio == 0.25
+
+
+# V2.2.2 Spec：enable_skew_detection / skew_angle_threshold 测试
+def test_default_enable_skew_detection_is_true():
+    """V2.2.2：enable_skew_detection 默认值为 True。"""
+    cfg = AppConfig()
+    assert cfg.enable_skew_detection is True
+
+
+def test_default_skew_angle_threshold_is_5():
+    """V2.2.2：skew_angle_threshold 默认值为 5.0。"""
+    cfg = AppConfig()
+    assert cfg.skew_angle_threshold == 5.0
+
+
+def test_skew_angle_threshold_clamp_invalid_value():
+    """V2.2.2：skew_angle_threshold 非法值（超出 [0.0, 45.0]）回退到 5.0。"""
+    cfg = AppConfig(skew_angle_threshold=99.0)
+    assert cfg.skew_angle_threshold == 5.0
+
+
+def test_ocr_backend_ppocrv6_is_legal_value():
+    """V2.2.0：ocr_backend='ppocrv6' 是合法值，不被回退。"""
+    cfg = AppConfig(ocr_backend="ppocrv6")
+    assert cfg.ocr_backend == "ppocrv6"
+
+
+def test_config_save_load_skew_detection(tmp_path: Path):
+    """V2.2.2：enable_skew_detection / skew_angle_threshold 可序列化和反序列化。"""
+    workspace_config = tmp_path / ".manga_translator.toml"
+    cfg = AppConfig(enable_skew_detection=False, skew_angle_threshold=10.0)
+    save_config(cfg, target="workspace", workspace_override=workspace_config)
+    loaded = load_config(workspace_override=workspace_config)
+    assert loaded.enable_skew_detection is False
+    assert loaded.skew_angle_threshold == 10.0
+
+
+# ---------- V2.3.9：SD 修复色块检测与重修复 ----------
+
+
+def test_sd_color_block_defaults():
+    cfg = AppConfig()
+    assert cfg.sd_color_block_detect is True
+    assert cfg.sd_color_block_guidances == [1.1, 1.5, 1.9]
+    assert cfg.sd_color_block_denoises == [0.6, 0.8, 1.0]
+    assert cfg.sd_color_block_grad_threshold == 10.0
+    assert cfg.sd_color_block_area_ratio == 0.7
+    assert cfg.sd_color_block_min_side == 32
+
+
+def test_sd_color_block_clamp():
+    cfg = AppConfig(
+        sd_color_block_guidances=[0.5, 1.1, 2.5],
+        sd_color_block_denoises=[0.05, 0.8, 1.5],
+        sd_color_block_grad_threshold=0.1,
+        sd_color_block_area_ratio=0.05,
+        sd_color_block_min_side=2,
+    )
+    assert cfg.sd_color_block_guidances == [1.0, 1.1, 2.0]
+    assert cfg.sd_color_block_denoises == [0.1, 0.8, 1.0]
+    assert cfg.sd_color_block_grad_threshold == 1.0
+    assert cfg.sd_color_block_area_ratio == 0.1
+    assert cfg.sd_color_block_min_side == 8
