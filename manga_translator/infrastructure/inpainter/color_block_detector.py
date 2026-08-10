@@ -24,7 +24,7 @@ _DEFAULT_MIN_SIDE = 32
 
 def detect_color_block(
     img_rgb: np.ndarray,
-    region_mask: np.ndarray,
+    region_mask: np.ndarray | None,
     grad_threshold: float = 10.0,
     area_ratio: float = 0.7,
     min_side: int = _DEFAULT_MIN_SIDE,

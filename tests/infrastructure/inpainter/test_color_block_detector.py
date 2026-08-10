@@ -12,7 +12,7 @@ def _mask(h: int, w: int, x1: int, y1: int, x2: int, y2: int) -> np.ndarray:
 
 
 def test_pure_color_block_detected():
-    img = np.full((200, 200, 3), 200, dtype=np.uint8)   # 整图纯色
+    img = np.full((200, 200, 3), 200, dtype=np.uint8)  # 整图纯色
     mask = _mask(200, 200, 40, 40, 160, 160)
     assert detect_color_block(img, mask) is True
 
@@ -58,4 +58,6 @@ def test_custom_thresholds():
     # 梯度阈值极低 → 几乎无平滑像素 → 不判色块
     assert detect_color_block(img, mask, grad_threshold=0.001, area_ratio=0.9) is False
     # 梯度阈值极高 → 全部像素视为平滑 → 判色块
-    assert detect_color_block(img, mask, grad_threshold=100000.0, area_ratio=0.9) is True
+    assert (
+        detect_color_block(img, mask, grad_threshold=100000.0, area_ratio=0.9) is True
+    )
