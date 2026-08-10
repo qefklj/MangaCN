@@ -37,6 +37,7 @@ class InpainterBackend(Protocol):
         mask: np.ndarray | None = None,
         mask_dilate_px: int = 0,
         color_block_report: list[str] | None = None,   # V2.3.9
+        report_id: str | None = None,                   # V2.3.9
     ) -> Image.Image:
         """修复 image 中 bbox 指定的区域。
 
@@ -47,7 +48,8 @@ class InpainterBackend(Protocol):
         不支持的后端忽略该参数（保持 bbox 行为）。
 
         V2.3.9：新增可选 color_block_report（色块检测报告收集列表，
-        由调用方传入共享列表，支持的后端 append 报告条目；不支持的后端忽略）。
+        由调用方传入共享列表，支持的后端 append 报告条目；不支持的后端忽略）
+        与 report_id（当前块编号，用于状态栏归因；不支持的后端忽略）。
         """
         ...
 

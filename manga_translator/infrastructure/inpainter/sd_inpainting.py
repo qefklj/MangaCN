@@ -295,8 +295,8 @@ class SDInpaintingInpainter(InpainterMixin):
         大图：Qwen 风格 canvas 级预处理管线。
 
         color_block_report / report_ids: V2.3.9 色块状态回传。
-            report_ids 与传入 bboxes 下标对应；内部 clean_bboxes 保持
-            相对顺序（仅 clamp 并过滤过小 bbox），透传按 cleaned 下标对齐。
+            report_ids 按传入 bboxes 顺序对应；clean_bboxes 过滤过小 bbox 后
+            可能存在下标偏移，仅影响状态栏归因。
         """
         img = image.convert("RGB").copy()
         if not bboxes:
