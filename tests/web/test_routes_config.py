@@ -1421,6 +1421,9 @@ def test_config_get_returns_color_block_fields(client):
     assert data["sd_color_block_detect"] is True
     assert data["sd_color_block_guidances"] == [1.1, 1.5, 1.9]
     assert data["sd_color_block_denoises"] == [0.6, 0.8, 1.0]
+    assert data["sd_color_block_grad_threshold"] == 10.0
+    assert data["sd_color_block_area_ratio"] == 0.7
+    assert data["sd_color_block_min_side"] == 32
 
 
 def test_config_patch_updates_color_block_fields(client):
