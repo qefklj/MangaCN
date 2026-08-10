@@ -15,11 +15,13 @@ from ..core.image_optimizer import ImageOptimizer
 from ..core.ocr import OCR
 from ..core.paddle_ocr import PaddleOCREngine
 from ..core.paddle_ocr_vl import PaddleOCRVLEngine
+from ..core.qwen_vl_ocr import QwenVLOCR
 from ..config import AppConfig
 from ..core.translator import TranslatorBackend
 from ..exceptions import MangaTranslatorError, PipelineCancelled
 from ..models.project import Project
 from ..models.stage import (
+    STAGE_KEY_CORRECT,
     STAGE_KEY_EMBED,
     STAGE_KEY_EXTRACT,
     STAGE_KEY_EXPORT,
@@ -28,15 +30,21 @@ from ..models.stage import (
 )
 from ..models.text_block import (
     STAGE_AWAITING_REVIEW,
+    STAGE_CORRECTED,
     STAGE_AWAITING_EXTRACT_REVIEW,
     STAGE_AWAITING_EMBED_REVIEW,
     STAGE_CANCELLED,
 )
 from ..storage.project_store import load_project, save_project
+from .correct import correct as correct_stage
 from .embed import embed
 from .extract import extract
 from .translate import translate
 from .utils import ProgressTracker, discover_leaf_folders
+from ..infrastructure.detection import (  # V2.2.2：倾斜文本检测
+    PPOCRv6Det,         # PP-OCRv6 DB 文本检测
+)
+from ..core.paddle_ocr_v6 import PaddleOCRV6Engine  # V2.2.0 Spec 4：PP-OCRv6 识别引擎
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +52,7 @@ logger = logging.getLogger(__name__)
 def run_full_pipeline(
     leaf_folder: str | Path,
     *,
+    root_path: str | Path | None = None,  # V2.1.7 新增：用于同步索引
     ollama_url: str,
     model: str,
     context_size: int,
@@ -99,6 +108,26 @@ def run_full_pipeline(
     # V1.18.6：grid_fill 后端配置，透传给 embed()
     grid_fill_period: int = 1,  # V1.19.3：哨兵值 1=自动检测
     grid_fill_interval_ratio: float = 1.0,
+    # V2.3.5：SD inpainting 后端配置，透传给 embed()
+    sd_num_steps: int = 6,
+    sd_guidance_scale: float = 1.5,
+    sd_prompt: str = "anime background, clean, no text, seamless texture",
+    # V2.3.6：文字类型双后端路由 + SD denoise，透传给 embed()
+    dialogue_inpainter: str = "dominant_fill",
+    sfx_inpainter: str = "",
+    text_type_override: str = "auto",
+    sd_denoise: float = 0.6,
+    # V2.3.8.6：SD 蒙版膨胀系数（推理蒙版与贴回蒙版统一），透传给 embed()
+    sd_mask_dilate_mode: str = "ratio",
+    sd_mask_dilate_ratio: float = 0.015,
+    sd_mask_dilate_px: int = 27,
+    # V2.3.9：SD 修复色块检测与重修复（透传给 embed）
+    sd_color_block_detect: bool = True,
+    sd_color_block_guidances: list[float] | None = None,
+    sd_color_block_denoises: list[float] | None = None,
+    sd_color_block_grad_threshold: float = 10.0,
+    sd_color_block_area_ratio: float = 0.7,
+    sd_color_block_min_side: int = 32,
     # V1.19.0：OCR mask 引导配置，透传给 extract()
     ocr_use_mask: bool = True,
     ocr_mask_dilate: int = 5,
@@ -113,8 +142,15 @@ def run_full_pipeline(
     paddle_engine: PaddleOCREngine | None = None,
     # V2.0.4.3：VL/PaddleOCR 后端 bbox 扩边比例，透传给 extract()
     vl_expand_ratio: float = 0.1,
-    # V2.0.4.3：bbox 重叠抑制包含阈值，透传给 extract()
-    bbox_contain_threshold: float = 0.8,
+    # V2.2.3：bbox 重叠合并阈值，透传给 extract()（原 V2.0.4.3 抑制策略已改为并集合并）
+    bbox_contain_threshold: float = 0.5,
+    # V2.0.4.4：Qwen3-VL OCR 引擎（qwen3_vl_4b 后端），透传给 extract()
+    qwen_vl_ocr: QwenVLOCR | None = None,
+    # V2.2.2：倾斜文本检测
+    ppocr_det: PPOCRv6Det | None = None,            # PP-OCRv6 DB 文本检测
+    enable_skew_detection: bool = False,             # 是否启用倾斜文本检测
+    skew_angle_threshold: float = 5.0,               # 倾斜角度阈值（度）
+    ppocr_v6_engine: PaddleOCRV6Engine | None = None,  # classic 流程 ppocrv6 后端
 ) -> Project:
     """对单个叶子文件夹执行全流程：提取 → 翻译 → 嵌字 → 导出。
 
@@ -214,23 +250,35 @@ def run_full_pipeline(
                     vl_expand_ratio=vl_expand_ratio,
                     # V2.0.4.3：透传 bbox 重叠抑制阈值
                     bbox_contain_threshold=bbox_contain_threshold,
+                    # V2.0.4.4：透传 Qwen3-VL OCR 引擎（qwen3_vl_4b 后端）
+                    qwen_vl_ocr=qwen_vl_ocr,
+                    # V2.2.2：倾斜文本检测参数透传
+                    ppocr_det=ppocr_det,
+                    enable_skew_detection=enable_skew_detection,
+                    skew_angle_threshold=skew_angle_threshold,
+                    ppocr_v6_engine=ppocr_v6_engine,
+                    # V2.3.6：text_type 判定去四角比例（与嵌字采样参数共用）
+                    corner_trim_ratio=corner_trim_ratio,
                 )
             except PipelineCancelled:
                 project.stage = STAGE_CANCELLED
-                save_project(project, leaf_folder)
+                save_project(project, leaf_folder, root_path=root_path)
                 raise
-            # AGENTS.md 合理例外：记录后立即 re-raise，非吞异常。
-            # 未预期异常类型不可枚举，需记录所有异常供排查后重新抛出。
-            # 已合并冗余的 except MangaTranslatorError 块（逻辑与 except Exception 完全相同）。
             except Exception as e:
-                _record_pipeline_error(project, "extracting", e, leaf_folder)
+                _record_pipeline_error(project, "extracting", e, leaf_folder, root_path=root_path)
                 raise
         else:
-            logger.info("跳过提取阶段（已有 %d 张图）", len(project.images))
+            # V2.1.4：续做跳过 — 与"开关禁用"区分，便于排查"勾选框没生效"误判
+            logger.info(
+                "跳过提取阶段（项目已提取，stage=%s，images=%d，blocks=%d）— "
+                "如需重新提取请先删除 project.json 或使用 reextract",
+                project.stage, len(project.images), _count_blocks(project),
+            )
     else:
+        # V2.1.4：开关禁用 — stage_switches.extract.enabled=False
         # extract 阶段被禁用：保留现有 project.json 不动
         # 若项目未提取过，后续 translate/embed 阶段会因缺少 blocks 而跳过
-        logger.info("extract 阶段已禁用，跳过提取")
+        logger.info("extract 阶段已禁用（stage_switches.extract.enabled=False），跳过提取")
         if project is None:
             logger.warning(
                 "extract 阶段被禁用且项目 %s 未提取过，后续阶段将无内容可处理",
@@ -242,7 +290,7 @@ def run_full_pipeline(
         logger.info("提取完成，暂停在提取检查点")
         if project is not None:
             project.stage = STAGE_AWAITING_EXTRACT_REVIEW
-            save_project(project, leaf_folder)
+            save_project(project, leaf_folder, root_path=root_path)
         return project
 
     # 阶段2：翻译
@@ -273,26 +321,65 @@ def run_full_pipeline(
                 )
             except PipelineCancelled:
                 project.stage = STAGE_CANCELLED
-                save_project(project, leaf_folder)
+                save_project(project, leaf_folder, root_path=root_path)
                 raise
             # AGENTS.md 合理例外：记录后立即 re-raise，非吞异常。
             # 已合并冗余的 except MangaTranslatorError 块。
             except Exception as e:
-                _record_pipeline_error(project, "translating", e, leaf_folder)
+                _record_pipeline_error(project, "translating", e, leaf_folder, root_path=root_path)
                 raise
         else:
-            logger.info("跳过翻译阶段（stage=%s）", project.stage if project else "None")
+            # V2.1.4：续做跳过 — 与"开关禁用"区分
+            logger.info(
+                "跳过翻译阶段（stage=%s，无待翻译块）— 如需重翻请使用 force_rerun",
+                project.stage if project else "None",
+            )
     else:
+        # V2.1.4：开关禁用 — stage_switches.translate.enabled=False
         # translate 阶段被禁用：保留 translation 为空
         # spec 明确要求「跳过翻译」时 translation 保留为空，嵌字阶段遇到空翻译跳过该块
-        logger.info("translate 阶段已禁用，跳过翻译（保留 translation 为空）")
+        logger.info("translate 阶段已禁用（stage_switches.translate.enabled=False），跳过翻译（保留 translation 为空）")
 
     # 校对检查点：翻译完成后暂停，由 Web 端校对通过后再触发嵌字
     if _should_pause(STAGE_KEY_TRANSLATE):
         logger.info("翻译完成，暂停在校对检查点")
         if project is not None:
             project.stage = STAGE_AWAITING_REVIEW
-            save_project(project, leaf_folder)
+            save_project(project, leaf_folder, root_path=root_path)
+        return project
+
+    # V2.1.9：阶段 2.5 — AI 校正（翻译后、嵌字前）
+    # correct 阶段被禁用时保留 review_flag 为空，review_flag 的读取方
+    # （review-layout.js）遇到 None 自然不显示标记
+    if _stage_enabled(STAGE_KEY_CORRECT):
+        should_correct = project is not None and (
+            force_rerun or (
+                project.stage in ("translated", "extracted", STAGE_AWAITING_EXTRACT_REVIEW, "")
+                and _has_translated_blocks(project)
+            )
+        )
+        if should_correct:
+            logger.info("=== 阶段 2.5：自动校正 %s ===", leaf_folder)
+            try:
+                project = correct_stage(project)
+            except PipelineCancelled:
+                project.stage = STAGE_CANCELLED
+                save_project(project, leaf_folder, root_path=root_path)
+                raise
+            except Exception as e:
+                _record_pipeline_error(project, "correcting", e, leaf_folder, root_path=root_path)
+                raise
+        else:
+            logger.info("跳过校正阶段（stage=%s，无待校正块）", project.stage if project else "None")
+    else:
+        logger.info("correct 阶段已禁用（stage_switches.correct.enabled=False），跳过校正")
+
+    # 校正检查点：校正完成后暂停，由 Web 端查看标记后再继续
+    if _should_pause(STAGE_KEY_CORRECT):
+        logger.info("校正完成，暂停在校正检查点")
+        if project is not None:
+            project.stage = STAGE_CORRECTED
+            save_project(project, leaf_folder, root_path=root_path)
         return project
 
     # 阶段3：嵌字
@@ -341,28 +428,56 @@ def run_full_pipeline(
                     fill_expand_ratio=fill_expand_ratio,
                     grid_fill_period=grid_fill_period,
                     grid_fill_interval_ratio=grid_fill_interval_ratio,
-                )
+                    # V2.3.5：SD inpainting 后端参数
+                    sd_num_steps=sd_num_steps,
+                    sd_guidance_scale=sd_guidance_scale,
+                    sd_prompt=sd_prompt,
+                    # V2.3.6：文字类型双后端路由 + SD denoise
+                    dialogue_inpainter=dialogue_inpainter,
+                    sfx_inpainter=sfx_inpainter,
+                    text_type_override=text_type_override,
+                    sd_denoise=sd_denoise,
+                    # V2.3.8.6：SD 蒙版膨胀系数（推理蒙版与贴回蒙版统一）
+                    sd_mask_dilate_mode=sd_mask_dilate_mode,
+                    sd_mask_dilate_ratio=sd_mask_dilate_ratio,
+                    sd_mask_dilate_px=sd_mask_dilate_px,
+                    # V2.3.9：SD 修复色块检测与重修复
+                    sd_color_block_detect=sd_color_block_detect,
+                    sd_color_block_guidances=sd_color_block_guidances,
+                    sd_color_block_denoises=sd_color_block_denoises,
+                    sd_color_block_grad_threshold=sd_color_block_grad_threshold,
+                    sd_color_block_area_ratio=sd_color_block_area_ratio,
+                    sd_color_block_min_side=sd_color_block_min_side,
+                    detector=detector,
+                    # V2.1.0.4：透传 mask 膨胀像素，启用按 mask 形状填充
+                    mask_dilate_px=ocr_mask_dilate,
+                    )
             except PipelineCancelled:
                 project.stage = STAGE_CANCELLED
-                save_project(project, leaf_folder)
+                save_project(project, leaf_folder, root_path=root_path)
                 raise
             # AGENTS.md 合理例外：记录后立即 re-raise，非吞异常。
             # 已合并冗余的 except MangaTranslatorError 块。
             except Exception as e:
-                _record_pipeline_error(project, "embedding", e, leaf_folder)
+                _record_pipeline_error(project, "embedding", e, leaf_folder, root_path=root_path)
                 raise
         else:
-            logger.info("跳过嵌字阶段（stage=%s）", project.stage if project else "None")
+            # V2.1.4：续做跳过 — 与"开关禁用"区分
+            logger.info(
+                "跳过嵌字阶段（stage=%s，无待嵌字块）— 如需重嵌请使用 force_rerun",
+                project.stage if project else "None",
+            )
     else:
+        # V2.1.4：开关禁用 — stage_switches.embed.enabled=False
         # embed 阶段被禁用：不生成导出图
-        logger.info("embed 阶段已禁用，跳过嵌字（不生成导出图）")
+        logger.info("embed 阶段已禁用（stage_switches.embed.enabled=False），跳过嵌字（不生成导出图）")
 
     # 嵌字检查点：嵌字完成后暂停，由用户调整位置后再重嵌
     if _should_pause(STAGE_KEY_EMBED):
         logger.info("嵌字完成，暂停在嵌字检查点")
         if project is not None:
             project.stage = STAGE_AWAITING_EMBED_REVIEW
-            save_project(project, leaf_folder)
+            save_project(project, leaf_folder, root_path=root_path)
         return project
 
     # 阶段4：导出
@@ -380,24 +495,27 @@ def run_full_pipeline(
         #       生成导出路径，将 _cn 嵌字图复制到导出路径。具体实现由后续 Task 完成。
         logger.debug("导出阶段完成（当前为 placeholder，embed 已直接输出到原图同目录）")
     else:
+        # V2.1.4：开关禁用 — stage_switches.export.enabled=False
         # export 阶段被禁用：不进行最终导出（保留 _cn 嵌字图在原图同目录）
-        logger.info("export 阶段已禁用，跳过导出（不输出最终文件夹）")
+        logger.info("export 阶段已禁用（stage_switches.export.enabled=False），跳过导出（不输出最终文件夹）")
 
     return project
 
 
 def _record_pipeline_error(
-    project: Project | None, stage: str, e: Exception, leaf_folder: Path
+    project: Project | None, stage: str, e: Exception, leaf_folder: Path,
+    root_path: str | Path | None = None,
 ) -> None:
     """将异常信息记录到 project.errors 并持久化，便于 Web 端展示与断点续做。
 
     统一处理业务异常与未预期异常，避免在多个 except 分支重复 append + save 逻辑。
     若 project 为 None（提取阶段早期失败），临时创建空项目仅用于持久化错误。
+    V2.1.7：透传 root_path 用于同步索引。
     """
     if project is None:
         project = Project(root_path=str(leaf_folder))
     project.errors.append(f"[{stage}] {type(e).__name__}: {e}")
-    save_project(project, leaf_folder)
+    save_project(project, leaf_folder, root_path=root_path)
 
 
 def _load_reference_project(project: Project) -> Project | None:
@@ -432,11 +550,12 @@ def _load_reference_project(project: Project) -> Project | None:
 
     ref_proj = load_project(ref_path)
     if ref_proj is None:
-        logger.warning(
-            "无字版项目未提取过（无 project.json）: %s，回退原图嵌字",
-            ref_path,
+        # V2.1.1：无字版项目未提取时也启用无字版模式，按目录图片 stem 匹配底图
+        # 无字版项目没有字，不需要 OCR/修复，直接用作嵌字底图
+        logger.info(
+            "启用无字版模式（无字版项目未提取，按目录图片 stem 匹配）: %s", ref_path,
         )
-        return None
+        return Project(root_path=str(ref_path), stage="")
 
     logger.info(
         "启用无字版模式：从 %s 读取嵌字底图", ref_path,
@@ -473,6 +592,26 @@ def run_batch(
     bbox_merge_threshold: int = 720,
     bbox_sum_threshold: int = 1400,
     topaz_exe_path: str = "",
+    # V2.3.5：SD inpainting 后端配置，透传给 run_full_pipeline
+    sd_num_steps: int = 6,
+    sd_guidance_scale: float = 1.5,
+    sd_prompt: str = "anime background, clean, no text, seamless texture",
+    # V2.3.6：文字类型双后端路由 + SD denoise，透传给 run_full_pipeline
+    dialogue_inpainter: str = "dominant_fill",
+    sfx_inpainter: str = "",
+    text_type_override: str = "auto",
+    sd_denoise: float = 0.6,
+    # V2.3.8.6：SD 蒙版膨胀系数（推理蒙版与贴回蒙版统一），透传给 run_full_pipeline
+    sd_mask_dilate_mode: str = "ratio",
+    sd_mask_dilate_ratio: float = 0.015,
+    sd_mask_dilate_px: int = 27,
+    # V2.3.9：SD 修复色块检测与重修复（透传给 run_full_pipeline）
+    sd_color_block_detect: bool = True,
+    sd_color_block_guidances: list[float] | None = None,
+    sd_color_block_denoises: list[float] | None = None,
+    sd_color_block_grad_threshold: float = 10.0,
+    sd_color_block_area_ratio: float = 0.7,
+    sd_color_block_min_side: int = 32,
 ) -> list[Project]:
     """递归发现所有叶子文件夹，批量执行全流程。
 
@@ -540,6 +679,24 @@ def run_batch(
                 bbox_merge_threshold=bbox_merge_threshold,
                 bbox_sum_threshold=bbox_sum_threshold,
                 topaz_exe_path=topaz_exe_path,
+                sd_num_steps=sd_num_steps,
+                sd_guidance_scale=sd_guidance_scale,
+                sd_prompt=sd_prompt,
+                dialogue_inpainter=dialogue_inpainter,
+                sfx_inpainter=sfx_inpainter,
+                text_type_override=text_type_override,
+                sd_denoise=sd_denoise,
+                # V2.3.8.6：SD 蒙版膨胀系数（推理蒙版与贴回蒙版统一）
+                sd_mask_dilate_mode=sd_mask_dilate_mode,
+                sd_mask_dilate_ratio=sd_mask_dilate_ratio,
+                sd_mask_dilate_px=sd_mask_dilate_px,
+                # V2.3.9：SD 修复色块检测与重修复
+                sd_color_block_detect=sd_color_block_detect,
+                sd_color_block_guidances=sd_color_block_guidances,
+                sd_color_block_denoises=sd_color_block_denoises,
+                sd_color_block_grad_threshold=sd_color_block_grad_threshold,
+                sd_color_block_area_ratio=sd_color_block_area_ratio,
+                sd_color_block_min_side=sd_color_block_min_side,
             )
             projects.append(project)
         # 批处理循环：单个叶子失败不中断其他叶子，但限制捕获范围避免吞掉
@@ -559,6 +716,11 @@ def run_batch(
 def _has_blocks(project: Project) -> bool:
     """是否有图片包含实际文字块（非空 blocks）。"""
     return any(img.blocks for img in project.images)
+
+
+def _count_blocks(project: Project) -> int:
+    """统计项目中所有图片的文字块总数（供诊断日志使用）。"""
+    return sum(len(img.blocks) for img in project.images)
 
 
 def _has_pending_translation(project: Project) -> bool:
@@ -581,6 +743,11 @@ def _has_pending_translation(project: Project) -> bool:
 
 def _has_pending_embedding(project: Project) -> bool:
     """是否有块需要嵌字（translated 但未 embedded）。"""
+    return any(b.status == "translated" for b in project.all_blocks())
+
+
+def _has_translated_blocks(project: Project) -> bool:
+    """V2.1.9：是否有已翻译的块（供 correct 阶段判断）。"""
     return any(b.status == "translated" for b in project.all_blocks())
 
 

@@ -85,7 +85,8 @@ def test_runner_force_rerun_calls_embed_with_force_when_stage_embedded(tmp_path:
 
     with patch.object(runner, "embed", mock_embed), \
          patch.object(runner, "extract", MagicMock()), \
-         patch.object(runner, "translate", MagicMock()):
+         patch.object(runner, "translate", MagicMock()), \
+         patch.object(runner, "correct_stage", lambda p, **kw: p):
         runner.run_full_pipeline(
             tmp_path,
             ollama_url="http://localhost:11434",
@@ -142,7 +143,8 @@ def test_runner_without_force_rerun_skips_embed_when_stage_embedded(tmp_path: Pa
 
     with patch.object(runner, "embed", mock_embed), \
          patch.object(runner, "extract", MagicMock()), \
-         patch.object(runner, "translate", MagicMock()):
+         patch.object(runner, "translate", MagicMock()), \
+         patch.object(runner, "correct_stage", lambda p, **kw: p):
         runner.run_full_pipeline(
             tmp_path,
             ollama_url="http://localhost:11434",
@@ -233,8 +235,8 @@ def test_run_full_pipeline_passes_bbox_contain_threshold_to_extract():
         assert kwargs["bbox_contain_threshold"] == 0.75
 
 
-def test_run_full_pipeline_default_bbox_contain_threshold_0_8():
-    """run_full_pipeline 未传 bbox_contain_threshold 时，extract 收到默认 0.8。"""
+def test_run_full_pipeline_default_bbox_contain_threshold_0_5():
+    """V2.2.3：run_full_pipeline 未传 bbox_contain_threshold 时，extract 收到默认 0.5。"""
     from unittest.mock import MagicMock, patch
 
     from manga_translator.pipeline import runner as runner_module
@@ -260,4 +262,78 @@ def test_run_full_pipeline_default_bbox_contain_threshold_0_8():
             )
 
         _, kwargs = mock_extract.call_args
-        assert kwargs["bbox_contain_threshold"] == 0.8
+        assert kwargs["bbox_contain_threshold"] == 0.5
+
+
+# === V2.1.1：_load_reference_project 放宽支持未提取无字版项目 ===
+
+
+def test_load_reference_project_unextracted_returns_minimal_project(tmp_path: Path):
+    """V2.1.1：无字版目录存在图片但无 project.json 时，返回最小 Project 而非 None。
+
+    无字版项目未提取（无 project.json）也应启用无字版模式，
+    按 root_path 构造最小 Project 供后续按图片 stem 匹配底图。
+    """
+    from PIL import Image
+
+    from manga_translator.models.project import Project
+    from manga_translator.pipeline.runner import _load_reference_project
+
+    # 无字版目录：存在一张图片，但不创建 project.json
+    ref_dir = tmp_path / "reference"
+    ref_dir.mkdir()
+    Image.new("RGB", (200, 300), (255, 255, 255)).save(ref_dir / "page_001.jpg", "JPEG")
+
+    # 当前项目指向无字版目录
+    project = Project(
+        root_path=str(tmp_path),
+        stage="",
+        reference_project_path=str(ref_dir),
+    )
+
+    result = _load_reference_project(project)
+
+    # 返回非 None 的最小 Project，root_path 指向无字版目录
+    assert result is not None
+    assert isinstance(result, Project)
+    assert result.root_path == str(ref_dir)
+
+
+def test_load_reference_project_nonexistent_dir_returns_none(tmp_path: Path):
+    """V2.1.1：无字版目录不存在时，返回 None（回退原图嵌字）。
+
+    目录不存在的分支保持不变。
+    """
+    from manga_translator.models.project import Project
+    from manga_translator.pipeline.runner import _load_reference_project
+
+    # reference_project_path 指向不存在的目录
+    nonexistent_dir = tmp_path / "does_not_exist"
+    project = Project(
+        root_path=str(tmp_path),
+        stage="",
+        reference_project_path=str(nonexistent_dir),
+    )
+
+    result = _load_reference_project(project)
+
+    assert result is None
+
+
+# === V2.3.9：sd_color_block_* 全链路透传签名测试 ===
+
+
+def test_run_full_pipeline_signature_has_color_block_params():
+    """V2.3.9：run_full_pipeline / run_batch 签名包含 6 个 sd_color_block_* 参数。
+
+    防止 runner 透传缺失回归：参数签名必须与 embed() 一致。
+    """
+    from manga_translator.pipeline.runner import run_batch, run_full_pipeline
+    for fn in (run_full_pipeline, run_batch):
+        params = inspect.signature(fn).parameters
+        assert "sd_color_block_detect" in params
+        assert "sd_color_block_guidances" in params
+        assert "sd_color_block_denoises" in params
+        assert "sd_color_block_grad_threshold" in params
+        assert "sd_color_block_area_ratio" in params
+        assert "sd_color_block_min_side" in params
