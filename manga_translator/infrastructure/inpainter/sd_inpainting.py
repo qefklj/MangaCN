@@ -63,6 +63,10 @@ _DEFAULT_PROMPT = "anime background, clean, no text, seamless texture"
 # 大图/小图切换阈值（默认 1048576 = 1024×1024）
 _DEFAULT_LARGE_IMAGE_THRESHOLD = 1048576
 
+# 色块重修复参数序列（V2.3.9）：guidance × denoise 组合，默认 3×3 = 9 组
+_DEFAULT_COLOR_BLOCK_GUIDANCES = (1.1, 1.5, 1.9)
+_DEFAULT_COLOR_BLOCK_DENOISES = (0.6, 0.8, 1.0)
+
 # 模型懒加载锁（diffusers pipeline 加载非线程安全）
 _pipe_lock = threading.Lock()
 
@@ -159,8 +163,8 @@ class SDInpaintingInpainter(InpainterMixin):
         self._mask_dilate_px = max(0, min(200, mask_dilate_px))
         # V2.3.9：色块检测与重修复参数
         self._color_block_detect = color_block_detect
-        self._color_block_guidances = color_block_guidances or [1.1, 1.5, 1.9]
-        self._color_block_denoises = color_block_denoises or [0.6, 0.8, 1.0]
+        self._color_block_guidances = color_block_guidances or list(_DEFAULT_COLOR_BLOCK_GUIDANCES)
+        self._color_block_denoises = color_block_denoises or list(_DEFAULT_COLOR_BLOCK_DENOISES)
         self._color_block_grad_threshold = color_block_grad_threshold
         self._color_block_area_ratio = color_block_area_ratio
         self._color_block_min_side = color_block_min_side
@@ -797,16 +801,18 @@ class SDInpaintingInpainter(InpainterMixin):
     ) -> tuple[Image.Image, bool]:
         """首次按用户配置修复 → 检测 → 通过则返回；否则 guidance×denoise 循环重修复。
 
+        detect_fn 契约：True = 检出含色块（= 需重修复），False = 未检出（= 通过）。
+
         首次用默认参数（self._guidance_scale / self._denoise）；
-        不过关则依次尝试 self._color_block_guidances × self._color_block_denoises
-        （最多 9 组），每组重推理后检测，通过即采用该次结果并停止。
+        检出含色块则依次尝试 self._color_block_guidances × self._color_block_denoises
+        （最多 9 组），每组重推理后检测，未检出含色块即采用该次结果并停止。
 
         9 组全失败 → 回退首次结果；若 color_block_report 非 None，则把
         report_id 追加进去（供状态栏声明「含色块」）。
 
         Args:
             infer_fn: (guidance, denoise) -> 修复结果 Image
-            detect_fn: 结果 Image -> 是否含色块（内部裁剪 mask 区域检测）
+            detect_fn: 结果 Image -> 是否含色块（True = 含色块 = 需重修复，内部裁剪 mask 区域检测）
             color_block_report: 状态回传列表；None 时不收集
             report_id: 块编号（如 "002_004"）；report 非 None 时使用
 
@@ -815,14 +821,14 @@ class SDInpaintingInpainter(InpainterMixin):
         """
         # 首次：用户原始配置
         first = infer_fn(self._guidance_scale, self._denoise)
-        if detect_fn(first):
+        if not detect_fn(first):
             return first, True
 
         # 重修复：依次尝试 9 组参数
         for g in self._color_block_guidances:
             for d in self._color_block_denoises:
                 result = infer_fn(g, d)
-                if detect_fn(result):
+                if not detect_fn(result):
                     return result, True
 
         # 9 组全失败：回退首次结果

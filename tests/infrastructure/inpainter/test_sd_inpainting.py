@@ -73,7 +73,7 @@ def test_repair_with_retry_first_pass(sd_inp):
         return _pure_color_image()
 
     def detect(img):
-        return True  # 首次即通过
+        return False  # 首次未检出含色块 → 通过
 
     _, passed = sd_inp._repair_with_retry(infer, detect, None, None)
     assert passed is True
@@ -81,7 +81,7 @@ def test_repair_with_retry_first_pass(sd_inp):
 
 
 def test_repair_with_retry_hits_kth(sd_inp):
-    """首次 (1.5,0.6) 失败；循环第 5 组 (1.5,0.8) 通过 → 采用该次结果。"""
+    """首次 (1.5,0.6) 检出含色块；循环第 5 组 (1.5,0.8) 未检出含色块 → 采用该次结果。"""
     calls = []
 
     def infer(g, d):
@@ -89,12 +89,12 @@ def test_repair_with_retry_hits_kth(sd_inp):
         return _pure_color_image()
 
     def detect(img):
-        return len(calls) == 6  # 首次 + 循环第 5 组
+        return len(calls) != 6  # 仅第 6 次（首次 + 循环第 5 组）未检出含色块 → 通过
 
     _, passed = sd_inp._repair_with_retry(infer, detect, None, None)
     assert passed is True
     assert calls == [
-        (1.5, 0.6),   # 首次：用户默认
+        (1.5, 0.6),   # 首次：用户默认（检出含色块 → 进入重修复）
         (1.1, 0.6), (1.1, 0.8), (1.1, 1.0), (1.5, 0.6), (1.5, 0.8),
     ]
     assert len(calls) == 6
@@ -105,7 +105,7 @@ def test_repair_with_retry_all_fail_appends_report(sd_inp):
         return _pure_color_image()
 
     def detect(img):
-        return False  # 永不过关
+        return True  # 始终检出含色块 → 重修复全部失败
 
     report: list[str] = []
     _, passed = sd_inp._repair_with_retry(infer, detect, report, "002_004")
@@ -118,8 +118,9 @@ def test_repair_with_retry_all_fail_no_report(sd_inp):
         return _pure_color_image()
 
     def detect(img):
-        return False
+        return True  # 始终检出含色块 → 重修复全部失败
 
-    _, passed = sd_inp._repair_with_retry(infer, detect, None, None)
+    report: list[str] = []
+    _, passed = sd_inp._repair_with_retry(infer, detect, report, None)
     assert passed is False
-    # 不抛异常即可
+    assert report == []  # report_id 为 None → 不追加（覆盖 report_id is None 分支）
