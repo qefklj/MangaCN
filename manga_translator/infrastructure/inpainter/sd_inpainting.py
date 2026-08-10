@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import math
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -782,6 +783,52 @@ class SDInpaintingInpainter(InpainterMixin):
                         self._pipe.enable_attention_slicing()
 
         return self._pipe
+
+    # ------------------------------------------------------------------
+    # V2.3.9：色块检测 + 重修复闭环
+    # ------------------------------------------------------------------
+
+    def _repair_with_retry(
+        self,
+        infer_fn: Callable[[float, float], Image.Image],
+        detect_fn: Callable[[Image.Image], bool],
+        color_block_report: list[str] | None,
+        report_id: str | None,
+    ) -> tuple[Image.Image, bool]:
+        """首次按用户配置修复 → 检测 → 通过则返回；否则 guidance×denoise 循环重修复。
+
+        首次用默认参数（self._guidance_scale / self._denoise）；
+        不过关则依次尝试 self._color_block_guidances × self._color_block_denoises
+        （最多 9 组），每组重推理后检测，通过即采用该次结果并停止。
+
+        9 组全失败 → 回退首次结果；若 color_block_report 非 None，则把
+        report_id 追加进去（供状态栏声明「含色块」）。
+
+        Args:
+            infer_fn: (guidance, denoise) -> 修复结果 Image
+            detect_fn: 结果 Image -> 是否含色块（内部裁剪 mask 区域检测）
+            color_block_report: 状态回传列表；None 时不收集
+            report_id: 块编号（如 "002_004"）；report 非 None 时使用
+
+        Returns:
+            (最终结果, 是否通过检测)
+        """
+        # 首次：用户原始配置
+        first = infer_fn(self._guidance_scale, self._denoise)
+        if detect_fn(first):
+            return first, True
+
+        # 重修复：依次尝试 9 组参数
+        for g in self._color_block_guidances:
+            for d in self._color_block_denoises:
+                result = infer_fn(g, d)
+                if detect_fn(result):
+                    return result, True
+
+        # 9 组全失败：回退首次结果
+        if color_block_report is not None and report_id is not None:
+            color_block_report.append(report_id)
+        return first, False
 
     def _run_inference(
         self,

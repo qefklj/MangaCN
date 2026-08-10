@@ -1,7 +1,10 @@
-"""SD 修复后端 _run_inference guidance_scale 覆盖支持测试（V2.3.9）。
+"""SD 修复后端测试（V2.3.9）。
 
 Task 4：_run_inference 支持调用方显式覆盖 guidance_scale / strength；
 均不传时回退 self._guidance_scale / self._denoise。
+
+Task 5：_repair_with_retry 重修复闭环——首次通过即停、第 k 组参数通过、
+9 组全失败回退首次结果并追加 report。
 """
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -51,3 +54,72 @@ def test_run_inference_defaults(sd_inp):
     _, kwargs = fake_pipe.call_args
     assert kwargs["guidance_scale"] == 1.5
     assert kwargs["strength"] == 0.6
+
+
+# ---------------------------------------------------------------------------
+# Task 5：_repair_with_retry 重修复闭环
+# ---------------------------------------------------------------------------
+
+
+def _pure_color_image(size=(64, 64)):
+    return Image.new("RGB", size, (200, 200, 200))
+
+
+def test_repair_with_retry_first_pass(sd_inp):
+    calls = []
+
+    def infer(g, d):
+        calls.append((g, d))
+        return _pure_color_image()
+
+    def detect(img):
+        return True  # 首次即通过
+
+    _, passed = sd_inp._repair_with_retry(infer, detect, None, None)
+    assert passed is True
+    assert len(calls) == 1
+
+
+def test_repair_with_retry_hits_kth(sd_inp):
+    """首次 (1.5,0.6) 失败；循环第 5 组 (1.5,0.8) 通过 → 采用该次结果。"""
+    calls = []
+
+    def infer(g, d):
+        calls.append((g, d))
+        return _pure_color_image()
+
+    def detect(img):
+        return len(calls) == 6  # 首次 + 循环第 5 组
+
+    _, passed = sd_inp._repair_with_retry(infer, detect, None, None)
+    assert passed is True
+    assert calls == [
+        (1.5, 0.6),   # 首次：用户默认
+        (1.1, 0.6), (1.1, 0.8), (1.1, 1.0), (1.5, 0.6), (1.5, 0.8),
+    ]
+    assert len(calls) == 6
+
+
+def test_repair_with_retry_all_fail_appends_report(sd_inp):
+    def infer(g, d):
+        return _pure_color_image()
+
+    def detect(img):
+        return False  # 永不过关
+
+    report: list[str] = []
+    _, passed = sd_inp._repair_with_retry(infer, detect, report, "002_004")
+    assert passed is False
+    assert report == ["002_004"]  # 9 次全失败回退，追加编号
+
+
+def test_repair_with_retry_all_fail_no_report(sd_inp):
+    def infer(g, d):
+        return _pure_color_image()
+
+    def detect(img):
+        return False
+
+    _, passed = sd_inp._repair_with_retry(infer, detect, None, None)
+    assert passed is False
+    # 不抛异常即可
