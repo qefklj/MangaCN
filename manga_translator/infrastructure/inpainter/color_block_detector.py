@@ -56,8 +56,6 @@ def detect_color_block(
     gray = cv2.cvtColor(img_rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
     laplacian = cv2.Laplacian(gray, cv2.CV_32F)
     region_grad = np.abs(laplacian[mask_bin])
-    if region_grad.size == 0:
-        return False
 
     smooth_ratio = float((region_grad < grad_threshold).mean())
     return smooth_ratio >= area_ratio

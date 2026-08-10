@@ -1,5 +1,4 @@
 import numpy as np
-import pytest
 
 from manga_translator.infrastructure.inpainter.color_block_detector import (
     detect_color_block,
