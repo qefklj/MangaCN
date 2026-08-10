@@ -1348,3 +1348,25 @@ def test_embed_collects_color_block_ids(tmp_path: Path):
 
     # 块 id 去掉 blk_ 前缀后写入 stage_stats['embed']['color_block_ids']
     assert result.stage_stats["embed"]["color_block_ids"] == ["002_004"]
+
+
+# ==== V2.3.9：sd_color_block_* 签名透传 ====
+
+
+def test_embed_block_signature_has_color_block_params():
+    """V2.3.9：embed_block 签名包含 6 个 sd_color_block_* 参数。
+
+    防止 blocks.py 的 reembed_block 路由调用 embed_block 时因缺参抛
+    TypeError → HTTP 500 回归。
+    """
+    import inspect
+
+    from manga_translator.pipeline.embed import embed_block
+
+    params = inspect.signature(embed_block).parameters
+    assert "sd_color_block_detect" in params
+    assert "sd_color_block_guidances" in params
+    assert "sd_color_block_denoises" in params
+    assert "sd_color_block_grad_threshold" in params
+    assert "sd_color_block_area_ratio" in params
+    assert "sd_color_block_min_side" in params

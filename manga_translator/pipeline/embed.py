@@ -855,6 +855,13 @@ def embed_block(
     sd_mask_dilate_mode: str = "ratio",
     sd_mask_dilate_ratio: float = 0.015,
     sd_mask_dilate_px: int = 27,
+    # V2.3.9：SD 修复色块检测与重修复（透传给 inpainter 构造）
+    sd_color_block_detect: bool = True,
+    sd_color_block_guidances: list[float] | None = None,
+    sd_color_block_denoises: list[float] | None = None,
+    sd_color_block_grad_threshold: float = 10.0,
+    sd_color_block_area_ratio: float = 0.7,
+    sd_color_block_min_side: int = 32,
     # V2.3.6：双后端路由（实例 + 强制覆盖）
     dialogue_inpainter: InpainterBackend | None = None,
     sfx_inpainter: InpainterBackend | None = None,
@@ -885,6 +892,15 @@ def embed_block(
         skip_inpaint: V1.16 True 时跳过 inpainter.fill 调用
         stroke_width: V1.16 文字描边宽度，0 表示不描边
         stroke_color: V1.16 文字描边颜色，默认白色
+        sd_color_block_detect: V2.3.9 是否启用修复后色块检测与重修复
+            （仅 sd_inpainting 后端生效，其余后端在工厂吞掉）
+        sd_color_block_guidances: V2.3.9 色块重修复尝试的 CFG 引导强度序列
+            （None 用后端默认 [1.1, 1.5, 1.9]）
+        sd_color_block_denoises: V2.3.9 色块重修复尝试的 denoise 强度序列
+            （None 用后端默认 [0.6, 0.8, 1.0]）
+        sd_color_block_grad_threshold: V2.3.9 色块检测梯度阈值
+        sd_color_block_area_ratio: V2.3.9 色块面积占 bbox 比例阈值
+        sd_color_block_min_side: V2.3.9 色块最小边长（px）
 
     Returns:
         输出图片的路径
@@ -954,6 +970,13 @@ def embed_block(
             mask_dilate_mode=sd_mask_dilate_mode,
             mask_dilate_ratio=sd_mask_dilate_ratio,
             mask_dilate_px=sd_mask_dilate_px,
+            # V2.3.9：SD 色块检测与重修复参数（其他后端在工厂吞掉）
+            color_block_detect=sd_color_block_detect,
+            color_block_guidances=sd_color_block_guidances,
+            color_block_denoises=sd_color_block_denoises,
+            color_block_grad_threshold=sd_color_block_grad_threshold,
+            color_block_area_ratio=sd_color_block_area_ratio,
+            color_block_min_side=sd_color_block_min_side,
         )
     # 字体优先级回退链：函数参数 > TextBlock.font_path 字段 > 全局 font_path
     effective_font_path = block_font_path or block.font_path or font_path
