@@ -16,13 +16,11 @@ from manga_translator.infrastructure.inpainter.sd_inpainting import (
 
 @pytest.fixture
 def sd_inp():
-    with patch.object(SDInpaintingInpainter, "_get_pipe") as mock_get_pipe, \
-         patch("manga_translator.infrastructure.inpainter.sd_inpainting.Image") as mock_img:
+    with patch.object(SDInpaintingInpainter, "_get_pipe") as mock_get_pipe:
         inst = SDInpaintingInpainter(models_dir=Path("/tmp/m"), use_lcm_lora=False)
         inst._pipe = MagicMock()
         # _get_pipe() 返回 inst._pipe（测试中替换为 fake_pipe 以捕获调用参数）
         mock_get_pipe.side_effect = lambda: inst._pipe
-        mock_img.fromarray.side_effect = lambda arr: Image.fromarray(arr)
         yield inst
 
 
