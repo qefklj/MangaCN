@@ -837,6 +837,88 @@ def test_cuda_check_without_cuda_provider(client):
     assert "CUDAExecutionProvider" not in data["providers"]
 
 
+# V2.2.2 Spec：enable_skew_detection / skew_angle_threshold 配置 API 测试
+def test_config_response_includes_enable_skew_detection(client):
+    """V2.2.2：ConfigResponse 包含 enable_skew_detection 字段。"""
+    with patch("manga_translator.web.routes.config.load_config", return_value=AppConfig()):
+        resp = client.get("/api/config")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert "enable_skew_detection" in data
+    assert data["enable_skew_detection"] is True
+
+
+def test_config_response_includes_skew_angle_threshold(client):
+    """V2.2.2：ConfigResponse 包含 skew_angle_threshold 字段。"""
+    with patch("manga_translator.web.routes.config.load_config", return_value=AppConfig()):
+        resp = client.get("/api/config")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert "skew_angle_threshold" in data
+    assert data["skew_angle_threshold"] == 5.0
+
+
+def test_patch_config_updates_enable_skew_detection(client):
+    """V2.2.2：PATCH /api/config 可更新 enable_skew_detection。"""
+    cfg = AppConfig()
+    with patch("manga_translator.web.routes.config.load_config", return_value=cfg), \
+         patch("manga_translator.web.routes.config.save_config"):
+        resp = client.patch("/api/config", json={"enable_skew_detection": False})
+    assert resp.status_code == 200
+    assert resp.json()["enable_skew_detection"] is False
+
+
+def test_patch_config_updates_skew_angle_threshold(client):
+    """V2.2.2：PATCH /api/config 可更新 skew_angle_threshold。"""
+    cfg = AppConfig()
+    with patch("manga_translator.web.routes.config.load_config", return_value=cfg), \
+         patch("manga_translator.web.routes.config.save_config"):
+        resp = client.patch("/api/config", json={"skew_angle_threshold": 10.0})
+    assert resp.status_code == 200
+    assert resp.json()["skew_angle_threshold"] == 10.0
+
+
+def test_patch_config_rejects_invalid_skew_angle_threshold(client):
+    """V2.2.2：非法 skew_angle_threshold（超出 [0.0, 45.0]）返回 400。"""
+    cfg = AppConfig()
+    with patch("manga_translator.web.routes.config.load_config", return_value=cfg), \
+         patch("manga_translator.web.routes.config.save_config"):
+        resp = client.patch("/api/config", json={"skew_angle_threshold": 99.0})
+    assert resp.status_code == 400
+
+
+def test_get_config_returns_ppocrv6_as_legal_value(client):
+    """V2.2.0：ppocrv6 是合法 ocr_backend 值。"""
+    cfg = AppConfig()
+    with patch("manga_translator.web.routes.config.load_config", return_value=cfg), \
+         patch("manga_translator.web.routes.config.save_config"):
+        client.patch("/api/config", json={"ocr_backend": "ppocrv6"})
+    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
+        resp = client.get("/api/config")
+    assert resp.status_code == 200
+    assert resp.json()["ocr_backend"] == "ppocrv6"
+
+
+def test_pipeline_config_includes_enable_skew_detection():
+    """V2.2.2：PipelineConfig 包含 enable_skew_detection 字段。"""
+    from manga_translator.web.schemas import PipelineConfig
+    schema = PipelineConfig(
+        ollama_url="http://localhost:11434",
+        model="test",
+    )
+    assert hasattr(schema, "enable_skew_detection")
+
+
+def test_pipeline_config_includes_skew_angle_threshold():
+    """V2.2.2：PipelineConfig 包含 skew_angle_threshold 字段。"""
+    from manga_translator.web.schemas import PipelineConfig
+    schema = PipelineConfig(
+        ollama_url="http://localhost:11434",
+        model="test",
+    )
+    assert hasattr(schema, "skew_angle_threshold")
+
+
 def test_cuda_check_onnxruntime_not_installed(client):
     """未安装 onnxruntime 时返回 error 且 version 为 None。"""
     with patch.dict("sys.modules", {"onnxruntime": None}):
@@ -1083,12 +1165,12 @@ def test_patch_config_enable_adaptive_token_counting(client):
 
 
 def test_config_response_includes_bbox_contain_threshold():
-    """ConfigResponse 包含 bbox_contain_threshold 字段，默认 0.8。"""
+    """ConfigResponse 包含 bbox_contain_threshold 字段，默认 0.5。"""
     from manga_translator.web.schemas import ConfigResponse
 
     fields = ConfigResponse.model_fields
     assert "bbox_contain_threshold" in fields
-    assert fields["bbox_contain_threshold"].default == 0.8
+    assert fields["bbox_contain_threshold"].default == 0.5
 
 
 def test_config_update_includes_bbox_contain_threshold():
@@ -1101,22 +1183,22 @@ def test_config_update_includes_bbox_contain_threshold():
 
 
 def test_pipeline_config_includes_bbox_contain_threshold():
-    """PipelineConfig 包含 bbox_contain_threshold 字段，默认 0.8。"""
+    """PipelineConfig 包含 bbox_contain_threshold 字段，默认 0.5。"""
     from manga_translator.web.schemas import PipelineConfig
 
     fields = PipelineConfig.model_fields
     assert "bbox_contain_threshold" in fields
-    assert fields["bbox_contain_threshold"].default == 0.8
+    assert fields["bbox_contain_threshold"].default == 0.5
 
 
 def test_get_config_returns_bbox_contain_threshold(client):
-    """GET /api/config 返回 bbox_contain_threshold 字段，默认 0.8。"""
+    """GET /api/config 返回 bbox_contain_threshold 字段，默认 0.5。"""
     with patch("manga_translator.web.routes.config.load_config", return_value=AppConfig()):
         resp = client.get("/api/config")
     assert resp.status_code == 200
     data = resp.json()
     assert "bbox_contain_threshold" in data
-    assert data["bbox_contain_threshold"] == 0.8
+    assert data["bbox_contain_threshold"] == 0.5
 
 
 def test_patch_config_updates_bbox_contain_threshold(client):
@@ -1133,3 +1215,195 @@ def test_patch_config_updates_bbox_contain_threshold(client):
     mock_save.assert_called_once()
     saved_cfg = mock_save.call_args.args[0]
     assert saved_cfg.bbox_contain_threshold == 1.0
+
+
+# ---------- V2.0.4.3：vl_expand_ratio ----------
+
+
+def test_config_response_includes_vl_expand_ratio():
+    """ConfigResponse 包含 vl_expand_ratio 字段，默认 0.1。"""
+    from manga_translator.web.schemas import ConfigResponse
+
+    fields = ConfigResponse.model_fields
+    assert "vl_expand_ratio" in fields
+    assert fields["vl_expand_ratio"].default == 0.1
+
+
+def test_config_update_includes_vl_expand_ratio():
+    """ConfigUpdate 包含 vl_expand_ratio 字段（可选，None 表示不更新）。"""
+    from manga_translator.web.schemas import ConfigUpdate
+
+    fields = ConfigUpdate.model_fields
+    assert "vl_expand_ratio" in fields
+    assert fields["vl_expand_ratio"].default is None
+
+
+def test_pipeline_config_includes_vl_expand_ratio():
+    """PipelineConfig 包含 vl_expand_ratio 字段，默认 0.1。"""
+    from manga_translator.web.schemas import PipelineConfig
+
+    fields = PipelineConfig.model_fields
+    assert "vl_expand_ratio" in fields
+    assert fields["vl_expand_ratio"].default == 0.1
+
+
+def test_get_config_returns_vl_expand_ratio(client):
+    """GET /api/config 返回 vl_expand_ratio 字段，默认 0.1。"""
+    with patch("manga_translator.web.routes.config.load_config", return_value=AppConfig()):
+        resp = client.get("/api/config")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert "vl_expand_ratio" in data
+    assert data["vl_expand_ratio"] == 0.1
+
+
+def test_patch_config_updates_vl_expand_ratio(client):
+    """PATCH /api/config 更新 vl_expand_ratio 并持久化。"""
+    cfg = AppConfig()
+    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
+        with patch("manga_translator.web.routes.config.save_config") as mock_save:
+            resp = client.patch(
+                "/api/config",
+                json={"vl_expand_ratio": 0.2},
+            )
+    assert resp.status_code == 200
+    assert resp.json()["vl_expand_ratio"] == 0.2
+    mock_save.assert_called_once()
+    saved_cfg = mock_save.call_args.args[0]
+    assert saved_cfg.vl_expand_ratio == 0.2
+
+
+def test_patch_config_clamps_invalid_vl_expand_ratio(client):
+    """V2.0.4.7：PATCH /api/config 非法 vl_expand_ratio（>2.0）被 clamp 到 0.1。"""
+    cfg = AppConfig()
+    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
+        with patch("manga_translator.web.routes.config.save_config") as mock_save:
+            resp = client.patch(
+                "/api/config",
+                json={"vl_expand_ratio": 2.5},
+            )
+    assert resp.status_code == 200
+    assert resp.json()["vl_expand_ratio"] == 0.1
+    saved_cfg = mock_save.call_args.args[0]
+    assert saved_cfg.vl_expand_ratio == 0.1
+
+
+def test_get_config_returns_paddleocr_as_legal_value(client):
+    """V2.0.4.3：paddleocr 恢复为合法值，GET /api/config 返回时不被 clamp。"""
+    cfg = AppConfig(ocr_backend="paddleocr")
+    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
+        resp = client.get("/api/config")
+    assert resp.status_code == 200
+    assert resp.json()["ocr_backend"] == "paddleocr"
+
+
+def test_config_response_includes_optimizer_fields(client):
+    """V2.1.13：ConfigResponse 包含 5 个图像优化器字段，默认值与 AppConfig 对齐。"""
+    with patch("manga_translator.web.routes.config.load_config", return_value=AppConfig()):
+        resp = client.get("/api/config")
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["optimizer"] == "lossless"
+    assert data["optimizer_tools_dir"] == ""
+    assert data["jpeg_quality"] == 100
+    assert data["webp_quality"] == 100
+    assert data["png_lossy_quality"] == "90-99"
+
+
+def test_update_config_rejects_invalid_optimizer(client):
+    """V2.1.13：optimizer 字段非法值返回 400。"""
+    cfg = AppConfig()
+    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
+        resp = client.patch("/api/config", json={"optimizer": "invalid"})
+
+    assert resp.status_code == 400
+    assert "不支持的优化模式" in resp.json()["detail"]
+
+
+def test_update_config_rejects_jpeg_quality_out_of_range(client):
+    """V2.1.13：jpeg_quality 超出 1-100 返回 400。"""
+    cfg = AppConfig()
+    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
+        resp_low = client.patch("/api/config", json={"jpeg_quality": 0})
+        resp_high = client.patch("/api/config", json={"jpeg_quality": 101})
+
+    assert resp_low.status_code == 400
+    assert "jpeg_quality" in resp_low.json()["detail"]
+    assert resp_high.status_code == 400
+    assert "jpeg_quality" in resp_high.json()["detail"]
+
+
+def test_update_config_rejects_webp_quality_out_of_range(client):
+    """V2.1.13：webp_quality 超出 1-100 返回 400。"""
+    cfg = AppConfig()
+    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
+        resp_low = client.patch("/api/config", json={"webp_quality": 0})
+        resp_high = client.patch("/api/config", json={"webp_quality": 101})
+
+    assert resp_low.status_code == 400
+    assert "webp_quality" in resp_low.json()["detail"]
+    assert resp_high.status_code == 400
+    assert "webp_quality" in resp_high.json()["detail"]
+
+
+def test_update_config_accepts_valid_optimizer_fields(client):
+    """V2.1.13：合法的 5 个字段可被 PATCH 更新并持久化。"""
+    cfg = AppConfig()
+    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
+        with patch("manga_translator.web.routes.config.save_config") as mock_save:
+            resp = client.patch("/api/config", json={
+                "optimizer": "auto",
+                "optimizer_tools_dir": "/tmp/tools",
+                "jpeg_quality": 95,
+                "webp_quality": 90,
+                "png_lossy_quality": "80-95",
+            })
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["optimizer"] == "auto"
+    assert data["optimizer_tools_dir"] == "/tmp/tools"
+    assert data["jpeg_quality"] == 95
+    assert data["webp_quality"] == 90
+    assert data["png_lossy_quality"] == "80-95"
+
+    saved_cfg = mock_save.call_args.args[0]
+    assert saved_cfg.optimizer == "auto"
+    assert saved_cfg.optimizer_tools_dir == "/tmp/tools"
+    assert saved_cfg.jpeg_quality == 95
+    assert saved_cfg.webp_quality == 90
+    assert saved_cfg.png_lossy_quality == "80-95"
+
+
+# ---- V2.3.9：SD 修复色块检测与重修复 API 透传 ----
+
+
+def test_config_get_returns_color_block_fields(client):
+    """V2.3.9：GET /api/config 返回 sd_color_block_* 字段及默认值。"""
+    with patch("manga_translator.web.routes.config.load_config", return_value=AppConfig()):
+        resp = client.get("/api/config")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["sd_color_block_detect"] is True
+    assert data["sd_color_block_guidances"] == [1.1, 1.5, 1.9]
+    assert data["sd_color_block_denoises"] == [0.6, 0.8, 1.0]
+
+
+def test_config_patch_updates_color_block_fields(client):
+    """V2.3.9：PATCH /api/config 可更新 sd_color_block_* 字段并持久化。"""
+    cfg = AppConfig()
+    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
+        with patch("manga_translator.web.routes.config.save_config") as mock_save:
+            resp = client.patch("/api/config", json={
+                "sd_color_block_grad_threshold": 15.0,
+                "sd_color_block_area_ratio": 0.8,
+            })
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["sd_color_block_grad_threshold"] == 15.0
+    assert data["sd_color_block_area_ratio"] == 0.8
+    mock_save.assert_called_once()
+    saved_cfg = mock_save.call_args.args[0]
+    assert saved_cfg.sd_color_block_grad_threshold == 15.0
+    assert saved_cfg.sd_color_block_area_ratio == 0.8

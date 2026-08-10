@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from pydantic import BaseModel, Field
+from typing import Any
 
 
 class ProgressResponse(BaseModel):
@@ -13,6 +14,7 @@ class ProgressResponse(BaseModel):
 
     V1.17 新增 error_detail：失败时携带原始异常 message，供前端按关键词
     分类弹窗（上下文超限 / 模型下载失败 / Ollama 连接失败 等）。
+    V2.0.7 新增 stage_stats：各已完成阶段的统计快照，供前端状态框渲染。
     """
 
     stage: str
@@ -23,6 +25,9 @@ class ProgressResponse(BaseModel):
     task_status: str  # running | paused | done | failed | idle
     errors: list[str] = Field(default_factory=list)
     error_detail: str | None = None
+    # V2.0.7：阶段统计快照，key 为 extract/translate/embed，value 为统计 dict
+    # 未提取时为空 dict；前端按 key 存在性判断是否渲染该阶段
+    stage_stats: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
 
 class BlockUpdate(BaseModel):
@@ -79,6 +84,7 @@ class BlockResponse(BaseModel):
     embed_bbox: list[float] | None = None  # [x1, y1, x2, y2]，用户拖拽后的新位置
     font_path: str | None = None           # 块级字体路径覆盖
     ocr_fallback: bool = False  # V2.0.4.3：VL/PaddleOCR 空识别回退 manga-ocr 标记
+    review_flag: str | None = None  # V2.1.9：AI 校正标记
 
 
 class TaskStatusResponse(BaseModel):
@@ -156,16 +162,38 @@ class PipelineConfig(BaseModel):
     # V1.18.6：grid_fill 后端配置（V1.19.3：哨兵值 1=自动检测，>1 手动指定）
     grid_fill_period: int = 1
     grid_fill_interval_ratio: float = 1.0
+    # V2.3.5：SD inpainting 后端配置（仅 sd_inpainting 后端生效）
+    sd_num_steps: int = 6
+    sd_guidance_scale: float = 1.5
+    sd_prompt: str = "anime background, clean, no text, seamless texture"
+    # V2.3.6：文字类型双后端路由 + SD denoise（仅 sd_inpainting 后端生效）
+    dialogue_inpainter: str = "dominant_fill"
+    sfx_inpainter: str = ""
+    text_type_override: str = "auto"
+    sd_denoise: float = 0.6
     # V1.19.0
     ocr_use_mask: bool = True
     ocr_mask_dilate: int = 5
+    # V2.1.7.3：PaddleOCR 推理设备
+    paddle_device: str = "auto"
     translation_think_mode: bool = False
     translation_timeout: int = 2
     # V2.0.3：OCR 后端选择透传（首次 extract 路径需要）
     # 缺省 None 表示用 AppConfig.ocr_backend，避免前端不传时回退到 manga_ocr
     ocr_backend: str | None = None
-    # V2.0.4.3：bbox 重叠抑制包含阈值（透传给 Detector）
-    bbox_contain_threshold: float = 0.8
+    # V2.2.2：倾斜文本检测
+    enable_skew_detection: bool | None = None
+    skew_angle_threshold: float | None = None
+    # V2.2.3：bbox 重叠合并阈值（透传给 Detector，原 V2.0.4.3 抑制策略已改为并集合并）
+    bbox_contain_threshold: float = 0.5
+    # V2.0.4.3：VL/PaddleOCR 后端 bbox 扩边比例（透传给 extract）
+    vl_expand_ratio: float = 0.1
+    # V2.1.13：图像优化器配置透传（与 AppConfig 字段同名同类型）
+    optimizer: str | None = None
+    optimizer_tools_dir: str | None = None
+    jpeg_quality: int | None = None
+    webp_quality: int | None = None
+    png_lossy_quality: str | None = None
 
 
 class StartRequest(PipelineConfig):
@@ -283,11 +311,31 @@ class ConfigResponse(BaseModel):
     # V1.18.6：grid_fill 后端配置
     grid_fill_period: int = 0
     grid_fill_interval_ratio: float = 1.0
+    # V2.3.5：SD inpainting 后端配置
+    sd_num_steps: int = 6
+    sd_guidance_scale: float = 1.5
+    sd_prompt: str = "anime background, clean, no text, seamless texture"
+    # V2.3.6：文字类型双后端路由 + SD denoise
+    dialogue_inpainter: str = "dominant_fill"
+    sfx_inpainter: str = ""
+    text_type_override: str = "auto"
+    sd_denoise: float = 0.6
+    # V2.3.8.6：SD 蒙版膨胀系数（推理蒙版与贴回蒙版统一使用）
+    sd_mask_dilate_mode: str = "ratio"
+    sd_mask_dilate_ratio: float = 0.015
+    sd_mask_dilate_px: int = 27
+    # V2.3.9：SD 修复色块检测与重修复
+    sd_color_block_detect: bool = True
+    sd_color_block_guidances: list[float] = [1.1, 1.5, 1.9]
+    sd_color_block_denoises: list[float] = [0.6, 0.8, 1.0]
+    sd_color_block_grad_threshold: float = 10.0
+    sd_color_block_area_ratio: float = 0.7
+    sd_color_block_min_side: int = 32
     # V1.17.10：是否保留无字版中间产物
     keep_clean_image: bool = False
     # V1.1：导出命名配置，默认值与 AppConfig 保持一致
     export_prefix: str = ""
-    export_suffix: str = " (lkj机翻)"
+    export_suffix: str = " [klj机翻]"
     # V1.1.5：多翻译后端配置（Task 5）
     translator_backend: str = "ollama"
     api_key: str = ""
@@ -296,12 +344,28 @@ class ConfigResponse(BaseModel):
     # V1.19.0
     ocr_use_mask: bool = True
     ocr_mask_dilate: int = 5
+    # V2.1.7.3：PaddleOCR 推理设备
+    paddle_device: str = "auto"
     translation_think_mode: bool = False
     translation_timeout: int = 2
     # V1.19.4：OCR 后端选择
     ocr_backend: str = "manga_ocr"
-    # V2.0.4.3：bbox 重叠抑制包含阈值
-    bbox_contain_threshold: float = 0.8
+    # V2.2.2：倾斜文本检测
+    enable_skew_detection: bool = True
+    skew_angle_threshold: float = 5.0
+    # V2.2.3：bbox 重叠合并阈值（原 V2.0.4.3 抑制策略已改为并集合并）
+    bbox_contain_threshold: float = 0.5
+    # V2.0.4.3：VL/PaddleOCR 后端 bbox 扩边比例
+    vl_expand_ratio: float = 0.1
+    # V2.0.4.4：Qwen3-VL OCR 后端使用的 Ollama 模型名
+    # V2.0.4.5：默认改为空，由 ocr_backend（qwen3_vl_4b / qwen3_vl_8b）自动绑定默认模型
+    qwen_vl_model: str = ""
+    # V2.3.0：VL OCR 后端双模式配置
+    vl_backend: str = "ollama"
+    vl_ollama_url: str = "http://localhost:11434"
+    vl_api_key: str = ""
+    vl_api_base_url: str = ""
+    vl_api_model: str = ""
 
     # V1.19.2：摘要预算可调参数
     summary_budget_ratio: float = 0.05
@@ -317,6 +381,32 @@ class ConfigResponse(BaseModel):
     lama_bbox_merge_threshold: int = 720
     lama_bbox_sum_threshold: int = 1400
     topaz_exe_path: str = ""
+    # V2.1.0：LLM 翻译预设参数
+    llm_system_prompt: str = "你是一位专业的日文漫画翻译，擅长将日文对白翻译为简体中文。"
+    llm_user_prompt_template: str = "将下列日文对白翻译为简体中文。\n\n要求：\n- 保持角色语气与情感\n- 译文简洁，适合漫画气泡（避免冗长）\n- 考虑上下文连贯性\n- 严格输出 JSON 数组，每项 {{\"id\": \"<原id>\", \"translation\": \"<译文>\"}}\n- JSON 中的引号必须使用 ASCII 标准双引号 (\")，禁止使用中文引号\n- 不要输出 JSON 以外的任何内容\n\n{context_section}待翻译文本：\n{payload}"
+    llm_temperature: float = 0.3
+    llm_top_p: float = 0.9
+    llm_top_k: int = 40
+    llm_repeat_penalty: float = 1.1
+    llm_seed: int = 0
+    # V2.1.0：LLM 摘要预设参数
+    llm_summary_system_prompt: str = "你是漫画剧情摘要助手。"
+    llm_summary_temperature: float = 0.5
+    # V2.1.0：VL OCR 预设参数
+    vl_recognize_prompt: str = "识别图中文字，保持原文不翻译。仅输出文字，多行用换行分隔，无文字输出空行。"
+    vl_temperature: float = 0.0
+    vl_num_predict: int = 512
+    vl_repeat_penalty: float = 1.3
+    # V2.1.2：字体白边开关（前端用，对应 embed_stroke_width > 0）
+    embed_stroke_enabled: bool = False
+    # V2.1.4：批量执行项目并发数（1-3）
+    task_max_workers: int = 1
+    # V2.1.13：图像优化器配置（与 AppConfig 字段同名同类型）
+    optimizer: str = "lossless"
+    optimizer_tools_dir: str = ""
+    jpeg_quality: int = 100
+    webp_quality: int = 100
+    png_lossy_quality: str = "90-99"
     # V1.17.5: 配置保存时的预检警告（如 CUDA 不可用）
     warning: str | None = None
 
@@ -341,6 +431,26 @@ class ConfigUpdate(BaseModel):
     # V1.18.6：grid_fill 后端配置，None 表示不更新
     grid_fill_period: int | None = None
     grid_fill_interval_ratio: float | None = None
+    # V2.3.5：SD inpainting 后端配置，None 表示不更新
+    sd_num_steps: int | None = None
+    sd_guidance_scale: float | None = None
+    sd_prompt: str | None = None
+    # V2.3.6：文字类型双后端路由 + SD denoise，None 表示不更新
+    dialogue_inpainter: str | None = None
+    sfx_inpainter: str | None = None
+    text_type_override: str | None = None
+    sd_denoise: float | None = None
+    # V2.3.8.6：SD 蒙版膨胀系数（推理蒙版与贴回蒙版统一使用），None 表示不更新
+    sd_mask_dilate_mode: str | None = None
+    sd_mask_dilate_ratio: float | None = None
+    sd_mask_dilate_px: int | None = None
+    # V2.3.9：SD 修复色块检测与重修复，None 表示不更新
+    sd_color_block_detect: bool | None = None
+    sd_color_block_guidances: list[float] | None = None
+    sd_color_block_denoises: list[float] | None = None
+    sd_color_block_grad_threshold: float | None = None
+    sd_color_block_area_ratio: float | None = None
+    sd_color_block_min_side: int | None = None
     # V1.17.10：是否保留无字版中间产物，None 表示不更新
     keep_clean_image: bool | None = None
     # V1.1：导出命名配置，None 表示不更新该字段
@@ -354,12 +464,27 @@ class ConfigUpdate(BaseModel):
     # V1.19.0
     ocr_use_mask: bool | None = None
     ocr_mask_dilate: int | None = None
+    # V2.1.7.3：PaddleOCR 推理设备
+    paddle_device: str | None = None
     translation_think_mode: bool | None = None
     translation_timeout: int | None = None
     # V1.19.4：OCR 后端选择，None 表示不更新
     ocr_backend: str | None = None
+    # V2.2.2：倾斜文本检测，None 表示不更新
+    enable_skew_detection: bool | None = None
+    skew_angle_threshold: float | None = None
     # V2.0.4.3：bbox 重叠抑制包含阈值，None 表示不更新
     bbox_contain_threshold: float | None = None
+    # V2.0.4.3：VL/PaddleOCR 后端 bbox 扩边比例，None 表示不更新
+    vl_expand_ratio: float | None = None
+    # V2.0.4.4：Qwen3-VL OCR 后端使用的 Ollama 模型名，None 表示不更新
+    qwen_vl_model: str | None = None
+    # V2.3.0：VL OCR 后端双模式配置，None 表示不更新
+    vl_backend: str | None = None
+    vl_ollama_url: str | None = None
+    vl_api_key: str | None = None
+    vl_api_base_url: str | None = None
+    vl_api_model: str | None = None
     # V1.19.2：摘要预算可调参数，None 表示不更新
     summary_budget_ratio: float | None = None
     summary_budget_min: int | None = None
@@ -374,6 +499,32 @@ class ConfigUpdate(BaseModel):
     lama_bbox_merge_threshold: int | None = None
     lama_bbox_sum_threshold: int | None = None
     topaz_exe_path: str | None = None
+    # V2.1.0：LLM 翻译预设参数（可选更新）
+    llm_system_prompt: str | None = None
+    llm_user_prompt_template: str | None = None
+    llm_temperature: float | None = None
+    llm_top_p: float | None = None
+    llm_top_k: int | None = None
+    llm_repeat_penalty: float | None = None
+    llm_seed: int | None = None
+    # V2.1.0：LLM 摘要预设参数（可选更新）
+    llm_summary_system_prompt: str | None = None
+    llm_summary_temperature: float | None = None
+    # V2.1.0：VL OCR 预设参数（可选更新）
+    vl_recognize_prompt: str | None = None
+    vl_temperature: float | None = None
+    vl_num_predict: int | None = None
+    vl_repeat_penalty: float | None = None
+    # V2.1.2：字体白边开关，None 表示不更新
+    embed_stroke_enabled: bool | None = None
+    # V2.1.4：批量执行项目并发数（1-3），None 表示不更新
+    task_max_workers: int | None = None
+    # V2.1.13：图像优化器配置，None 表示不更新
+    optimizer: str | None = None
+    optimizer_tools_dir: str | None = None
+    jpeg_quality: int | None = None
+    webp_quality: int | None = None
+    png_lossy_quality: str | None = None
 
 
 class OllamaTestRequest(BaseModel):
@@ -441,6 +592,24 @@ class TranslationBackendTestResponse(BaseModel):
     error: str | None = None
 
 
+class VLBackendTestRequest(BaseModel):
+    """VL OCR 后端连通性测试请求体（V2.3.0）。"""
+
+    backend: str = "ollama"  # ollama | api
+    ollama_url: str | None = None  # ollama 模式用
+    api_key: str | None = None  # api 模式用
+    api_base_url: str | None = None
+    api_model: str | None = None
+
+
+class VLBackendTestResponse(BaseModel):
+    """VL OCR 后端连通性测试响应体（V2.3.0）。"""
+
+    ok: bool
+    models: list[str] = []  # ollama 模式返回可用模型列表
+    error: str | None = None
+
+
 class FontTestRequest(BaseModel):
     """字体文件测试请求体。"""
 
@@ -455,6 +624,14 @@ class FontTestResponse(BaseModel):
     error: str | None = None
 
 
+class FontListResponse(BaseModel):
+    """V2.1.2：可用字体列表响应体。"""
+
+    fonts: list[str]  # 字体文件名列表
+    default: str = ""  # 当前默认字体名
+    display_names: dict[str, str] = {}  # 文件名 → 中文显示名映射
+
+
 class CudaCheckResponse(BaseModel):
     """V1.17.6：CUDA 环境诊断响应体。
 
@@ -463,7 +640,8 @@ class CudaCheckResponse(BaseModel):
     的环境不一致问题（通常是 Web 服务使用了不同的 Python 环境）。
 
     V2.0.3：新增 paddle 字段，检测 paddlepaddle-gpu 是否可用。
-    paddleocr_vl 后端依赖 paddlepaddle-gpu，独立于 onnxruntime（LaMa inpainting 用）。
+    paddleocr_vl_manga 后端依赖 paddlepaddle-gpu，独立于 onnxruntime（LaMa inpainting 用）。
+    V2.0.4.5：paddleocr_vl 已移除（与 paddleocr_vl_manga 重复），仅保留 manga 变体。
     """
 
     python_path: str
@@ -473,7 +651,7 @@ class CudaCheckResponse(BaseModel):
     torch_cuda_available: bool | None = None
     gpu_name: str | None = None
     error: str | None = None
-    # V2.0.3：paddlepaddle-gpu 检测（paddleocr_vl 后端依赖）
+    # V2.0.3：paddlepaddle-gpu 检测（paddleocr_vl_manga 后端依赖）
     paddle_version: str | None = None
     paddle_cuda_available: bool | None = None
     paddle_device_count: int | None = None
@@ -565,11 +743,14 @@ class LeafBatchStatus(BaseModel):
     status 取值与 TaskManager.TaskStatus.status 对齐（除 idle）：
     pending（排队中）/ running（执行中）/ done（成功）/ failed（失败）/ cancelled（已取消）。
     failed 时 error 携带异常摘要，供前端展示失败原因。
+
+    V2.1.4：新增 current_stage 字段，标识当前正在执行的阶段（extract/translate/embed）。
     """
 
     leaf: str
     status: str = "pending"
     error: str | None = None
+    current_stage: str = ""
 
 
 class BatchStatus(BaseModel):
@@ -578,6 +759,12 @@ class BatchStatus(BaseModel):
     done/failed/running/pending 之和应等于 total（取消的 leaf 计入 failed，
     与 LeafBatchStatus.status=cancelled 对应），便于前端直接展示「N/M 完成」。
     leaf_statuses 以 leaf 路径为键，便于前端按目录树位置渲染子状态。
+
+    V2.1.4：新增 current_stage / finished 字段，适配阶段串行模型。
+    - current_stage：标识当前执行阶段（extract/translate/embed），阶段间切换时更新
+    - finished：调度线程是否已结束（正常完成或取消后终止）。
+      由于阶段串行模型在每阶段开始时重置 done/failed 计数器，
+      前端不能仅靠 done+failed==total 判断完成，需结合 finished 字段。
     """
 
     batch_id: str
@@ -587,6 +774,8 @@ class BatchStatus(BaseModel):
     running: int = 0
     pending: int = 0
     leaf_statuses: dict[str, LeafBatchStatus] = Field(default_factory=dict)
+    current_stage: str = ""
+    finished: bool = False
 
 
 # ---- V1.1：单张/全部重提取（Task 12）----
@@ -694,3 +883,35 @@ class ReferenceProjectUpdate(BaseModel):
     """
 
     leaf: str | None = None
+
+
+# ---- V2.1.10：字体颜色过滤 ----
+
+class BlockColorResponse(BaseModel):
+    """V2.1.10：单块字体颜色提取响应。"""
+
+    block_id: str
+    color: list[int]  # [R, G, B]，0-255
+    color_hex: str  # "#RRGGBB" 格式
+
+
+class MatchColorRequest(BaseModel):
+    """V2.1.10：按颜色匹配块请求体。"""
+
+    block_id: str  # 基准块 ID
+    tolerance: int = 30  # RGB 欧氏距离容差，默认 30
+
+
+class MatchColorResponse(BaseModel):
+    """V2.1.10：按颜色匹配块响应。"""
+
+    matching_block_ids: list[str]
+    color: list[int]  # 基准颜色 [R, G, B]
+    color_hex: str
+    count: int
+
+
+class BatchBlockDeleteRequest(BaseModel):
+    """V2.1.10：批量删除块请求体。"""
+
+    block_ids: list[str]

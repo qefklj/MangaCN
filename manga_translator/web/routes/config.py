@@ -44,14 +44,15 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request
 from PIL import ImageFont
 
-from ...config import BACKEND_OPTIONS, load_config, resolve_font_path, save_config
+from ...config import AppConfig, BACKEND_OPTIONS, OPTIMIZER_OPTIONS, load_config, resolve_font_path, save_config
 from ...core.api_translator import OpenAICompatibleTranslator
-from .fs import _normalize_path_for_wsl
+from ._shared import _normalize_path_for_wsl
+from ...core.qwen_vl_ocr import OpenAICompatibleVLOCR  # V2.3.0：VL OCR API 模式
 from ...core.translator import (
     OllamaTranslator,
     create_translator,
 )
-from ...exceptions import ConfigError, TranslationError
+from ...exceptions import ConfigError, OCRError, TranslationError
 from ...pipeline.utils import discover_leaf_folders
 from ..schemas import (
     ConfigResponse,
@@ -59,6 +60,7 @@ from ..schemas import (
     CudaCheckResponse,
     ExportConfig,
     ExportConfigUpdate,
+    FontListResponse,
     FontTestRequest,
     FontTestResponse,
     OllamaModelsResponse,
@@ -73,6 +75,8 @@ from ..schemas import (
     TranslationBackendConfigUpdate,
     TranslationBackendTestRequest,
     TranslationBackendTestResponse,
+    VLBackendTestRequest,  # V2.3.0
+    VLBackendTestResponse,  # V2.3.0
 )
 
 router = APIRouter(prefix="/api", tags=["config"])
@@ -82,6 +86,9 @@ router = APIRouter(prefix="/api", tags=["config"])
 _FIELD_MAP: dict[str, str] = {
     "model": "ollama_model",
 }
+
+# V2.3.0：VL OCR 后端可选值
+VL_BACKEND_OPTIONS = {"ollama", "api"}
 
 # web_roots 最大长度由 AppConfig.max_web_roots 控制（默认 20），
 # add_root 端点在 L251 引用 cfg.max_web_roots 截断尾部。
@@ -125,8 +132,21 @@ def _config_to_response(cfg) -> ConfigResponse:
         translation_timeout=cfg.translation_timeout,
         # V1.19.4：OCR 后端选择
         ocr_backend=cfg.ocr_backend,
+        # V2.2.2：倾斜文本检测
+        enable_skew_detection=cfg.enable_skew_detection,
+        skew_angle_threshold=cfg.skew_angle_threshold,
         # V2.0.4.3：bbox 重叠抑制包含阈值
         bbox_contain_threshold=cfg.bbox_contain_threshold,
+        # V2.0.4.3：VL/PaddleOCR 后端 bbox 扩边比例
+        vl_expand_ratio=cfg.vl_expand_ratio,
+        # V2.0.4.4：Qwen3-VL OCR 后端使用的 Ollama 模型名
+        qwen_vl_model=cfg.qwen_vl_model,
+        # V2.3.0：VL OCR 后端双模式配置
+        vl_backend=cfg.vl_backend,
+        vl_ollama_url=cfg.vl_ollama_url,
+        vl_api_key=cfg.vl_api_key,
+        vl_api_base_url=cfg.vl_api_base_url,
+        vl_api_model=cfg.vl_api_model,
         # V1.19.2：摘要预算可调参数
         summary_budget_ratio=cfg.summary_budget_ratio,
         summary_budget_min=cfg.summary_budget_min,
@@ -141,6 +161,52 @@ def _config_to_response(cfg) -> ConfigResponse:
         lama_bbox_merge_threshold=cfg.lama_bbox_merge_threshold,
         lama_bbox_sum_threshold=cfg.lama_bbox_sum_threshold,
         topaz_exe_path=cfg.topaz_exe_path,
+        # V2.1.0：LLM 翻译预设参数
+        llm_system_prompt=cfg.llm_system_prompt,
+        llm_user_prompt_template=cfg.llm_user_prompt_template,
+        llm_temperature=cfg.llm_temperature,
+        llm_top_p=cfg.llm_top_p,
+        llm_top_k=cfg.llm_top_k,
+        llm_repeat_penalty=cfg.llm_repeat_penalty,
+        llm_seed=cfg.llm_seed,
+        # V2.1.0：LLM 摘要预设参数
+        llm_summary_system_prompt=cfg.llm_summary_system_prompt,
+        llm_summary_temperature=cfg.llm_summary_temperature,
+        # V2.1.0：VL OCR 预设参数
+        vl_recognize_prompt=cfg.vl_recognize_prompt,
+        vl_temperature=cfg.vl_temperature,
+        vl_num_predict=cfg.vl_num_predict,
+        vl_repeat_penalty=cfg.vl_repeat_penalty,
+        # V2.1.2：字体白边开关
+        embed_stroke_enabled=cfg.embed_stroke_width > 0,
+        # V2.1.4：批量执行项目并发数
+        task_max_workers=cfg.task_max_workers,
+        # V2.3.5：SD inpainting 后端配置
+        sd_num_steps=cfg.sd_num_steps,
+        sd_guidance_scale=cfg.sd_guidance_scale,
+        sd_prompt=cfg.sd_prompt,
+        # V2.3.6：文字类型双后端路由 + SD denoise
+        dialogue_inpainter=cfg.dialogue_inpainter,
+        sfx_inpainter=cfg.sfx_inpainter,
+        text_type_override=cfg.text_type_override,
+        sd_denoise=cfg.sd_denoise,
+        # V2.3.8.6：SD 蒙版膨胀系数（推理蒙版与贴回蒙版统一使用）
+        sd_mask_dilate_mode=cfg.sd_mask_dilate_mode,
+        sd_mask_dilate_ratio=cfg.sd_mask_dilate_ratio,
+        sd_mask_dilate_px=cfg.sd_mask_dilate_px,
+        # V2.3.9：SD 修复色块检测与重修复
+        sd_color_block_detect=cfg.sd_color_block_detect,
+        sd_color_block_guidances=cfg.sd_color_block_guidances,
+        sd_color_block_denoises=cfg.sd_color_block_denoises,
+        sd_color_block_grad_threshold=cfg.sd_color_block_grad_threshold,
+        sd_color_block_area_ratio=cfg.sd_color_block_area_ratio,
+        sd_color_block_min_side=cfg.sd_color_block_min_side,
+        # V2.1.13：图像优化器配置透传
+        optimizer=cfg.optimizer,
+        optimizer_tools_dir=cfg.optimizer_tools_dir,
+        jpeg_quality=cfg.jpeg_quality,
+        webp_quality=cfg.webp_quality,
+        png_lossy_quality=cfg.png_lossy_quality,
     )
 
 
@@ -379,6 +445,17 @@ def get_config() -> ConfigResponse:
     return _config_to_response(cfg)
 
 
+@router.get("/config/defaults", response_model=ConfigResponse)
+def get_config_defaults() -> ConfigResponse:
+    """V2.1.0：返回 LLM 和 VL 预设的默认值。
+
+    前端 LLM/VL 设置页的「重置为默认值」按钮调用此端点，
+    获取各个预设参数的出厂默认值，用于局部重置。
+    """
+    default_cfg = AppConfig()
+    return _config_to_response(default_cfg)
+
+
 @router.patch("/config", response_model=ConfigResponse)
 def update_config(payload: ConfigUpdate) -> ConfigResponse:
     """增量更新应用配置。
@@ -396,6 +473,36 @@ def update_config(payload: ConfigUpdate) -> ConfigResponse:
             status_code=400,
             detail=f"不支持的翻译后端: {data['translator_backend']}",
         )
+
+    # V2.3.0：校验 vl_backend 合法性
+    if "vl_backend" in data and data["vl_backend"] not in VL_BACKEND_OPTIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"不支持的 VL 后端: {data['vl_backend']}，可选: {list(VL_BACKEND_OPTIONS)}",
+        )
+
+    # V2.1.13：校验 optimizer 合法性
+    if "optimizer" in data and data["optimizer"] not in OPTIMIZER_OPTIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"不支持的优化模式: {data['optimizer']}，可选: {list(OPTIMIZER_OPTIONS)}",
+        )
+
+    # V2.1.13：校验 jpeg_quality / webp_quality 范围（1-100）
+    if "jpeg_quality" in data:
+        jpeg_q = data["jpeg_quality"]
+        if not (1 <= jpeg_q <= 100):
+            raise HTTPException(
+                status_code=400,
+                detail=f"jpeg_quality 必须在 [1, 100] 之间，当前: {jpeg_q}",
+            )
+    if "webp_quality" in data:
+        webp_q = data["webp_quality"]
+        if not (1 <= webp_q <= 100):
+            raise HTTPException(
+                status_code=400,
+                detail=f"webp_quality 必须在 [1, 100] 之间，当前: {webp_q}",
+            )
 
     # V1.19.2：校验摘要预算参数，超限直接返回 400 不持久化
     # 校验顺序：先各自范围，再 min <= max 关系
@@ -442,6 +549,57 @@ def update_config(payload: ConfigUpdate) -> ConfigResponse:
                 detail=(
                     f"chunk_strategy 必须是 'by_image' 或 'by_block'，当前: {strategy}"
                 ),
+            )
+
+    # V2.1.2：embed_stroke_enabled 是虚拟字段，映射到 embed_stroke_width
+    if "embed_stroke_enabled" in data:
+        if data.pop("embed_stroke_enabled"):
+            cfg.embed_stroke_width = 2  # 启用白边，默认 2px
+        else:
+            cfg.embed_stroke_width = 0  # 禁用白边
+
+    # V2.1.4：校验 task_max_workers 范围（1-3）
+    if "task_max_workers" in data:
+        workers = data["task_max_workers"]
+        if not (1 <= workers <= 3):
+            raise HTTPException(
+                status_code=400,
+                detail=f"task_max_workers 必须在 [1, 3] 之间，当前: {workers}",
+            )
+
+    # V2.2.2：校验倾斜角度阈值范围
+    if "skew_angle_threshold" in data:
+        try:
+            v = float(data["skew_angle_threshold"])
+        except (TypeError, ValueError):
+            raise HTTPException(
+                status_code=400,
+                detail="skew_angle_threshold 必须是数字",
+            )
+        if not (0.0 <= v <= 45.0):
+            raise HTTPException(
+                status_code=400,
+                detail=f"skew_angle_threshold 超出范围 [0.0, 45.0]: {v}",
+            )
+
+    # V2.3.6：校验 text_type_override 白名单
+    if "text_type_override" in data:
+        if data["text_type_override"] not in ("auto", "dialogue", "sfx"):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"text_type_override 必须是 'auto' / 'dialogue' / 'sfx'，"
+                    f"当前: {data['text_type_override']}"
+                ),
+            )
+
+    # V2.3.7：校验 sd_denoise 范围（0.1-2.0，默认 0.6，>1.0 等同完全重绘）
+    if "sd_denoise" in data:
+        denoise = data["sd_denoise"]
+        if not (0.1 <= denoise <= 2.0):
+            raise HTTPException(
+                status_code=400,
+                detail=f"sd_denoise 必须在 [0.1, 2.0] 之间，当前: {denoise}",
             )
 
     for api_field, value in data.items():
@@ -618,6 +776,56 @@ def test_translation_backend(
         return TranslationBackendTestResponse(ok=False, error=f"{type(e).__name__}: {e}")
 
 
+@router.post("/config/vl-backend/test", response_model=VLBackendTestResponse)
+def test_vl_backend(payload: VLBackendTestRequest) -> VLBackendTestResponse:
+    """V2.3.0：测试 VL OCR 后端连通性。
+
+    - ollama：调用 /api/tags 返回模型列表
+    - api：调用 GET /v1/models 验证 Key 与 Base URL
+    """
+    backend = payload.backend
+    if backend not in VL_BACKEND_OPTIONS:
+        return VLBackendTestResponse(
+            ok=False, error=f"不支持的 VL 后端: {backend}"
+        )
+
+    try:
+        if backend == "ollama":
+            url = (payload.ollama_url or "http://localhost:11434").rstrip("/")
+            cfg = load_config()
+            with OllamaTranslator(
+                ollama_url=url, health_check_timeout=cfg.http_timeout
+            ) as translator:
+                models = translator.list_models()
+            return VLBackendTestResponse(ok=True, models=models)
+
+        # OpenAI 兼容 API
+        api_key = payload.api_key or ""
+        if not api_key:
+            return VLBackendTestResponse(ok=False, error="API Key 未配置")
+        api_base_url = payload.api_base_url or ""
+        if not api_base_url:
+            return VLBackendTestResponse(ok=False, error="Base URL 未配置")
+
+        vl_ocr = OpenAICompatibleVLOCR(
+            api_key=api_key,
+            api_base_url=api_base_url,
+            api_model=payload.api_model or "",
+        )
+        try:
+            ok = vl_ocr.health_check()
+        finally:
+            vl_ocr.close()
+
+        if ok:
+            return VLBackendTestResponse(ok=True)
+        return VLBackendTestResponse(
+            ok=False, error="VL API 连接测试失败，请检查 Key、Base URL"
+        )
+    except (httpx.HTTPError, OCRError, ConfigError) as e:
+        return VLBackendTestResponse(ok=False, error=f"{type(e).__name__}: {e}")
+
+
 @router.post("/config/test-font", response_model=FontTestResponse)
 def test_font(payload: FontTestRequest) -> FontTestResponse:
     """测试字体文件可加载性。
@@ -652,6 +860,39 @@ def test_font(payload: FontTestRequest) -> FontTestResponse:
     return FontTestResponse(ok=True, family=family)
 
 
+@router.get("/config/fonts", response_model=FontListResponse)
+def list_fonts() -> FontListResponse:
+    """V2.1.2：返回 .models/fonts/ 目录下的可用字体列表。
+
+    扫描模型缓存目录下的 fonts/ 子目录，列出所有字体文件供前端下拉选择。
+    同时返回当前默认字体名（内置字体文件名）和中文显示名映射。
+    """
+    cfg = load_config()
+    fonts_dir = cfg.effective_models_dir() / "fonts"
+    if not fonts_dir.is_dir():
+        return FontListResponse(fonts=[], default="")
+
+    from ...config import DEFAULT_FONT_NAME
+
+    _FONT_DISPLAY_NAMES: dict[str, str] = {
+        "NotoSansCJKsc-Regular.ttc": "思源黑体",
+        "NotoSansCJKsc-Bold.ttc": "思源黑体 粗体",
+        "NotoSerifCJKsc-Regular.ttc": "思源宋体",
+        "NotoSerifCJKsc-Bold.ttc": "思源宋体 粗体",
+        "LXGWWenKai-Regular.ttf": "霞鹜文楷",
+    }
+
+    fonts = sorted(
+        str(f.name) for f in fonts_dir.iterdir()
+        if f.is_file() and f.suffix.lower() in (".ttf", ".ttc", ".otf")
+    )
+    return FontListResponse(
+        fonts=fonts,
+        default=DEFAULT_FONT_NAME,
+        display_names=_FONT_DISPLAY_NAMES,
+    )
+
+
 @router.get("/config/cuda-check", response_model=CudaCheckResponse)
 def check_cuda() -> CudaCheckResponse:
     """V1.17.6：检测当前 Python 环境的 CUDA 支持状态。
@@ -659,9 +900,10 @@ def check_cuda() -> CudaCheckResponse:
     集中收集 onnxruntime / torch / paddle 的 CUDA 可用性信息，供设置页可视化面板
     诊断「已装 onnxruntime-gpu 但 Web 服务未检测到」的环境不一致问题。
 
-    V2.0.3：新增 paddlepaddle-gpu 检测。paddleocr_vl 后端依赖 paddlepaddle-gpu，
+    V2.0.3：新增 paddlepaddle-gpu 检测。paddleocr_vl_manga 后端依赖 paddlepaddle-gpu，
     独立于 onnxruntime（LaMa inpainting 用）。原代码只检测 onnxruntime/torch，
-    导致用户选 paddleocr_vl 时无法预先诊断 paddle GPU 可用性。
+    导致用户选 paddleocr_vl_manga 时无法预先诊断 paddle GPU 可用性。
+    V2.0.4.5：paddleocr_vl 已移除（与 paddleocr_vl_manga 重复）。
 
     返回字段：
     - python_path：当前解释器路径（用于对比 Web 服务与安装包的环境是否一致）
@@ -696,7 +938,7 @@ def check_cuda() -> CudaCheckResponse:
         # torch 未安装不视为错误（CPU-only 修复后端无需 torch）
         pass
 
-    # V2.0.3：paddlepaddle-gpu 检测（paddleocr_vl 后端依赖）
+    # V2.0.3：paddlepaddle-gpu 检测（paddleocr_vl_manga 后端依赖）
     # 独立于 onnxruntime：onnxruntime 给 LaMa inpainting 用，paddle 给 OCR VLM 用
     try:
         import paddle
