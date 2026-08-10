@@ -343,9 +343,12 @@ class _InpainterWithFallback:
         bbox: BBox,
         mask: np.ndarray | None = None,
         mask_dilate_px: int = 0,
+        color_block_report: list[str] | None = None,  # V2.3.9
     ) -> Image.Image:
         """V2.3.8.2：mask 仅透传给支持它的 sd_inpainting 后端，其余后端忽略。
         V2.3.8.3：mask_dilate_px 同步透传，膨胀统一由设置页控制。
+        V2.3.9：color_block_report 仅透传给 sd_inpainting 后端（其余后端
+        签名不支持该参数，忽略；SolidFill 回退分支同理忽略）。
         """
         if self._fallback is not None:
             return self._fallback.fill(image, bbox)
@@ -353,6 +356,7 @@ class _InpainterWithFallback:
             if self._name == NAME_SD_INPAINTING:
                 return self._wrapped.fill(
                     image, bbox, mask=mask, mask_dilate_px=mask_dilate_px,
+                    color_block_report=color_block_report,
                 )
             return self._wrapped.fill(image, bbox)
         except ModelDownloadError as e:
@@ -370,18 +374,27 @@ class _InpainterWithFallback:
         fill_expand_ratio: float = 0.0,
         mask_paths: list[str | None] | None = None,
         mask_dilate_px: int = 0,
+        color_block_report: list[str] | None = None,  # V2.3.9
+        report_ids: list[str] | None = None,          # V2.3.9
     ) -> Image.Image:
         """V1.17.10：整图修复委托方法，与 fill 保持一致的回退逻辑。
 
         V1.18.6：透传 fill_expand_ratio 给被包装后端。
         V1.19.0：透传 mask_paths 给被包装后端。
         V2.1.0.4：透传 mask_dilate_px 给被包装后端。
+        V2.3.9：color_block_report / report_ids 仅透传给 sd_inpainting 后端
+        （其余后端签名不支持，忽略；SolidFill 回退分支同理忽略）。
         """
         if self._fallback is not None:
             return self._fallback.fill_many(
                 image, bboxes, fill_expand_ratio, mask_paths, mask_dilate_px,
             )
         try:
+            if self._name == NAME_SD_INPAINTING:
+                return self._wrapped.fill_many(
+                    image, bboxes, fill_expand_ratio, mask_paths, mask_dilate_px,
+                    color_block_report=color_block_report, report_ids=report_ids,
+                )
             return self._wrapped.fill_many(
                 image, bboxes, fill_expand_ratio, mask_paths, mask_dilate_px,
             )

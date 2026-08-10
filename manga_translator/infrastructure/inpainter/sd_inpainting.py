@@ -45,6 +45,7 @@ from .base import (
     InpainterMixin,
     clamp_bbox,
 )
+from .color_block_detector import detect_color_block
 
 logger = logging.getLogger(__name__)
 
@@ -191,6 +192,8 @@ class SDInpaintingInpainter(InpainterMixin):
         bbox: BBox,
         mask: np.ndarray | None = None,
         mask_dilate_px: int = 0,
+        color_block_report: list[str] | None = None,  # V2.3.9
+        report_id: str | None = None,                  # V2.3.9
     ) -> Image.Image:
         """对 image 中 bbox 区域执行修复，返回新图像。
 
@@ -201,11 +204,18 @@ class SDInpaintingInpainter(InpainterMixin):
         给 SD 生成锚点，避免蒙版仅覆盖笔画时生成灰色。mask 缺失时回退
         bbox 矩形（无 mask 信息可用）。
 
+        V2.3.9：色块检测 + 重修复闭环。启用 color_block_detect 时，
+        推理结果经 detect_color_block 检测（检测区域 = 贴回 mask 区域），
+        检出含色块则按 guidance×denoise 序列重修复（_repair_with_retry）；
+        9 组全失败回退首结果并追加 report_id 到 color_block_report。
+
         Args:
             image: 原图（RGB）
             bbox: (x1, y1, x2, y2) 待修复区域
             mask: 原图同尺寸文字 mask（uint8 0/255），None 时回退 bbox 矩形
             mask_dilate_px: 保留参数（SD 膨胀由构造参数控制，此处忽略）
+            color_block_report: 色块状态回传列表（含色块时追加 report_id）
+            report_id: 块编号（如 "002_004"）
         """
         img = image.convert("RGB").copy()
         w, h = img.size
@@ -231,9 +241,28 @@ class SDInpaintingInpainter(InpainterMixin):
         mask_padded_arr = (mask_padded_arr > 127).astype(np.uint8) * 255
         mask_padded = Image.fromarray(mask_padded_arr, "L")
 
-        result_arr = self._run_inference(img_padded, mask_padded)
-        inpainted = Image.fromarray(result_arr, "RGB")
-        restored = restore_from_pad(inpainted, pad_info)
+        # V2.3.9：色块检测 + 重修复闭环（仅 SD 后端启用检测时）
+        if self._color_block_detect:
+            def _infer(g: float, d: float) -> Image.Image:
+                arr = self._run_inference(img_padded, mask_padded, strength=d, guidance_scale=g)
+                return restore_from_pad(Image.fromarray(arr, "RGB"), pad_info)
+
+            def _detect(restored_img: Image.Image) -> bool:
+                arr = np.array(restored_img, dtype=np.uint8)
+                return detect_color_block(
+                    arr, paste_mask_np,
+                    grad_threshold=self._color_block_grad_threshold,
+                    area_ratio=self._color_block_area_ratio,
+                    min_side=self._color_block_min_side,
+                )
+
+            restored, _passed = self._repair_with_retry(
+                _infer, _detect, color_block_report, report_id,
+            )
+        else:
+            result_arr = self._run_inference(img_padded, mask_padded)
+            inpainted = Image.fromarray(result_arr, "RGB")
+            restored = restore_from_pad(inpainted, pad_info)
 
         # 按 bbox+扩边矩形羽化贴回
         restored_arr = np.array(restored, dtype=np.uint8)
@@ -256,12 +285,18 @@ class SDInpaintingInpainter(InpainterMixin):
         fill_expand_ratio: float = 0.0,
         mask_paths: list[str | None] | None = None,
         mask_dilate_px: int = 0,
+        color_block_report: list[str] | None = None,  # V2.3.9
+        report_ids: list[str] | None = None,          # V2.3.9
     ) -> Image.Image:
         """修复 image 中多个 bbox 区域（V2.3.5.4：独立 SD 管线）。
 
         小图（总像素 ≤ large_image_threshold）：整图单次推理（合并 mask），
         利用已有 mask_paths 机制精确贴回。
         大图：Qwen 风格 canvas 级预处理管线。
+
+        color_block_report / report_ids: V2.3.9 色块状态回传。
+            report_ids 与传入 bboxes 下标对应；内部 clean_bboxes 保持
+            相对顺序（仅 clamp 并过滤过小 bbox），透传按 cleaned 下标对齐。
         """
         img = image.convert("RGB").copy()
         if not bboxes:
@@ -307,6 +342,7 @@ class SDInpaintingInpainter(InpainterMixin):
             )
             return self._fill_single_full_image(
                 img, cleaned, fill_expand_ratio, bbox_to_mask, mask_dilate_px,
+                color_block_report=color_block_report, report_ids=report_ids,
             )
 
         logger.info(
@@ -316,6 +352,7 @@ class SDInpaintingInpainter(InpainterMixin):
         # 大图：Qwen canvas 管线
         return self._fill_sd_pipeline(
             img, cleaned, bbox_to_mask, mask_dilate_px=mask_dilate_px,
+            color_block_report=color_block_report, report_ids=report_ids,
         )
 
     def _fill_single_full_image(
@@ -325,12 +362,15 @@ class SDInpaintingInpainter(InpainterMixin):
         fill_expand_ratio: float,
         bbox_to_mask: dict[BBox, str | None],
         mask_dilate_px: int,
+        color_block_report: list[str] | None = None,  # V2.3.9
+        report_ids: list[str] | None = None,          # V2.3.9
     ) -> Image.Image:
         """小图优化：整图单次推理，合并所有文字 mask（+ SD 膨胀）后贴回。
 
         与 LargeImageMixin._fill_full_image 逻辑一致，
         但使用 canvas 风格的蒙版构建。
         V2.3.8.6：推理蒙版与贴回蒙版统一 = 文字 mask + SD 膨胀系数。
+        V2.3.9：色块检测 + 重修复闭环（检测区域 = 整图累加 mask）。
         """
         w, h = img.size
 
@@ -365,9 +405,31 @@ class SDInpaintingInpainter(InpainterMixin):
         mask_padded_arr = (mask_padded_arr > 127).astype(np.uint8) * 255
         infer_mask_padded = Image.fromarray(mask_padded_arr, "L")
 
-        result_arr = self._run_inference(img_padded, infer_mask_padded)
-        inpainted = Image.fromarray(result_arr, "RGB")
-        restored = restore_from_pad(inpainted, pad_info)
+        # V2.3.9：色块检测 + 重修复闭环（小图整图路径）
+        restored = None  # type: Image.Image | None
+        if self._color_block_detect:
+            def _infer(g: float, d: float) -> Image.Image:
+                arr = self._run_inference(
+                    img_padded, infer_mask_padded, strength=d, guidance_scale=g,
+                )
+                return restore_from_pad(Image.fromarray(arr, "RGB"), pad_info)
+
+            def _detect(restored_img: Image.Image) -> bool:
+                return detect_color_block(
+                    np.array(restored_img, dtype=np.uint8), infer_mask_np,
+                    grad_threshold=self._color_block_grad_threshold,
+                    area_ratio=self._color_block_area_ratio,
+                    min_side=self._color_block_min_side,
+                )
+
+            _group_report_id = report_ids[0] if report_ids else None
+            restored, _passed = self._repair_with_retry(
+                _infer, _detect, color_block_report, _group_report_id,
+            )
+        if restored is None:
+            result_arr = self._run_inference(img_padded, infer_mask_padded)
+            inpainted = Image.fromarray(result_arr, "RGB")
+            restored = restore_from_pad(inpainted, pad_info)
 
         # V2.3.8.6：贴回 = bbox+扩边矩形 + 羽化
         paste_mask = accumulated.copy()
@@ -407,6 +469,8 @@ class SDInpaintingInpainter(InpainterMixin):
         bboxes: list[BBox],
         bbox_to_mask: dict[BBox, str | None],
         mask_dilate_px: int = 0,
+        color_block_report: list[str] | None = None,  # V2.3.9
+        report_ids: list[str] | None = None,          # V2.3.9
     ) -> Image.Image:
         """Qwen 风格 canvas 级预处理管线。
 
@@ -420,6 +484,8 @@ class SDInpaintingInpainter(InpainterMixin):
 
         mask_dilate_px: 设置页"Mask 膨胀像素"（V2.3.8.4 透传），
             唯一膨胀来源（固定像素），代码不做任何比例膨胀。
+        color_block_report / report_ids: V2.3.9 色块状态回传。
+            report_ids 与 bboxes 下标对应；group 的色块归因到组内首个 bbox。
         """
         w, h = img.size
         result = img.copy()
@@ -454,18 +520,75 @@ class SDInpaintingInpainter(InpainterMixin):
                     mask_dilate_px=sd_dilate,
                 )
 
+            # V2.3.9：group 色块归因到组内首个 bbox 的 report_id
+            # （originals[0] 即该 bbox 在 bboxes 中的原对象，值相等可 index 定位）
+            _group_report_id = None
+            if report_ids:
+                try:
+                    _group_report_id = report_ids[bboxes.index(group.originals[0])]
+                except (ValueError, IndexError):
+                    _group_report_id = None
+
             # 5. SD 推理：仅重绘文字 mask 区域，canvas 其余部分保留作上下文
-            if needs_split:
-                # 分块流程
-                restored_canvas = self._infer_tiled(
-                    canvas_img, canvas.canvas_w, canvas.canvas_h, sd_mask,
+            # V2.3.9：group 级色块检测 + 重修复闭环。
+            # 闭包用默认参数绑定循环变量（定义时求值快照），避免延迟绑定问题
+            if self._color_block_detect:
+                paste_mask_bin = (paste_mask_np > 127).astype(np.uint8) * 255
+
+                if needs_split:
+                    def _infer(
+                        g: float, d: float,
+                        _canvas_img: Image.Image = canvas_img,
+                        _canvas_w: int = canvas.canvas_w,
+                        _canvas_h: int = canvas.canvas_h,
+                        _sd_mask: np.ndarray | None = sd_mask,
+                    ) -> Image.Image:
+                        return self._infer_tiled(
+                            _canvas_img, _canvas_w, _canvas_h,
+                            _sd_mask, guidance_scale=g, strength=d,
+                        )
+                else:
+                    def _infer(
+                        g: float, d: float,
+                        _canvas_img: Image.Image = canvas_img,
+                        _target_w: int = target_w,
+                        _target_h: int = target_h,
+                        _canvas_w: int = canvas.canvas_w,
+                        _canvas_h: int = canvas.canvas_h,
+                        _sd_mask: np.ndarray | None = sd_mask,
+                    ) -> Image.Image:
+                        return self._infer_canvas(
+                            _canvas_img, _target_w, _target_h,
+                            _canvas_w, _canvas_h,
+                            _sd_mask, guidance_scale=g, strength=d,
+                        )
+
+                def _detect(
+                    restored: Image.Image,
+                    _paste_mask_bin: np.ndarray = paste_mask_bin,
+                ) -> bool:
+                    return detect_color_block(
+                        np.array(restored, dtype=np.uint8), _paste_mask_bin,
+                        grad_threshold=self._color_block_grad_threshold,
+                        area_ratio=self._color_block_area_ratio,
+                        min_side=self._color_block_min_side,
+                    )
+
+                restored_canvas, _passed = self._repair_with_retry(
+                    _infer, _detect, color_block_report, _group_report_id,
                 )
             else:
-                # 非分块：缩放 canvas → 推理 → 恢复 canvas 尺寸
-                restored_canvas = self._infer_canvas(
-                    canvas_img, target_w, target_h,
-                    canvas.canvas_w, canvas.canvas_h, sd_mask,
-                )
+                if needs_split:
+                    # 分块流程
+                    restored_canvas = self._infer_tiled(
+                        canvas_img, canvas.canvas_w, canvas.canvas_h, sd_mask,
+                    )
+                else:
+                    # 非分块：缩放 canvas → 推理 → 恢复 canvas 尺寸
+                    restored_canvas = self._infer_canvas(
+                        canvas_img, target_w, target_h,
+                        canvas.canvas_w, canvas.canvas_h, sd_mask,
+                    )
 
             # 黑色填充区域不贴回
             if canvas.canvas_bbox is not None:
@@ -540,6 +663,8 @@ class SDInpaintingInpainter(InpainterMixin):
         canvas_w: int,
         canvas_h: int,
         sd_mask: np.ndarray | None = None,
+        guidance_scale: float | None = None,  # V2.3.9
+        strength: float | None = None,         # V2.3.9
     ) -> Image.Image:
         """对单个 canvas 执行 SD 推理：缩放 → 推理 → 恢复尺寸。
 
@@ -549,6 +674,8 @@ class SDInpaintingInpainter(InpainterMixin):
             canvas_w, canvas_h: canvas 原始尺寸
             sd_mask: 文字区域 mask（target_w × target_h，0/255）。
                 为 None 时回退为全白（整 canvas 重绘，仅用于兼容）。
+            guidance_scale / strength: V2.3.9 色块重修复覆盖参数，
+                为 None 时用 self._guidance_scale / self._denoise。
 
         Returns:
             恢复后的 canvas 图像（canvas_w × canvas_h）
@@ -563,7 +690,9 @@ class SDInpaintingInpainter(InpainterMixin):
             infer_mask = Image.fromarray(sd_mask, "L")
 
         # SD 推理
-        result_arr = self._run_inference(sd_input, infer_mask)
+        result_arr = self._run_inference(
+            sd_input, infer_mask, strength=strength, guidance_scale=guidance_scale,
+        )
 
         # 恢复回 canvas 尺寸
         result = Image.fromarray(result_arr, "RGB").resize(
@@ -577,6 +706,8 @@ class SDInpaintingInpainter(InpainterMixin):
         canvas_w: int,
         canvas_h: int,
         sd_mask: np.ndarray | None = None,
+        guidance_scale: float | None = None,  # V2.3.9
+        strength: float | None = None,         # V2.3.9
     ) -> Image.Image:
         """分块推理：对整个 canvas 分块，逐 tile 推理，融合拼接。
 
@@ -585,6 +716,8 @@ class SDInpaintingInpainter(InpainterMixin):
             canvas_w, canvas_h: canvas 尺寸
             sd_mask: 文字区域 mask（canvas_h × canvas_w，0/255）。
                 为 None 时回退为全白（整 canvas 重绘，仅用于兼容）。
+            guidance_scale / strength: V2.3.9 色块重修复覆盖参数，
+                为 None 时用 self._guidance_scale / self._denoise。
 
         Returns:
             修复后的 canvas 图像（canvas_w × canvas_h）
@@ -610,7 +743,9 @@ class SDInpaintingInpainter(InpainterMixin):
                 tile_mask = Image.fromarray(tile_mask_np, "L")
 
             # 推理
-            tile_result = self._run_inference(tile_padded, tile_mask)
+            tile_result = self._run_inference(
+                tile_padded, tile_mask, strength=strength, guidance_scale=guidance_scale,
+            )
 
             # 裁剪回 tile 尺寸
             tile_result = Image.fromarray(tile_result, "RGB").crop((0, 0, tx2 - tx1, ty2 - ty1))

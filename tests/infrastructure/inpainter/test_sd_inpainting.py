@@ -9,6 +9,7 @@ Task 5：_repair_with_retry 重修复闭环——首次通过即停、第 k 组�
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import numpy as np
 import pytest
 from PIL import Image
 
@@ -124,3 +125,45 @@ def test_repair_with_retry_all_fail_no_report(sd_inp):
     _, passed = sd_inp._repair_with_retry(infer, detect, report, None)
     assert passed is False
     assert report == []  # report_id 为 None → 不追加（覆盖 report_id is None 分支）
+
+
+# ---------------------------------------------------------------------------
+# Task 6：fill() 单块路径接入色块检测闭环
+# ---------------------------------------------------------------------------
+
+
+def test_fill_appends_report_when_color_block_undetected(sd_inp):
+    """fill()：detect_color_block 始终判色块（9 次重修复全失败）→ 回退首结果并追加 report。"""
+    report: list[str] = []
+    sd_inp._color_block_detect = True
+    with patch(
+        "manga_translator.infrastructure.inpainter.sd_inpainting.detect_color_block",
+        return_value=True,  # 始终判为色块 → 重修复全失败
+    ), patch.object(
+        sd_inp, "_run_inference",
+        return_value=np.full((64, 64, 3), 200, dtype=np.uint8),
+    ):
+        sd_inp.fill(
+            _pure_color_image(), (10, 10, 50, 50),
+            color_block_report=report, report_id="002_004",
+        )
+    assert report == ["002_004"]
+    # 结果回退为首次修复结果（纯色块），流程不抛异常
+
+
+def test_fill_no_report_when_first_pass(sd_inp):
+    """fill()：首次修复即通过检测 → report 为空。"""
+    report: list[str] = []
+    sd_inp._color_block_detect = True
+    with patch(
+        "manga_translator.infrastructure.inpainter.sd_inpainting.detect_color_block",
+        return_value=False,  # 不判色块 → 首次即通过
+    ), patch.object(
+        sd_inp, "_run_inference",
+        return_value=np.full((64, 64, 3), 200, dtype=np.uint8),
+    ):
+        sd_inp.fill(
+            _pure_color_image(), (10, 10, 50, 50),
+            color_block_report=report, report_id="002_004",
+        )
+    assert report == []
