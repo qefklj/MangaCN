@@ -159,7 +159,10 @@ def load_and_dilate_mask(
         import numpy as np
 
         mask_arr = np.array(mask)
-        kernel = np.ones((dilate_px, dilate_px), np.uint8)
+        # V2.3.9.1：kernel 直径 = 2*dilate_px+1。
+        # cv2.dilate 膨胀半径 = kernel 尺寸一半，原 (dilate_px, dilate_px)
+        # 实际只膨胀 dilate_px/2 像素（填回范围减半），与 _expand_text_mask 同源 bug。
+        kernel = np.ones((2 * dilate_px + 1, 2 * dilate_px + 1), np.uint8)
         mask_arr = cv2.dilate(mask_arr, kernel, iterations=1)
         mask = Image.fromarray(mask_arr)
     return mask
