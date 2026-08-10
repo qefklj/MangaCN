@@ -13,11 +13,9 @@
 """
 from __future__ import annotations
 
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import httpx
-import pytest
 
 from manga_translator.config import AppConfig
 
@@ -49,9 +47,11 @@ def test_get_config_returns_defaults(client):
 def test_patch_config_partial_update(client):
     """PATCH {"model": "x"} 仅更新 model 字段，其他保持默认。"""
     cfg = AppConfig()
-    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
-        with patch("manga_translator.web.routes.config.save_config") as mock_save:
-            resp = client.patch("/api/config", json={"model": "x"})
+    with (
+        patch("manga_translator.web.routes.config.load_config", return_value=cfg),
+        patch("manga_translator.web.routes.config.save_config") as mock_save,
+    ):
+        resp = client.patch("/api/config", json={"model": "x"})
 
     assert resp.status_code == 200
     data = resp.json()
@@ -69,9 +69,11 @@ def test_patch_config_partial_update(client):
 def test_patch_config_unknown_field_ignored(client):
     """PATCH 未知字段不影响其他（Pydantic 默认忽略未知字段）。"""
     cfg = AppConfig()
-    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
-        with patch("manga_translator.web.routes.config.save_config"):
-            resp = client.patch("/api/config", json={"unknown_field": "x"})
+    with (
+        patch("manga_translator.web.routes.config.load_config", return_value=cfg),
+        patch("manga_translator.web.routes.config.save_config"),
+    ):
+        resp = client.patch("/api/config", json={"unknown_field": "x"})
 
     assert resp.status_code == 200
     data = resp.json()
@@ -185,9 +187,11 @@ def test_post_root_updates_state(client, tmp_path):
     new_root = tmp_path / "new_library"
     new_root.mkdir()
 
-    with patch("manga_translator.web.routes.config.load_config", return_value=AppConfig()):
-        with patch("manga_translator.web.routes.config.save_config") as mock_save:
-            resp = client.post("/api/root", json={"path": str(new_root)})
+    with (
+        patch("manga_translator.web.routes.config.load_config", return_value=AppConfig()),
+        patch("manga_translator.web.routes.config.save_config") as mock_save,
+    ):
+        resp = client.post("/api/root", json={"path": str(new_root)})
 
     assert resp.status_code == 200
     body = resp.json()
@@ -211,9 +215,11 @@ def test_post_root_nonexistent_returns_400(client, tmp_path):
     """POST /api/root 不存在路径返回 400。"""
     nonexistent = tmp_path / "does_not_exist"
 
-    with patch("manga_translator.web.routes.config.load_config", return_value=AppConfig()):
-        with patch("manga_translator.web.routes.config.save_config"):
-            resp = client.post("/api/root", json={"path": str(nonexistent)})
+    with (
+        patch("manga_translator.web.routes.config.load_config", return_value=AppConfig()),
+        patch("manga_translator.web.routes.config.save_config"),
+    ):
+        resp = client.post("/api/root", json={"path": str(nonexistent)})
 
     assert resp.status_code == 400
 
@@ -223,9 +229,11 @@ def test_post_root_not_a_directory_returns_400(client, tmp_path):
     file_path = tmp_path / "a_file.txt"
     file_path.write_text("not a dir")
 
-    with patch("manga_translator.web.routes.config.load_config", return_value=AppConfig()):
-        with patch("manga_translator.web.routes.config.save_config"):
-            resp = client.post("/api/root", json={"path": str(file_path)})
+    with (
+        patch("manga_translator.web.routes.config.load_config", return_value=AppConfig()),
+        patch("manga_translator.web.routes.config.save_config"),
+    ):
+        resp = client.post("/api/root", json={"path": str(file_path)})
 
     assert resp.status_code == 400
 
@@ -783,6 +791,7 @@ def test_ollama_models_endpoint_returns_list(client):
 def test_config_test_font_catches_specific_exceptions_not_bare_exception():
     """S1-5：config.py test_font 路由应捕获具体异常类型，不应使用 except Exception。"""
     import inspect
+
     from manga_translator.web.routes import config
 
     source = inspect.getsource(config.test_font)
@@ -1031,13 +1040,15 @@ def test_config_response_includes_summary_budget_fields(client):
 def test_patch_config_updates_summary_budget_fields(client):
     """V1.19.2：PATCH /api/config 可更新 summary_budget 字段，再次 GET 反映新值。"""
     cfg = AppConfig()
-    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
-        with patch("manga_translator.web.routes.config.save_config") as mock_save:
-            resp = client.patch("/api/config", json={
-                "summary_budget_ratio": 0.08,
-                "summary_budget_min": 300,
-                "summary_budget_max": 1000,
-            })
+    with (
+        patch("manga_translator.web.routes.config.load_config", return_value=cfg),
+        patch("manga_translator.web.routes.config.save_config") as mock_save,
+    ):
+        resp = client.patch("/api/config", json={
+            "summary_budget_ratio": 0.08,
+            "summary_budget_min": 300,
+            "summary_budget_max": 1000,
+        })
 
     assert resp.status_code == 200
     mock_save.assert_called_once()
@@ -1050,9 +1061,11 @@ def test_patch_config_updates_summary_budget_fields(client):
 def test_patch_config_summary_budget_ratio_out_of_range_returns_400(client):
     """V1.19.2：summary_budget_ratio 超限返回 400，不调用 save_config。"""
     cfg = AppConfig()
-    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
-        with patch("manga_translator.web.routes.config.save_config") as mock_save:
-            resp = client.patch("/api/config", json={"summary_budget_ratio": 0.50})
+    with (
+        patch("manga_translator.web.routes.config.load_config", return_value=cfg),
+        patch("manga_translator.web.routes.config.save_config") as mock_save,
+    ):
+        resp = client.patch("/api/config", json={"summary_budget_ratio": 0.50})
 
     assert resp.status_code == 400
     assert "summary_budget_ratio" in resp.json()["detail"]
@@ -1062,9 +1075,11 @@ def test_patch_config_summary_budget_ratio_out_of_range_returns_400(client):
 def test_patch_config_summary_budget_min_out_of_range_returns_400(client):
     """V1.19.2：summary_budget_min 超限返回 400。"""
     cfg = AppConfig()
-    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
-        with patch("manga_translator.web.routes.config.save_config"):
-            resp = client.patch("/api/config", json={"summary_budget_min": 50})
+    with (
+        patch("manga_translator.web.routes.config.load_config", return_value=cfg),
+        patch("manga_translator.web.routes.config.save_config"),
+    ):
+        resp = client.patch("/api/config", json={"summary_budget_min": 50})
 
     assert resp.status_code == 400
     assert "summary_budget_min" in resp.json()["detail"]
@@ -1073,9 +1088,11 @@ def test_patch_config_summary_budget_min_out_of_range_returns_400(client):
 def test_patch_config_summary_budget_max_out_of_range_returns_400(client):
     """V1.19.2：summary_budget_max 超限返回 400。"""
     cfg = AppConfig()
-    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
-        with patch("manga_translator.web.routes.config.save_config"):
-            resp = client.patch("/api/config", json={"summary_budget_max": 5000})
+    with (
+        patch("manga_translator.web.routes.config.load_config", return_value=cfg),
+        patch("manga_translator.web.routes.config.save_config"),
+    ):
+        resp = client.patch("/api/config", json={"summary_budget_max": 5000})
 
     assert resp.status_code == 400
     assert "summary_budget_max" in resp.json()["detail"]
@@ -1084,10 +1101,12 @@ def test_patch_config_summary_budget_max_out_of_range_returns_400(client):
 def test_patch_config_summary_budget_min_gt_max_returns_400(client):
     """V1.19.2：summary_budget_min > max 时返回 400。"""
     cfg = AppConfig()  # 默认 min=200, max=800
-    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
-        with patch("manga_translator.web.routes.config.save_config"):
-            # 只更新 min=1000，与现有 max=800 冲突
-            resp = client.patch("/api/config", json={"summary_budget_min": 1000})
+    with (
+        patch("manga_translator.web.routes.config.load_config", return_value=cfg),
+        patch("manga_translator.web.routes.config.save_config"),
+    ):
+        # 只更新 min=1000，与现有 max=800 冲突
+        resp = client.patch("/api/config", json={"summary_budget_min": 1000})
 
     assert resp.status_code == 400
     assert "不能大于" in resp.json()["detail"]
@@ -1100,10 +1119,12 @@ def test_patch_config_summary_budget_max_lt_existing_min_returns_400(client):
     因此错误消息是范围而非关系。如需测试关系校验分支，应传 max=199（仍 < 200 范围下限）。
     """
     cfg = AppConfig()  # 默认 min=200, max=800
-    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
-        with patch("manga_translator.web.routes.config.save_config"):
-            # 只更新 max=150，与现有 min=200 冲突，但先触发范围校验
-            resp = client.patch("/api/config", json={"summary_budget_max": 150})
+    with (
+        patch("manga_translator.web.routes.config.load_config", return_value=cfg),
+        patch("manga_translator.web.routes.config.save_config"),
+    ):
+        # 只更新 max=150，与现有 min=200 冲突，但先触发范围校验
+        resp = client.patch("/api/config", json={"summary_budget_max": 150})
 
     assert resp.status_code == 400
     assert "summary_budget_max" in resp.json()["detail"]
@@ -1112,12 +1133,14 @@ def test_patch_config_summary_budget_max_lt_existing_min_returns_400(client):
 def test_patch_config_summary_budget_min_max_both_updated_valid(client):
     """V1.19.2：同时更新 min 和 max，新关系合法时通过。"""
     cfg = AppConfig()
-    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
-        with patch("manga_translator.web.routes.config.save_config") as mock_save:
-            resp = client.patch("/api/config", json={
-                "summary_budget_min": 500,
-                "summary_budget_max": 1500,
-            })
+    with (
+        patch("manga_translator.web.routes.config.load_config", return_value=cfg),
+        patch("manga_translator.web.routes.config.save_config") as mock_save,
+    ):
+        resp = client.patch("/api/config", json={
+            "summary_budget_min": 500,
+            "summary_budget_max": 1500,
+        })
 
     assert resp.status_code == 200
     saved_cfg = mock_save.call_args.args[0]
@@ -1151,12 +1174,14 @@ def test_get_config_returns_enable_adaptive_token_counting(client):
 def test_patch_config_enable_adaptive_token_counting(client):
     """V1.19.2：PATCH /api/config 更新 enable_adaptive_token_counting=True 成功。"""
     cfg = AppConfig()
-    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
-        with patch("manga_translator.web.routes.config.save_config"):
-            resp = client.patch(
-                "/api/config",
-                json={"enable_adaptive_token_counting": True},
-            )
+    with (
+        patch("manga_translator.web.routes.config.load_config", return_value=cfg),
+        patch("manga_translator.web.routes.config.save_config"),
+    ):
+        resp = client.patch(
+            "/api/config",
+            json={"enable_adaptive_token_counting": True},
+        )
     assert resp.status_code == 200
     assert resp.json()["enable_adaptive_token_counting"] is True
 
@@ -1204,12 +1229,14 @@ def test_get_config_returns_bbox_contain_threshold(client):
 def test_patch_config_updates_bbox_contain_threshold(client):
     """PATCH /api/config 更新 bbox_contain_threshold 并持久化。"""
     cfg = AppConfig()
-    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
-        with patch("manga_translator.web.routes.config.save_config") as mock_save:
-            resp = client.patch(
-                "/api/config",
-                json={"bbox_contain_threshold": 1.0},
-            )
+    with (
+        patch("manga_translator.web.routes.config.load_config", return_value=cfg),
+        patch("manga_translator.web.routes.config.save_config") as mock_save,
+    ):
+        resp = client.patch(
+            "/api/config",
+            json={"bbox_contain_threshold": 1.0},
+        )
     assert resp.status_code == 200
     assert resp.json()["bbox_contain_threshold"] == 1.0
     mock_save.assert_called_once()
@@ -1260,12 +1287,14 @@ def test_get_config_returns_vl_expand_ratio(client):
 def test_patch_config_updates_vl_expand_ratio(client):
     """PATCH /api/config 更新 vl_expand_ratio 并持久化。"""
     cfg = AppConfig()
-    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
-        with patch("manga_translator.web.routes.config.save_config") as mock_save:
-            resp = client.patch(
-                "/api/config",
-                json={"vl_expand_ratio": 0.2},
-            )
+    with (
+        patch("manga_translator.web.routes.config.load_config", return_value=cfg),
+        patch("manga_translator.web.routes.config.save_config") as mock_save,
+    ):
+        resp = client.patch(
+            "/api/config",
+            json={"vl_expand_ratio": 0.2},
+        )
     assert resp.status_code == 200
     assert resp.json()["vl_expand_ratio"] == 0.2
     mock_save.assert_called_once()
@@ -1276,12 +1305,14 @@ def test_patch_config_updates_vl_expand_ratio(client):
 def test_patch_config_clamps_invalid_vl_expand_ratio(client):
     """V2.0.4.7：PATCH /api/config 非法 vl_expand_ratio（>2.0）被 clamp 到 0.1。"""
     cfg = AppConfig()
-    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
-        with patch("manga_translator.web.routes.config.save_config") as mock_save:
-            resp = client.patch(
-                "/api/config",
-                json={"vl_expand_ratio": 2.5},
-            )
+    with (
+        patch("manga_translator.web.routes.config.load_config", return_value=cfg),
+        patch("manga_translator.web.routes.config.save_config") as mock_save,
+    ):
+        resp = client.patch(
+            "/api/config",
+            json={"vl_expand_ratio": 2.5},
+        )
     assert resp.status_code == 200
     assert resp.json()["vl_expand_ratio"] == 0.1
     saved_cfg = mock_save.call_args.args[0]
@@ -1350,15 +1381,17 @@ def test_update_config_rejects_webp_quality_out_of_range(client):
 def test_update_config_accepts_valid_optimizer_fields(client):
     """V2.1.13：合法的 5 个字段可被 PATCH 更新并持久化。"""
     cfg = AppConfig()
-    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
-        with patch("manga_translator.web.routes.config.save_config") as mock_save:
-            resp = client.patch("/api/config", json={
-                "optimizer": "auto",
-                "optimizer_tools_dir": "/tmp/tools",
-                "jpeg_quality": 95,
-                "webp_quality": 90,
-                "png_lossy_quality": "80-95",
-            })
+    with (
+        patch("manga_translator.web.routes.config.load_config", return_value=cfg),
+        patch("manga_translator.web.routes.config.save_config") as mock_save,
+    ):
+        resp = client.patch("/api/config", json={
+            "optimizer": "auto",
+            "optimizer_tools_dir": "/tmp/tools",
+            "jpeg_quality": 95,
+            "webp_quality": 90,
+            "png_lossy_quality": "80-95",
+        })
 
     assert resp.status_code == 200
     data = resp.json()
@@ -1393,12 +1426,14 @@ def test_config_get_returns_color_block_fields(client):
 def test_config_patch_updates_color_block_fields(client):
     """V2.3.9：PATCH /api/config 可更新 sd_color_block_* 字段并持久化。"""
     cfg = AppConfig()
-    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
-        with patch("manga_translator.web.routes.config.save_config") as mock_save:
-            resp = client.patch("/api/config", json={
-                "sd_color_block_grad_threshold": 15.0,
-                "sd_color_block_area_ratio": 0.8,
-            })
+    with (
+        patch("manga_translator.web.routes.config.load_config", return_value=cfg),
+        patch("manga_translator.web.routes.config.save_config") as mock_save,
+    ):
+        resp = client.patch("/api/config", json={
+            "sd_color_block_grad_threshold": 15.0,
+            "sd_color_block_area_ratio": 0.8,
+        })
     assert resp.status_code == 200
     data = resp.json()
     assert data["sd_color_block_grad_threshold"] == 15.0
@@ -1407,3 +1442,24 @@ def test_config_patch_updates_color_block_fields(client):
     saved_cfg = mock_save.call_args.args[0]
     assert saved_cfg.sd_color_block_grad_threshold == 15.0
     assert saved_cfg.sd_color_block_area_ratio == 0.8
+
+
+def test_config_patch_updates_color_block_lists(client):
+    """V2.3.9：PATCH /api/config 可更新列表字段（guidances/denoises）并持久化。"""
+    cfg = AppConfig()
+    with (
+        patch("manga_translator.web.routes.config.load_config", return_value=cfg),
+        patch("manga_translator.web.routes.config.save_config") as mock_save,
+    ):
+        resp = client.patch("/api/config", json={
+            "sd_color_block_guidances": [1.3, 1.7],
+            "sd_color_block_denoises": [0.5, 0.9],
+        })
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["sd_color_block_guidances"] == [1.3, 1.7]
+    assert data["sd_color_block_denoises"] == [0.5, 0.9]
+    mock_save.assert_called_once()
+    saved_cfg = mock_save.call_args.args[0]
+    assert saved_cfg.sd_color_block_guidances == [1.3, 1.7]
+    assert saved_cfg.sd_color_block_denoises == [0.5, 0.9]
