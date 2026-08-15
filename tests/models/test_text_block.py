@@ -77,3 +77,67 @@ def test_mask_dirty_old_project_defaults_false():
     old_data = {"id": "blk_000_000", "image_path": "p.jpg", "bbox": [0, 0, 10, 10], "text": "hi"}
     block = TextBlock.from_dict(old_data)
     assert block.mask_dirty is False
+
+
+# === V2.2.0 新字段测试 ===
+
+
+def test_text_block_v2_2_0_new_fields_default_none():
+    """V2.2.0 新字段默认值应为 None。"""
+    block = TextBlock(
+        id="blk_000_000",
+        image_path="test.jpg",
+        bbox=(0, 0, 100, 100),
+        text="テスト",
+    )
+    assert block.text_type is None
+    assert block.detection_confidence is None
+    assert block.ocr_confidence is None
+
+
+def test_text_block_v2_2_0_fields_in_to_dict():
+    """新字段应包含在 to_dict 输出中。"""
+    block = TextBlock(
+        id="blk_000_000",
+        image_path="test.jpg",
+        bbox=(0, 0, 100, 100),
+        text="テスト",
+        text_type="dialogue",
+        detection_confidence=0.9,
+        ocr_confidence=1.0,
+    )
+    d = block.to_dict()
+    assert d["text_type"] == "dialogue"
+    assert d["detection_confidence"] == 0.9
+    assert d["ocr_confidence"] == 1.0
+
+
+def test_text_block_from_dict_v2_2_0_fields():
+    """from_dict 应正确解析 V2.2.0 新字段。"""
+    data = {
+        "id": "blk_000_000",
+        "image_path": "test.jpg",
+        "bbox": [0, 0, 100, 100],
+        "text": "テスト",
+        "text_type": "sfx",
+        "detection_confidence": 0.85,
+        "ocr_confidence": 0.67,
+    }
+    block = TextBlock.from_dict(data)
+    assert block.text_type == "sfx"
+    assert block.detection_confidence == 0.85
+    assert block.ocr_confidence == 0.67
+
+
+def test_text_block_from_dict_legacy_json_compatible():
+    """旧 project.json（无 V2.2.0 字段）反序列化应兼容。"""
+    legacy_data = {
+        "id": "blk_000_000",
+        "image_path": "test.jpg",
+        "bbox": [0, 0, 100, 100],
+        "text": "テスト",
+    }
+    block = TextBlock.from_dict(legacy_data)
+    assert block.text_type is None
+    assert block.detection_confidence is None
+    assert block.ocr_confidence is None

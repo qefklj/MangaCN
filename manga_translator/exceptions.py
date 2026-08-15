@@ -55,3 +55,7 @@ class ProjectCorruptedError(ProjectIOError):
 
 class PipelineCancelled(MangaTranslatorError):
     """流水线被用户中止。"""
+
+
+class SystemOpenError(MangaTranslatorError):
+    """系统文件管理器打开操作失败。"""

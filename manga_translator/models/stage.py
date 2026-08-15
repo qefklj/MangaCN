@@ -15,6 +15,7 @@ from typing import Any
 # 与 web/schemas.StageSwitch 的 key 保持一致，便于跨层透传。
 STAGE_KEY_EXTRACT = "extract"
 STAGE_KEY_TRANSLATE = "translate"
+STAGE_KEY_CORRECT = "correct"  # V2.1.9：AI 校正
 STAGE_KEY_EMBED = "embed"
 STAGE_KEY_EXPORT = "export"
 
@@ -22,6 +23,7 @@ STAGE_KEY_EXPORT = "export"
 KNOWN_STAGE_KEYS = frozenset({
     STAGE_KEY_EXTRACT,
     STAGE_KEY_TRANSLATE,
+    STAGE_KEY_CORRECT,
     STAGE_KEY_EMBED,
     STAGE_KEY_EXPORT,
 })

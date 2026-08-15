@@ -26,6 +26,7 @@ STAGE_TRANSLATED = "translated"
 STAGE_EMBEDDED = "embedded"
 STAGE_AWAITING_REVIEW = "awaiting_review"  # 翻译完成等待人工校对
 STAGE_APPROVED = "approved"  # 校对通过，待嵌字
+STAGE_CORRECTED = "corrected"  # AI 校正完成
 STAGE_AWAITING_EXTRACT_REVIEW = "awaiting_extract_review"  # 提取后暂停
 STAGE_AWAITING_EMBED_REVIEW = "awaiting_embed_review"      # 嵌字后暂停
 STAGE_CANCELLED = "cancelled"                              # 已取消
@@ -76,6 +77,18 @@ class TextBlock:
     # True 表示 mask 需重新生成（bbox/embed_bbox 变更或新建块未跑检测）
     # re-OCR 和嵌字阶段检测到 True 时重生成 mask 并清除标签
     mask_dirty: bool = False
+    # V2.1.9 新增：AI 校正标记
+    # 由 correct 阶段写入，值为 "含日文" / "含英文" / "含数字" 等，多个用逗号分隔
+    # None 表示未标记或已通过校正
+    review_flag: str | None = None
+    # V2.2.0 新增：新流程元数据
+    # 文字类型，"dialogue"（对话气泡内）或 "sfx"（气泡外特效字）
+    # 旧流程默认 None；新流程由 recognize_with_route 写入
+    text_type: str | None = None
+    # 一级检测器置信度（RT-DETR score），旧流程默认 None
+    detection_confidence: float | None = None
+    # OCR 识别置信度（Qwen-VL 投票一致率），旧流程默认 None
+    ocr_confidence: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """序列化为可 JSON 化的 dict（bbox / embed_bbox 转 list）。"""
@@ -110,6 +123,11 @@ class TextBlock:
             mask_path=data.get("mask_path"),
             ocr_fallback=data.get("ocr_fallback", False),
             mask_dirty=data.get("mask_dirty", False),
+            review_flag=data.get("review_flag"),
+            # V2.2.0 新增：旧 project.json 无这些字段时默认 None
+            text_type=data.get("text_type"),
+            detection_confidence=data.get("detection_confidence"),
+            ocr_confidence=data.get("ocr_confidence"),
         )
 
     @property
