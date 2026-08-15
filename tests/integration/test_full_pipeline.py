@@ -58,10 +58,10 @@ def test_full_pipeline_with_mocks(
     monkeypatch.setattr(Detector, "detect", mock_detect)
 
     # ---- mock OCR ----
-    def mock_recognize(self, image):
+    def mock_recognize(self, image, mask=None, dilate=0):
         return "こんにちは"
 
-    from manga_translator.core.ocr import OCR
+    from manga_translator.core.manga_ocr import OCR
     monkeypatch.setattr(OCR, "recognize", mock_recognize)
 
     # ---- mock OllamaTranslator ----
@@ -81,17 +81,21 @@ def test_full_pipeline_with_mocks(
     monkeypatch.setattr(OllamaTranslator, "summarize", mock_summarize)
 
     # ---- 运行全流程 ----
-    from manga_translator.pipeline.runner import run_full_pipeline
     from manga_translator.config import AppConfig
+    from manga_translator.models.options import PipelineOptions
+    from manga_translator.pipeline.runner import run_full_pipeline
 
-    project = run_full_pipeline(
-        leaf,
+    options = PipelineOptions(
         ollama_url="http://localhost:11434",
         model="test-model",
         context_size=4096,
         font_path=available_font_path,
-        inpainter_name="white",
+        inpainter_name="solid_fill",
         resume=False,
+    )
+    project = run_full_pipeline(
+        leaf,
+        options,
         config=AppConfig(
             ollama_url="http://localhost:11434",
             ollama_model="test-model",
@@ -143,7 +147,7 @@ def test_pipeline_resume_skips_completed(
 
     # mock
     from manga_translator.core.detector import Detector, TextRegion
-    from manga_translator.core.ocr import OCR
+    from manga_translator.core.manga_ocr import OCR
     from manga_translator.core.translator import OllamaTranslator
 
     call_count = {"detect": 0, "ocr": 0, "translate": 0}
@@ -152,7 +156,7 @@ def test_pipeline_resume_skips_completed(
         call_count["detect"] += 1
         return [TextRegion(bbox=(80, 100, 220, 140), orientation=ORIENTATION_HORIZONTAL)]
 
-    def mock_recognize(self, image):
+    def mock_recognize(self, image, mask=None, dilate=0):
         call_count["ocr"] += 1
         return "こんにちは"
 
@@ -172,28 +176,29 @@ def test_pipeline_resume_skips_completed(
     monkeypatch.setattr(OllamaTranslator, "translate_batch", mock_translate_batch)
     monkeypatch.setattr(OllamaTranslator, "summarize", mock_summarize)
 
+    from manga_translator.models.options import PipelineOptions
     from manga_translator.pipeline.runner import run_full_pipeline
 
     # 第一次运行
-    run_full_pipeline(
-        leaf,
+    options1 = PipelineOptions(
         ollama_url="http://localhost:11434",
         model="test",
         context_size=4096,
         font_path=available_font_path,
         resume=False,
     )
+    run_full_pipeline(leaf, options1)
     first_counts = dict(call_count)
 
     # 第二次运行（resume=True）应跳过所有阶段
-    run_full_pipeline(
-        leaf,
+    options2 = PipelineOptions(
         ollama_url="http://localhost:11434",
         model="test",
         context_size=4096,
         font_path=available_font_path,
         resume=True,
     )
+    run_full_pipeline(leaf, options2)
 
     # 检测/OCR/翻译不应被重复调用
     assert call_count["detect"] == first_counts["detect"]
@@ -212,14 +217,14 @@ def test_translate_stage_handles_failure(
 
     # 先跑提取（mock）
     from manga_translator.core.detector import Detector, TextRegion
-    from manga_translator.core.ocr import OCR
+    from manga_translator.core.manga_ocr import OCR
     from manga_translator.core.translator import OllamaTranslator
     from manga_translator.exceptions import TranslationError
 
     monkeypatch.setattr(Detector, "detect", lambda self, img: [
         TextRegion(bbox=(80, 100, 220, 140), orientation=ORIENTATION_HORIZONTAL)
     ])
-    monkeypatch.setattr(OCR, "recognize", lambda self, img: "こんにちは")
+    monkeypatch.setattr(OCR, "recognize", lambda self, img, mask=None, dilate=0: "こんにちは")
 
     from manga_translator.pipeline.extract import extract
     project = extract(leaf)
@@ -248,13 +253,13 @@ def _install_full_pipeline_mocks(monkeypatch):
     集中放置以减少重复，便于新测试用例维护。
     """
     from manga_translator.core.detector import Detector, TextRegion
-    from manga_translator.core.ocr import OCR
+    from manga_translator.core.manga_ocr import OCR
     from manga_translator.core.translator import OllamaTranslator
 
     monkeypatch.setattr(Detector, "detect", lambda self, img: [
         TextRegion(bbox=(80, 100, 220, 140), orientation=ORIENTATION_HORIZONTAL)
     ])
-    monkeypatch.setattr(OCR, "recognize", lambda self, img: "こんにちは")
+    monkeypatch.setattr(OCR, "recognize", lambda self, img, mask=None, dilate=0: "こんにちは")
     monkeypatch.setattr(OllamaTranslator, "health_check", lambda self: True)
     monkeypatch.setattr(
         OllamaTranslator, "translate_batch",
@@ -278,21 +283,23 @@ def test_run_full_pipeline_review_checkpoint_pauses(
 
     _install_full_pipeline_mocks(monkeypatch)
 
+    from manga_translator.models.options import PipelineOptions
+    from manga_translator.models.stage import STAGE_KEY_TRANSLATE
     from manga_translator.pipeline.runner import run_full_pipeline
     from manga_translator.storage.project_store import (
         load_project,
         project_json_path,
     )
 
-    project = run_full_pipeline(
-        leaf,
+    options = PipelineOptions(
         ollama_url="http://localhost:11434",
         model="test",
         context_size=4096,
         font_path=available_font_path,
         resume=False,
-        review_checkpoint=True,
+        pause_after={STAGE_KEY_TRANSLATE: True},
     )
+    project = run_full_pipeline(leaf, options)
 
     # 翻译完成暂停在校对点，未进入嵌字
     assert project.stage == "awaiting_review"
@@ -322,14 +329,14 @@ def test_run_full_pipeline_records_errors(
 
     # mock 提取阶段成功，翻译阶段抛业务异常
     from manga_translator.core.detector import Detector, TextRegion
-    from manga_translator.core.ocr import OCR
+    from manga_translator.core.manga_ocr import OCR
     from manga_translator.core.translator import OllamaTranslator
     from manga_translator.exceptions import MangaTranslatorError
 
     monkeypatch.setattr(Detector, "detect", lambda self, img: [
         TextRegion(bbox=(80, 100, 220, 140), orientation=ORIENTATION_HORIZONTAL)
     ])
-    monkeypatch.setattr(OCR, "recognize", lambda self, img: "こんにちは")
+    monkeypatch.setattr(OCR, "recognize", lambda self, img, mask=None, dilate=0: "こんにちは")
     monkeypatch.setattr(OllamaTranslator, "health_check", lambda self: True)
 
     def _raise(_self, _chunk, *, previous_summary=""):
@@ -338,20 +345,20 @@ def test_run_full_pipeline_records_errors(
     monkeypatch.setattr(OllamaTranslator, "translate_batch", _raise)
     monkeypatch.setattr(OllamaTranslator, "summarize", lambda self, c, t: "摘要")
 
+    from manga_translator.models.options import PipelineOptions
     from manga_translator.pipeline.runner import run_full_pipeline
     from manga_translator.storage.project_store import load_project, project_json_path
 
     # 异常应被重新抛出，调用方仍能看到
     with pytest.raises(MangaTranslatorError):
-        run_full_pipeline(
-            leaf,
+        options = PipelineOptions(
             ollama_url="http://localhost:11434",
             model="test",
             context_size=4096,
             font_path=available_font_path,
             resume=False,
-            review_checkpoint=False,
         )
+        run_full_pipeline(leaf, options)
 
     # project.json 已持久化
     assert project_json_path(leaf).exists()
@@ -379,17 +386,17 @@ def test_run_full_pipeline_without_review_checkpoint_embeds(
 
     _install_full_pipeline_mocks(monkeypatch)
 
+    from manga_translator.models.options import PipelineOptions
     from manga_translator.pipeline.runner import run_full_pipeline
 
-    project = run_full_pipeline(
-        leaf,
+    options = PipelineOptions(
         ollama_url="http://localhost:11434",
         model="test",
         context_size=4096,
         font_path=available_font_path,
         resume=False,
-        review_checkpoint=False,
     )
+    project = run_full_pipeline(leaf, options)
 
     # 向后兼容：行为与原版一致，最终进入 embedded
     assert project.stage == "embedded"

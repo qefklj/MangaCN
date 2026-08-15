@@ -21,7 +21,7 @@ from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 
 from manga_translator.core.detector import Detector, TextRegion
-from manga_translator.core.ocr import OCR
+from manga_translator.core.manga_ocr import OCR
 from manga_translator.core.translator import OllamaTranslator
 from manga_translator.exceptions import MangaTranslatorError
 from manga_translator.models.text_block import (
@@ -60,7 +60,7 @@ def _install_full_mocks(monkeypatch: pytest.MonkeyPatch) -> None:
             TextRegion(bbox=(80, 100, 220, 140), orientation=ORIENTATION_HORIZONTAL)
         ],
     )
-    monkeypatch.setattr(OCR, "recognize", lambda self, img: "こんにちは")
+    monkeypatch.setattr(OCR, "recognize", lambda self, img, mask=None, dilate=0: "こんにちは")
     monkeypatch.setattr(OllamaTranslator, "health_check", lambda self: True)
     monkeypatch.setattr(
         OllamaTranslator,
@@ -68,6 +68,29 @@ def _install_full_mocks(monkeypatch: pytest.MonkeyPatch) -> None:
         lambda self, chunk, previous_summary="": {b.id: "你好" for b in chunk.blocks},
     )
     monkeypatch.setattr(OllamaTranslator, "summarize", lambda self, c, t: "摘要")
+
+    # ---- 防止 task_manager._run_pipeline 在初始化阶段执行真实 I/O 或解析 ----
+    from unittest.mock import MagicMock
+    from manga_translator.config import AppConfig
+    from manga_translator.core.engine_registry import get_engine
+    from manga_translator.core.image_optimizer import build_optimizer
+
+    monkeypatch.setattr(
+        "manga_translator.web.task_manager.ensure_hf_home",
+        lambda _: None,
+    )
+    monkeypatch.setattr(
+        "manga_translator.web.task_manager.load_config",
+        lambda: AppConfig(),
+    )
+    monkeypatch.setattr(
+        "manga_translator.web.task_manager.get_engine",
+        lambda *_, **__: None,
+    )
+    monkeypatch.setattr(
+        "manga_translator.web.task_manager.build_optimizer",
+        lambda *_, **__: None,
+    )
 
 
 def _poll_until(
@@ -125,7 +148,7 @@ def _make_mock_embed():
     路由通过 load_project 读到 stage=embedded。
     """
 
-    def mock_embed(project, **kwargs):
+    def mock_embed(project, options, **kwargs):
         for img in project.images:
             for b in img.blocks:
                 if b.status == STATUS_REVIEWED:
@@ -148,7 +171,7 @@ def test_web_e2e_full_review_flow(e2e_client: TestClient, monkeypatch: pytest.Mo
         "model": "test",
         "context_size": 4096,
         "font_path": "",  # 嵌字阶段由 mock_embed 替换，不依赖真实字体
-        "inpainter_name": "white",
+        "inpainter_name": "solid_fill",
         "checkpoints": ["review"],  # 翻译完成后暂停在校对检查点
     }
 
@@ -222,7 +245,7 @@ def test_web_e2e_failure_recovery(e2e_client: TestClient, monkeypatch: pytest.Mo
         "model": "test",
         "context_size": 4096,
         "font_path": "",
-        "inpainter_name": "white",
+        "inpainter_name": "solid_fill",
         "checkpoints": ["review"],  # 翻译完成后暂停在校对检查点
     }
 
@@ -234,7 +257,7 @@ def test_web_e2e_failure_recovery(e2e_client: TestClient, monkeypatch: pytest.Mo
             TextRegion(bbox=(80, 100, 220, 140), orientation=ORIENTATION_HORIZONTAL)
         ],
     )
-    monkeypatch.setattr(OCR, "recognize", lambda self, img: "こんにちは")
+    monkeypatch.setattr(OCR, "recognize", lambda self, img, mask=None, dilate=0: "こんにちは")
     monkeypatch.setattr(OllamaTranslator, "health_check", lambda self: True)
 
     # 翻译：第一次抛业务异常，第二次成功
@@ -248,6 +271,22 @@ def test_web_e2e_failure_recovery(e2e_client: TestClient, monkeypatch: pytest.Mo
 
     monkeypatch.setattr(OllamaTranslator, "translate_batch", fail_then_succeed)
     monkeypatch.setattr(OllamaTranslator, "summarize", lambda self, c, t: "摘要")
+
+    # ---- 防止 task_manager._run_pipeline 初始化阶段执行真实 I/O ----
+    from manga_translator.config import AppConfig
+
+    monkeypatch.setattr(
+        "manga_translator.web.task_manager.ensure_hf_home", lambda _: None,
+    )
+    monkeypatch.setattr(
+        "manga_translator.web.task_manager.load_config", lambda: AppConfig(),
+    )
+    monkeypatch.setattr(
+        "manga_translator.web.task_manager.get_engine", lambda *_, **__: None,
+    )
+    monkeypatch.setattr(
+        "manga_translator.web.task_manager.build_optimizer", lambda *_, **__: None,
+    )
 
     # 第一次 start：应进入 failed
     resp = e2e_client.post(f"/api/projects/{leaf}/start", json=cfg)

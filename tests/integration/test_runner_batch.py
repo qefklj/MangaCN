@@ -16,7 +16,7 @@ import pytest
 from PIL import Image, ImageDraw
 
 from manga_translator.core.detector import Detector, TextRegion
-from manga_translator.core.ocr import OCR
+from manga_translator.core.manga_ocr import OCR
 from manga_translator.core.translator import OllamaTranslator
 from manga_translator.exceptions import MangaTranslatorError
 from manga_translator.models.text_block import (
@@ -41,7 +41,7 @@ def _install_success_mocks(monkeypatch) -> None:
     monkeypatch.setattr(Detector, "detect", lambda self, img: [
         TextRegion(bbox=(80, 100, 220, 140), orientation=ORIENTATION_HORIZONTAL)
     ])
-    monkeypatch.setattr(OCR, "recognize", lambda self, img: "こんにちは")
+    monkeypatch.setattr(OCR, "recognize", lambda self, img, mask=None, dilate=0: "こんにちは")
     monkeypatch.setattr(OllamaTranslator, "health_check", lambda self: True)
     monkeypatch.setattr(
         OllamaTranslator, "translate_batch",
@@ -50,7 +50,7 @@ def _install_success_mocks(monkeypatch) -> None:
     monkeypatch.setattr(OllamaTranslator, "summarize", lambda self, c, t: "摘要")
 
 
-def _mock_embed_success(project, **_kwargs):
+def _mock_embed_success(project, _opts=None, **_kwargs):
     """mock embed：标记所有块为 embedded 并持久化。"""
     from manga_translator.storage.project_store import save_project
     for img in project.images:
@@ -168,18 +168,19 @@ def test_run_full_pipeline_extract_failure_persists_error(
 
     monkeypatch.setattr("manga_translator.pipeline.runner.extract", boom)
 
+    from manga_translator.models.options import PipelineOptions
     from manga_translator.pipeline.runner import run_full_pipeline
     from manga_translator.storage.project_store import load_project, project_json_path
 
     with pytest.raises(RuntimeError):
-        run_full_pipeline(
-            leaf,
+        options = PipelineOptions(
             ollama_url="http://localhost:11434",
             model="test",
             context_size=4096,
             font_path=available_font_path,
             resume=False,
         )
+        run_full_pipeline(leaf, options)
 
     # project.json 已创建（_record_pipeline_error 中 project is None 时新建空项目）
     assert project_json_path(leaf).exists()
@@ -206,18 +207,19 @@ def test_run_full_pipeline_translate_generic_exception(
         lambda self, chunk, previous_summary="": (_ for _ in ()).throw(ValueError("bad payload")),
     )
 
+    from manga_translator.models.options import PipelineOptions
     from manga_translator.pipeline.runner import run_full_pipeline
     from manga_translator.storage.project_store import load_project
 
     with pytest.raises(ValueError):
-        run_full_pipeline(
-            leaf,
+        options = PipelineOptions(
             ollama_url="http://localhost:11434",
             model="test",
             context_size=4096,
             font_path=available_font_path,
             resume=False,
         )
+        run_full_pipeline(leaf, options)
 
     reloaded = load_project(leaf)
     assert reloaded is not None
@@ -238,23 +240,24 @@ def test_run_full_pipeline_embed_failure_persists_error(
     _install_success_mocks(monkeypatch)
 
     # mock embed 抛业务异常
-    def embed_boom(_project, **_kwargs):
+    def embed_boom(_project, _opts=None, **_kwargs):
         raise MangaTranslatorError("font not found")
 
     monkeypatch.setattr("manga_translator.pipeline.runner.embed", embed_boom)
 
+    from manga_translator.models.options import PipelineOptions
     from manga_translator.pipeline.runner import run_full_pipeline
     from manga_translator.storage.project_store import load_project
 
     with pytest.raises(MangaTranslatorError):
-        run_full_pipeline(
-            leaf,
+        options = PipelineOptions(
             ollama_url="http://localhost:11434",
             model="test",
             context_size=4096,
             font_path=available_font_path,
             resume=False,
         )
+        run_full_pipeline(leaf, options)
 
     reloaded = load_project(leaf)
     assert reloaded is not None

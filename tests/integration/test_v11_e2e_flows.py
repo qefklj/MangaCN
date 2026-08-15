@@ -27,7 +27,7 @@ from PIL import Image, ImageDraw
 
 from manga_translator.config import AppConfig
 from manga_translator.core.detector import Detector, TextRegion
-from manga_translator.core.ocr import OCR
+from manga_translator.core.manga_ocr import OCR
 from manga_translator.core.translator import OllamaTranslator
 from manga_translator.exceptions import MangaTranslatorError
 from manga_translator.models.project import ImageRecord, Project
@@ -75,7 +75,7 @@ def _install_full_pipeline_mocks(monkeypatch: pytest.MonkeyPatch) -> None:
             TextRegion(bbox=(80, 100, 220, 140), orientation=ORIENTATION_HORIZONTAL)
         ],
     )
-    monkeypatch.setattr(OCR, "recognize", lambda self, img: "こんにちは")
+    monkeypatch.setattr(OCR, "recognize", lambda self, img, mask=None, dilate=0: "こんにちは")
     monkeypatch.setattr(OllamaTranslator, "health_check", lambda self: True)
     monkeypatch.setattr(
         OllamaTranslator,
@@ -114,7 +114,7 @@ def test_e2e_skip_translate_with_stage_switches(
             TextRegion(bbox=(80, 100, 220, 140), orientation=ORIENTATION_HORIZONTAL)
         ],
     )
-    monkeypatch.setattr(OCR, "recognize", lambda self, img: "こんにちは")
+    monkeypatch.setattr(OCR, "recognize", lambda self, img, mask=None, dilate=0: "こんにちは")
     # mock OllamaTranslator.health_check 跳过实际连接；translate_batch 不应被调用
     monkeypatch.setattr(OllamaTranslator, "health_check", lambda self: True)
     monkeypatch.setattr(OllamaTranslator, "summarize", lambda self, c, t: "摘要")
@@ -125,10 +125,10 @@ def test_e2e_skip_translate_with_stage_switches(
     )
     monkeypatch.setattr(OllamaTranslator, "translate_batch", mock_translate_batch)
 
+    from manga_translator.models.options import PipelineOptions
     from manga_translator.pipeline.runner import run_full_pipeline
 
-    project = run_full_pipeline(
-        leaf,
+    options = PipelineOptions(
         ollama_url="http://localhost:11434",
         model="test",
         context_size=4096,
@@ -141,6 +141,7 @@ def test_e2e_skip_translate_with_stage_switches(
             STAGE_KEY_EMBED: StageSwitch(enabled=True),
         },
     )
+    project = run_full_pipeline(leaf, options)
 
     # 1. translate_batch 不应被调用（翻译阶段被跳过）
     mock_translate_batch.assert_not_called()
@@ -180,13 +181,13 @@ def test_e2e_batch_processing_isolates_failures(
     leaf_paths = [str(tmp_path / name) for name in ("ch1", "ch2", "ch3")]
 
     # mock run_full_pipeline：ch2 抛 MangaTranslatorError，其他正常返回
-    def fake_run(leaf, **kwargs):
+    def fake_run(leaf, options, **kwargs):
         if "ch2" in str(leaf):
             raise MangaTranslatorError("ch2 模拟失败")
         return MagicMock()
 
     monkeypatch.setattr(
-        "manga_translator.web.tasks._resolve_font",
+        "manga_translator.web.tasks.resolve_font",
         lambda fp: Path("/fake/font.ttf"),
     )
     monkeypatch.setattr(
@@ -258,21 +259,21 @@ def test_e2e_custom_export_naming(
     _create_test_manga(leaf, count=1)
     _install_full_pipeline_mocks(monkeypatch)
 
+    from manga_translator.models.options import PipelineOptions
     from manga_translator.pipeline.runner import run_full_pipeline
 
     cfg = AppConfig(
         export_prefix="汉化_",
         export_suffix="_v2",
     )
-    project = run_full_pipeline(
-        leaf,
+    options = PipelineOptions(
         ollama_url="http://localhost:11434",
         model="test",
         context_size=4096,
         font_path=available_font_path,
         resume=False,
-        config=cfg,
     )
+    project = run_full_pipeline(leaf, options, config=cfg)
     assert project.stage == STAGE_EMBEDDED
 
     # 计算导出目录路径
@@ -307,18 +308,18 @@ def test_e2e_export_to_sibling_folder_keeps_original_name(
     _create_test_manga(leaf, count=1)
     _install_full_pipeline_mocks(monkeypatch)
 
+    from manga_translator.models.options import PipelineOptions
     from manga_translator.pipeline.runner import run_full_pipeline
 
     # 传入默认 AppConfig（export_suffix=" [klj机翻]"），让 embed 按命名规则导出
-    project = run_full_pipeline(
-        leaf,
+    options = PipelineOptions(
         ollama_url="http://localhost:11434",
         model="test",
         context_size=4096,
         font_path=available_font_path,
         resume=False,
-        config=AppConfig(),
     )
+    project = run_full_pipeline(leaf, options, config=AppConfig())
     assert project.stage == STAGE_EMBEDDED
 
     # 导出模式：嵌字结果保存到同层级新建文件夹，文件名保持原名

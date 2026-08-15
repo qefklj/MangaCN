@@ -211,27 +211,33 @@ def test_start_pipeline_accepts_stage_switches(client, monkeypatch):
     """POST /api/projects/{leaf}/start 接受 stage_switches 字段（SubTask 33.4 后端联动）。
 
     前端构造的请求体含 stage_switches，后端应透传给 run_full_pipeline。
-    用 monkeypatch 替换 run_full_pipeline，轮询 /progress 等待子线程执行
-    完成后，再断言 captured 中含 stage_switches 字段且值为请求体传入的值。
+    在 start_pipeline 层拦截 cfg_dict，验证 stage_switches 已正确转换为
+    DomainStageSwitch 并包含在 cfg_dict 中。
     """
-    import time
     from pathlib import Path as _Path
     from unittest.mock import MagicMock
 
+    from manga_translator.models.stage import StageSwitch as DomainStageSwitch
+
     captured = {}
+    original_start = None
 
-    def fake_run(leaf, **kwargs):
-        captured.update(kwargs)
-        return MagicMock()
+    def capturing_start(self, leaf, cfg, **kwargs):
+        captured["cfg"] = cfg
+        return original_start(self, leaf, cfg, **kwargs)
 
-    monkeypatch.setattr(
-        "manga_translator.web.tasks._resolve_font",
-        lambda fp: _Path("/fake/font.ttf"),
-    )
+    # 获取 TaskManager 实例的 start_pipeline 方法并替换
+    from manga_translator.web.task_manager import TaskManager
+
+    original_start = TaskManager.start_pipeline
+    monkeypatch.setattr(TaskManager, "start_pipeline", capturing_start)
+
+    # 同样需要阻止 run_full_pipeline 实际执行，避免子线程卡住
     monkeypatch.setattr(
         "manga_translator.web.task_manager.run_full_pipeline",
-        fake_run,
+        lambda *a, **kw: MagicMock(),
     )
+
     payload = {
         "ollama_url": "http://localhost:11434",
         "model": "test",
@@ -247,33 +253,25 @@ def test_start_pipeline_accepts_stage_switches(client, monkeypatch):
     resp = client.post("/api/projects/ch1/start", json=payload)
     assert resp.status_code == 202
 
-    # run_full_pipeline 在 TaskManager 子线程内异步执行，需轮询 /progress
-    # 直到 task_status 进入终态（done/failed），确保 fake_run 已被调用
-    deadline = time.time() + 5.0
-    while time.time() < deadline:
-        if "stage_switches" in captured:
-            break
-        time.sleep(0.05)
-
-    # stage_switches 应被透传到 run_full_pipeline
-    assert "stage_switches" in captured
-    assert captured["stage_switches"]["translate"].enabled is False
-    assert captured["stage_switches"]["extract"].enabled is True
+    # cfg 应包含 stage_switches，且值为 DomainStageSwitch 对象
+    assert "cfg" in captured, "start_pipeline 未被调用"
+    cfg = captured["cfg"]
+    assert "stage_switches" in cfg
+    switches = cfg["stage_switches"]
+    assert isinstance(switches, dict)
+    # translate 的 enabled 应为 False
+    assert switches["translate"].enabled is False
+    assert switches["extract"].enabled is True
 
 
-# === SubTask 33.5: bbox 编辑器「重新提取此图」按钮 ===
+# === SubTask 33.5: bbox 编辑器「重新提取此图」按钮（V1.19.0 已移除） ===
 
 
-def test_project_page_renders_reextract_buttons(client, extracted_leaf):
-    """项目详情页含「重新提取此图」按钮（SubTask 33.5）。
-
-    V1.1.3 Task 4 移除全量块表后，块表顶部「重新提取所有」按钮（#reextract-all-btn）
-    一并移除，故仅断言 bbox 编辑器底部「重新提取此图」按钮（#reextract-current-image-btn，
-    Task 21）仍然存在。该按钮位于保留的 #bbox-modal 内，不受 Task 4 重构影响。
-    """
+def test_project_page_has_no_reextract_button(client, extracted_leaf):
+    """V1.19.0 bbox-modal 已删除，「重新提取此图」按钮不再存在于项目详情页。"""
     resp = client.get(f"/projects/{extracted_leaf}")
     assert resp.status_code == 200
-    assert 'id="reextract-current-image-btn"' in resp.text
+    assert 'id="reextract-current-image-btn"' not in resp.text
 
 
 def test_app_js_contains_reextract_button_bindings(client):
@@ -332,30 +330,32 @@ def test_app_js_contains_embed_adjuster_class(client):
 
 
 def test_settings_page_renders_export_config_fields(client):
-    """设置页 HTML 含导出命名字段（Task 24 / SubTask 33 配套）。
+    """设置页 HTML 含导出命名字段与导出/导入按钮（V2.3.11 更新）。
 
     覆盖 settings.html 中：
-    - #export-prefix / #export-suffix：前缀/后缀文本输入
-    - #save-export-config-btn：保存按钮
+    - #export-prefix / #export-suffix：前缀/后缀文本输入（通过全局保存按钮保存）
+    - onclick="exportConfig()" / onclick="importConfig()"：导出/导入按钮
     """
     resp = client.get("/settings")
     assert resp.status_code == 200
     assert 'id="export-prefix"' in resp.text
     assert 'id="export-suffix"' in resp.text
-    assert 'id="save-export-config-btn"' in resp.text
+    # V2.3.11：移除独立保存按钮，改用全局保存；新增导出/导入按钮
+    assert 'id="save-export-config-btn"' not in resp.text
+    assert 'exportConfig()' in resp.text
+    assert 'importConfig()' in resp.text
 
 
-def test_app_js_contains_init_export_config_form(client):
-    """settings.js 含 initExportConfigForm 函数（Task 24 配套）。
+def test_app_js_contains_export_import_config(client):
+    """settings.js 含 exportConfig / importConfig 函数（V2.3.11 替换原 initExportConfigForm）。
 
-    前端进入设置页时调用该函数拉取 /api/config/export 并回填表单，
-    保存按钮点击时 PUT 更新。
-    ESM 拆分后该函数移至 modules/settings.js。
+    前端导出配置通过 GET /api/config 下载 JSON 文件；
+    导入配置通过文件选择框读取 JSON 后 PATCH /api/config。
     """
     resp = client.get("/static/modules/settings.js")
     assert resp.status_code == 200
-    assert "initExportConfigForm" in resp.text
-    assert "/api/config/export" in resp.text
+    assert "exportConfig" in resp.text
+    assert "importConfig" in resp.text
 
 
 # === 样式表断言（Task 16-24 前端样式存在性）===
