@@ -1,32 +1,32 @@
-"""项目状态的 JSON 持久化。
+"""项目状态的 JSON 持久化 + SQLite images/blocks 存储。
 
-每个叶子文件夹下生成 `.manga_translator/project.json`：
+V2.1.6：project.json 仅保留元信息（<1KB），images + blocks 存储在 project.db。
+每个叶子文件夹下：
     some_manga/
     ├── page_001.jpg
-    ├── page_001_cn.jpg
     ├── .manga_translator/
-    │   ├── project.json
+    │   ├── project.json      # 元信息（仅 <1KB，不含 images/blocks）
+    │   ├── project.db        # images + blocks SQLite 数据库
     │   └── run.log
 
-写入采用原子替换（先写临时文件再 rename），避免崩溃时损坏已有状态。
+写入顺序保证一致性：先写 SQLite（事务内），成功后再写 JSON。
 """
 from __future__ import annotations
 
 import json
 import logging
-import os
 import tempfile
-import time
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING
 
 from ..exceptions import ProjectCorruptedError, ProjectIOError
 from ..models.project import Project
-from ..models.text_block import SUPPORTED_IMAGE_EXTS
-# S1-1：TreeNode 已迁移到 models/tree.py，消除 storage→web 反向依赖。
-# storage 层直接 import models 层的数据模型构造项目树。
-from ..models.tree import TreeNode
+from .paths import (
+    ensure_project_dirs,
+    project_dir,
+    project_json_path,
+)
 
 if TYPE_CHECKING:
     # 仅用于类型检查，运行时不导入，避免 storage → web → storage 循环依赖
@@ -34,50 +34,55 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# 项目元数据目录名（叶子文件夹下）
-PROJECT_DIRNAME = ".manga_translator"
-PROJECT_FILENAME = "project.json"
-LOG_FILENAME = "run.log"
+
+def _now_iso() -> str:
+    """当前时间 ISO 字符串（秒精度）。"""
+    return datetime.now().isoformat(timespec="seconds")
 
 
-def project_dir(leaf_folder: str | Path) -> Path:
-    """叶子文件夹下的 .manga_translator/ 目录。"""
-    return Path(leaf_folder) / PROJECT_DIRNAME
+def save_project(
+    project: Project,
+    leaf_folder: str | Path | None = None,
+    root_path: str | Path | None = None,  # V2.1.7 新增
+) -> Path:
+    """保存项目（V2.1.6：先写 SQLite images/blocks，再写 JSON 元信息）。
 
+    V2.1.7 新增 root_path 参数：传入时同步刷新跨项目索引（UPSERT）。
+    不传入时跳过索引同步（向后兼容，索引由冷启动修复）。
 
-def project_json_path(leaf_folder: str | Path) -> Path:
-    """project.json 完整路径。"""
-    return project_dir(leaf_folder) / PROJECT_FILENAME
-
-
-def log_path(leaf_folder: str | Path) -> Path:
-    """run.log 完整路径。"""
-    return project_dir(leaf_folder) / LOG_FILENAME
-
-
-def ensure_project_dirs(leaf_folder: str | Path) -> Path:
-    """确保 .manga_translator/ 目录存在，返回该路径。"""
-    p = project_dir(leaf_folder)
-    p.mkdir(parents=True, exist_ok=True)
-    return p
-
-
-def save_project(project: Project, leaf_folder: str | Path | None = None) -> Path:
-    """保存项目状态到 project.json。
-
-    leaf_folder 默认使用 project.root_path。
-    返回写入的路径。
+    写入顺序（保证一致性）：
+    1. 更新 updated_at 时间戳
+    2. 写 SQLite project.db（事务内全量替换 images + blocks）— 失败则抛异常，不写 JSON
+    3. 写 project.json（元信息 + image_count/block_count 缓存字段，images 为空数组）
+    4. V2.1.7：同步刷新跨项目索引（root_path 非 None 时）
     """
-    folder = Path(leaf_folder) if leaf_folder else Path(project.root_path)
-    ensure_project_dirs(folder)
-    target = project_json_path(folder)
+    if leaf_folder is None:
+        leaf_folder = project.root_path
+    leaf_folder = Path(leaf_folder)
+    ensure_project_dirs(leaf_folder)
 
-    # 更新时间戳
-    project.updated_at = datetime.now().isoformat(timespec="seconds")
+    project.updated_at = _now_iso()
 
-    data = project.to_dict()
+    # 1. 先写 SQLite（事务内全量替换 images + blocks）
+    from .blocks_store import _db_exists, _replace_all_images_and_blocks, get_connection
+
+    image_count = len(project.images)
+    block_count = sum(len(img.blocks) for img in project.images)
+
+    if image_count > 0 or _db_exists(leaf_folder):
+        conn = get_connection(leaf_folder)
+        try:
+            _replace_all_images_and_blocks(conn, project.images)
+        finally:
+            conn.close()
+
+    # 2. 再写 project.json（仅元信息，images 替换为空数组）
+    data = project.to_dict()  # to_dict 输出实际 images 数据
+    data["images"] = []  # JSON 文件中 images 始终为空（数据在 SQLite）
+    data["image_count"] = image_count
+    data["block_count"] = block_count
+    target = project_json_path(leaf_folder)
     try:
-        # 原子写：临时文件 + rename
         with tempfile.NamedTemporaryFile(
             mode="w",
             dir=str(target.parent),
@@ -88,7 +93,7 @@ def save_project(project: Project, leaf_folder: str | Path | None = None) -> Pat
         ) as tmp:
             json.dump(data, tmp, ensure_ascii=False, indent=2)
             tmp_path = Path(tmp.name)
-        _atomic_replace(tmp_path, target)
+        atomic_replace(tmp_path, target)
     except OSError as e:
         # 清理临时文件
         try:
@@ -97,34 +102,62 @@ def save_project(project: Project, leaf_folder: str | Path | None = None) -> Pat
             pass
         raise ProjectIOError(f"写入项目文件失败 {target}: {e}") from e
 
+    # V2.1.7：同步刷新跨项目索引（root_path 非 None 时）
+    if root_path is not None:
+        import sqlite3
+
+        from .project_index_store import upsert_project_index
+
+        leaf = Path(leaf_folder) if leaf_folder else Path(project.root_path)
+        root_abs = Path(root_path)
+        try:
+            rel = str(leaf.relative_to(root_abs)).replace("\\", "/")
+        except ValueError:
+            # leaf 不在 root_path 下，跳过索引同步
+            logger.warning("leaf %s 不在 root %s 下，跳过索引同步", leaf, root_abs)
+        else:
+            try:
+                upsert_project_index(
+                    root_path=str(root_abs).replace("\\", "/"),
+                    leaf_path=rel,
+                    leaf_name=leaf.name,
+                    stage=project.stage,
+                    image_count=image_count,
+                    block_count=block_count,
+                    has_errors=bool(project.errors),
+                    updated_at=project.updated_at,
+                )
+            except sqlite3.Error as e:
+                # 索引更新失败不阻塞 save_project（索引可由冷启动修复）
+                logger.warning("跨项目索引更新失败，将在下次启动时修复: %s", e)
+
     logger.debug("项目已保存到 %s", target)
     return target
 
 
-def _atomic_replace(src: Path, dst: Path, max_attempts: int = 6, backoff: float = 0.05) -> None:
-    """在 Windows 上对 os.replace 做重试，避免文件被并发读取时 PermissionError。
+from ._fileutil import atomic_replace  # S3：抽取到 _fileutil.py 共享单一实现
 
-    Windows 上若另一进程/线程正在读取 dst（如 /progress 路由 load_project），
-    os.replace 会抛 PermissionError [WinError 5]。短退避后重试通常即可成功，
-    总等待上限约 max_attempts * backoff 秒（默认 0.3s），不影响正常路径性能。
+
+def _needs_migration(data: dict, db_file: Path) -> bool:
+    """检测是否需要从旧 JSON 迁移 images 到 SQLite。
+
+    需要迁移：project.json 中 images 非空（旧格式）。
+    不需要迁移：images 为空（新格式或新项目），或 SQLite 已有数据。
     """
-    last_err: OSError | None = None
-    for attempt in range(max_attempts):
-        try:
-            os.replace(src, dst)
-            return
-        except PermissionError as e:
-            last_err = e
-            if attempt < max_attempts - 1:
-                time.sleep(backoff)
-    assert last_err is not None
-    raise last_err
+    if not data.get("images"):
+        return False  # images 为空，无需迁移
+    if db_file.exists():
+        return False  # SQLite 已存在，可能已迁移
+    return True
 
 
 def load_project(leaf_folder: str | Path) -> Project | None:
-    """加载项目状态。
+    """加载项目（V2.1.6：JSON 元信息 + SQLite images/blocks）。
 
-    文件不存在返回 None；存在但损坏抛 ProjectCorruptedError。
+    1. 读 project.json 元信息
+    2. 如需迁移（旧格式 images 非空）：get_connection 触发迁移 → 从 SQLite 加载
+    3. 如 SQLite 已存在（新格式）：从 SQLite 加载 images + blocks
+    4. 否则（新项目）：images 保持空列表
     """
     target = project_json_path(leaf_folder)
     if not target.exists():
@@ -140,6 +173,27 @@ def load_project(leaf_folder: str | Path) -> Project | None:
         ) from e
     except OSError as e:
         raise ProjectIOError(f"读取项目文件失败 {target}: {e}") from e
+
+    # V2.1.6：从 SQLite 加载 images + blocks
+    from .blocks_store import _db_path, get_connection, load_all_images_with_blocks
+
+    db_file = _db_path(leaf_folder)
+
+    if _needs_migration(data, db_file):
+        # 旧格式：project.json 中有 images 数据，get_connection 内部 _ensure_migration 会迁移
+        conn = get_connection(leaf_folder)
+        try:
+            data["images"] = load_all_images_with_blocks(conn)
+        finally:
+            conn.close()
+    elif db_file.exists():
+        # 新格式：images 在 SQLite 中
+        conn = get_connection(leaf_folder)
+        try:
+            data["images"] = load_all_images_with_blocks(conn)
+        finally:
+            conn.close()
+    # else: 新项目，无 images 数据，data["images"] 保持空列表
 
     try:
         return Project.from_dict(data)
@@ -182,202 +236,7 @@ def delete_project(leaf_folder: str | Path) -> None:
         shutil.rmtree(p)
 
 
-def setup_logging(leaf_folder: str | Path, level: int = logging.INFO) -> logging.Handler:
-    """为指定项目配置文件日志 handler，返回该 handler。
-
-    调用方负责在结束时 handler.close()，或使用模块级 logger 即可。
-
-    幂等性：重复调用同一路径会先移除旧 handler 再加新的，
-    避免测试或断点续做场景下 handler 累积导致日志被重复写入多次。
-    """
-    ensure_project_dirs(leaf_folder)
-    logger = logging.getLogger("manga_translator")
-    log_file = log_path(leaf_folder)
-
-    # 放行 level 及以上日志到 handler：logger 默认 NOTSET 时继承 root 的 WARNING，
-    # 会过滤掉 INFO 级别记录导致文件日志为空（Web 模式未调用 basicConfig），
-    # 故在 logger 当前有效级别更严格时显式降到 level，仅放宽不收紧
-    if logger.getEffectiveLevel() > level:
-        logger.setLevel(level)
-
-    # 先移除指向同一日志文件的旧 handler，避免累积
-    # 累积会导致一条日志被写入多次，并使测试结束后子线程持有已关闭的 stream
-    for h in list(logger.handlers):
-        if isinstance(h, logging.FileHandler) and getattr(h, "baseFilename", None) == str(log_file):
-            try:
-                h.close()
-            except OSError:
-                # 文件已被外部关闭或不可访问：忽略，仍从 logger 移除
-                pass
-            logger.removeHandler(h)
-
-    handler = logging.FileHandler(log_file, encoding="utf-8")
-    handler.setLevel(level)
-    handler.setFormatter(
-        logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
-    )
-    logger.addHandler(handler)
-    return handler
-
-
-# ---- V1.1：目录树构建与导出目录命名 ----
-
-
-class TaskStatusProvider(Protocol):
-    """提供 task_status 查询的协议，解耦 storage 与 web 层。
-
-    storage 层不能 import web 层（分层架构约束），但 build_project_tree
-    又需要查询 TaskManager 持有的实时任务状态。此处定义 Protocol，
-    让 TaskManager 隐式满足该协议（鸭子类型），storage 层仅依赖协议
-    而非具体 TaskManager 类型，避免循环导入。
-
-    get_status 返回的对象需含 .status 字段（与 TaskManager.TaskStatus 对齐）。
-    """
-
-    def get_status(self, leaf: Path) -> Any:
-        """返回 leaf 对应的 TaskStatus 对象（含 .status 字段）。"""
-        ...
-
-
-def build_project_tree(
-    root: str | Path,
-    task_manager: TaskStatusProvider | None = None,
-) -> TreeNode:
-    """递归扫描 root 构建 TreeNode 目录树。
-
-    与 pipeline.utils.discover_leaf_folders 的叶子定义保持一致：
-    「无子文件夹且包含至少一张图片」为叶子；空目录被剪枝不进入树，
-    避免前端展示大量无意义空节点。
-
-    叶子的 page_count/stage 优先从 project.json 读取（已提取项目），
-    未提取时实时扫描图片数；这样前端可基于 has_project 区分
-    「待启动」与「断点续做」两种状态，决定渲染按钮与提示文案。
-
-    损坏的 project.json 不会阻塞整棵树加载：捕获 ProjectCorruptedError /
-    ProjectIOError 后将 has_project 置为 False 并记录 warning，
-    便于运维定位损坏文件而不影响其他项目的展示与操作。
-
-    task_manager 注入让前端能看到实时运行状态而非磁盘上的 stage：
-    - 非 None 时调用 get_status(leaf).status 写入 leaf_info.task_status
-    - None 时 task_status 保持默认 "idle"，向后兼容旧调用方
-
-    架构说明：本函数严格来说属 application 层职责（编排存储读取 + 任务状态聚合），
-    当前放在 storage 层便于与 project_store 的项目读取逻辑协同，避免跨层往返。
-    未来若引入独立 application 层，可将其迁移至 application/services.py。
-    """
-    root_path = Path(root)
-    node = _build_tree_node(root_path, root_path, task_manager)
-    # root 自身为空目录时仍返回根节点，让前端能渲染「无项目」空状态
-    if node is None:
-        return TreeNode(name=root_path.name or ".", path=".")
-    return node
-
-
-# 工具自身会产生的子目录名，在叶子判定时忽略
-# 嵌字后会生成 output/ 子目录，不应使父目录失去叶子身份
-_TOOL_DIRS = frozenset({"output", ".manga_translator"})
-
-
-def _build_tree_node(
-    folder: Path, root: Path, task_manager: TaskStatusProvider | None = None
-) -> TreeNode | None:
-    """递归构建单个节点。
-
-    返回 None 表示该节点应被剪枝（既非叶子也无有效子节点）。
-    返回 TreeNode 时：分支节点 children 非空、leaf_info 为 None；
-    叶子节点 leaf_info 非空、children 为空。
-    """
-    # 跳过工具自身子目录（output/.manga_translator）和以 . 开头的隐藏目录，
-    # 与 discover_leaf_folders 保持一致，避免元数据目录混入树
-    real_subdirs = [
-        p for p in folder.iterdir()
-        if p.is_dir() and p.name not in _TOOL_DIRS and not p.name.startswith(".")
-    ]
-    rel = folder.relative_to(root)
-    # 路径用 POSIX 风格正斜杠，根目录用 "."，便于跨平台统一处理
-    path_str = "." if str(rel) == "." else str(rel).replace("\\", "/")
-
-    if not real_subdirs:
-        # 叶子候选：必须含至少一张图片，否则视为空目录剪枝
-        images = [
-            p for p in folder.iterdir()
-            if p.is_file() and p.suffix.lower() in SUPPORTED_IMAGE_EXTS
-        ]
-        if not images:
-            return None
-        return _build_leaf_node(folder, path_str, images, task_manager)
-
-    # 分支节点：递归构建 children，过滤掉空子目录
-    children: list[TreeNode] = []
-    for sub in real_subdirs:
-        child = _build_tree_node(sub, root, task_manager)
-        if child is not None:
-            children.append(child)
-    # 分支节点无任何有效子节点（全部子目录均为空）时剪枝
-    if not children:
-        return None
-    return TreeNode(
-        name=folder.name,
-        path=path_str,
-        children=children,
-    )
-
-
-def _build_leaf_node(
-    folder: Path,
-    path_str: str,
-    images: list[Path],
-    task_manager: TaskStatusProvider | None = None,
-) -> TreeNode:
-    """构造叶子节点：从 project.json 读 stage / images 数，回退到实时扫描。
-
-    task_manager 非 None 时查询实时任务状态写入 leaf_info.task_status，
-    让前端区分「磁盘 stage」与「正在运行」。
-    """
-    has_project = project_json_path(folder).exists()
-    stage = ""
-    # 默认 page_count：实时扫描的图片数，避免未提取项目强制读 project.json
-    page_count = len(images)
-
-    if has_project:
-        try:
-            proj = load_project(folder)
-        except (ProjectCorruptedError, ProjectIOError) as e:
-            # 损坏项目不阻塞整棵树展示；前端可显示「项目损坏」并引导修复
-            logger.warning("项目文件损坏，跳过读取 %s: %s", folder, e)
-            has_project = False
-            proj = None
-        else:
-            if proj is not None and proj.images:
-                # 已提取项目：以 project.json 中记录的图片数为准，
-                # 因为可能存在「提取时含图、后续原图被删」的情况，
-                # 此时 project.json 仍是断点续做的权威来源
-                page_count = len(proj.images)
-                stage = proj.stage
-
-    # 实时任务状态注入：未注入 task_manager 时回退到默认 "idle"
-    task_status = "idle"
-    if task_manager is not None:
-        try:
-            task_status = task_manager.get_status(folder).status
-        except (AttributeError, TypeError) as e:
-            # task_manager 不符合 Protocol（缺 get_status 或返回值无 .status）
-            # 不静默吞异常：记录 warning 让运维定位协议实现错误
-            logger.warning(
-                "task_manager 查询 %s 状态失败，回退 idle: %s", folder, e
-            )
-
-    return TreeNode(
-        name=folder.name,
-        path=path_str,
-        leaf_info=TreeNode.LeafInfo(
-            path=path_str,
-            page_count=page_count,
-            stage=stage,
-            has_project=has_project,
-            task_status=task_status,
-        ),
-    )
+# ---- V1.1：导出目录命名 ----
 
 
 def export_dir(leaf_path: str | Path, cfg) -> Path:

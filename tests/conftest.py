@@ -44,6 +44,18 @@ def _reset_manga_translator_logger():
     logger.propagate = saved_propagate
 
 
+@pytest.fixture(autouse=True)
+def _isolate_user_config(tmp_path: Path, monkeypatch):
+    """隔离用户级配置，避免测试机真实 ~/.manga_translator/config.toml 污染测试。
+
+    V1.18.1 起 load_config 检测旧 "white" 值会抛 ConfigError，若测试机用户配置
+    含旧值会导致所有调 load_config 的测试（含 create_app 初始化、task_manager 等）
+    失败。将 Path.home 重定向到临时目录，使 _user_config_path() 指向不存在的路径，
+    load_config 仅读 workspace_override 或返回默认值。
+    """
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "fake_home")
+
+
 @pytest.fixture
 def tmp_leaf_folder(tmp_path: Path) -> Path:
     """临时叶子文件夹（含 2 张测试图）。"""
