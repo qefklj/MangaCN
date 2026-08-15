@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "manga-translator"
-version = "0.1.0"
+version = "2.2.2"
 description = "日文漫画汉化工具：OCR 提取 + Ollama 翻译 + 嵌字回填"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -53,6 +53,18 @@ ocr = [
 onnx = ["onnxruntime>=1.16.0"]              # LaMa 系列修复后端（CPU 推理）
 gpu = ["onnxruntime-gpu>=1.16.0"]            # LaMa 系列 + GPU 加速（与 onnx 二选一）
 manga = ["torch>=2.0.0"]                     # manga_inpaintor 后端（PyTorch JIT）
+# V1.19.4：PaddleOCR 一体化后端（检测+识别，适合无泡彩色竖排日文）
+# paddlepaddle-gpu 需按 CUDA 版本单独安装，见 README 说明
+paddleocr = [
+    "paddleocr>=2.7.0",
+    "paddlepaddle>=2.6.0",
+]
+# SD 修复后端（anything-4.0 + LCM-LoRA 加速）
+sd = [
+    "diffusers>=0.30.0",
+    "accelerate>=0.30.0",
+    "peft>=0.12.0",
+]
 
 [project.scripts]
 manga-translator = "manga_translator.cli.main:app"
@@ -62,7 +74,7 @@ where = ["."]
 include = ["manga_translator*"]
 
 [tool.setuptools.package-data]
-manga_translator = ["fonts/*.otf", "fonts/*.ttf", "web/templates/*.html", "web/static/**/*"]
+manga_translator = ["web/templates/*.html", "web/static/**/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -73,6 +85,9 @@ tmp_path_retention_policy = "none"
 filterwarnings = [
     "ignore::DeprecationWarning",
     "ignore::PendingDeprecationWarning",
+]
+markers = [
+    "gpu: 需要 CUDA/GPU 环境的测试（无 GPU 时自动 skip）",
 ]
 
 [tool.coverage.run]

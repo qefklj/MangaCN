@@ -1,0 +1,26 @@
+# 统一文本文件行尾为 LF（git 存储），工作树 checkout 由 core.autocrlf 决定
+* text=auto
+*.py text eol=lf
+*.md text eol=lf
+*.js text eol=lf
+*.html text eol=lf
+*.css text eol=lf
+*.toml text eol=lf
+*.json text eol=lf
+*.sh text eol=lf
+*.txt text eol=lf
+*.cfg text eol=lf
+*.ini text eol=lf
+
+# 二进制文件
+*.exe binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.onnx binary
+*.bin binary
+*.db binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.otf binary
