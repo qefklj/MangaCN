@@ -7,15 +7,15 @@
 自 0.1.0 起内嵌 dmMaze/comic-text-detector 推理代码，
 替代已下线的 comic-text-detector PyPI 包（原 GitHub 仓库已 404）。
 模型权重与 manga-image-translator 共用同一份 .pt 文件。
+
+2.3.15 L4：CTD 适配逻辑迁至 infrastructure/detection/ctd_adapter.py，
+core 通过依赖注入接收检测后端实例，不再直接 import infrastructure。
 """
 from __future__ import annotations
 
 import logging
-import urllib.error
-import urllib.request
 import warnings
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 import cv2
@@ -32,15 +32,6 @@ VERTICAL_ASPECT_THRESHOLD = 1.2
 
 # 检测默认输入尺寸
 DEFAULT_INPUT_SIZE = 1024
-
-# 模型权重下载地址（与 manga-image-translator 共用 beta-0.3 版本）
-# 主地址 + 镜像 fallback（国内用户直连 GitHub 可能超时）
-_MODEL_URLS = [
-    "https://github.com/zyddnys/manga-image-translator/releases/download/"
-    "beta-0.3/comictextdetector.pt",
-    "https://ghproxy.net/https://github.com/zyddnys/manga-image-translator/"
-    "releases/download/beta-0.3/comictextdetector.pt",
-]
 
 
 @dataclass(frozen=True)
@@ -90,144 +81,148 @@ def _contain_ratio(
     return inter / small_area if small_area > 0 else 0.0
 
 
-def _suppress_overlapping(
+def _merge_overlapping(
     regions: list[TextRegion],
-    contain_threshold: float = 0.8,
+    contain_threshold: float = 0.5,
 ) -> list[TextRegion]:
-    """V2.0.4.3：重叠抑制后处理。
+    """V2.2.3：重叠合并后处理。
 
-    规则：当大框包含小框面积 ≥ contain_threshold（默认 80%）时删除小框。
-    适用于 comic-text-detector 同时输出大框（多个区域合并）和小框的情况，
-    保留大框避免碎片化小框导致漏字。
+    规则：当大框覆盖小框面积 ≥ contain_threshold（默认 50%）时，
+    将这些互相覆盖的文本框合并为一个更大的文本框（并集 bbox），
+    删除原来互相覆盖的文本框。
+
+    V2.2.3 替代 V2.0.4.3 的"删除小框"策略：旧版直接删除小框会导致
+    小框内的文字丢失，新版取并集合并为大框，保留所有文字区域。
+
+    使用并查集处理连锁合并：A和B重叠→合并为AB，AB又和C重叠→合并为ABC。
 
     Args:
         regions: detector 原始输出（已按阅读顺序排序）
-        contain_threshold: 大框包含小框的面积比例阈值。小框被包含面积
-            占自身面积的比例超过此值时删除小框。
-            0.8=包含80%即删除（默认），1.0=完全包含才删除，0.5=一半重叠就删除
+        contain_threshold: 大框覆盖小框的面积比例阈值。小框被覆盖面积
+            占自身面积的比例超过此值时触发合并。
+            0.5=一半重叠就合并（默认），1.0=完全包含才合并
 
     Returns:
-        抑制后的 regions 列表（保持原排序）
+        合并后的 regions 列表（保持原排序，合并框放在组内首个框的位置）
     """
     if len(regions) <= 1:
         return list(regions)
-    # 按面积降序排序（大框优先），保留原索引以维持输出顺序
-    indexed = sorted(enumerate(regions), key=lambda x: -(_area(x[1].bbox)))
-    suppressed: set[int] = set()
-    for i, (idx_i, reg_i) in enumerate(indexed):
-        if idx_i in suppressed:
-            continue
-        for idx_j, reg_j in indexed[i + 1:]:
-            if idx_j in suppressed:
-                continue
-            # reg_i 是大框，reg_j 是小框
-            # 计算小框(reg_j)被大框(reg_i)包含的面积比例
-            contain_ratio = _contain_ratio(reg_i.bbox, reg_j.bbox)
+
+    n = len(regions)
+
+    # 并查集：处理连锁合并
+    parent = list(range(n))
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(x: int, y: int) -> None:
+        px, py = find(x), find(y)
+        if px != py:
+            parent[px] = py
+
+    # 按面积降序排序（大框优先判定），仅用于遍历顺序
+    order = sorted(range(n), key=lambda i: -_area(regions[i].bbox))
+
+    for pos_i, i in enumerate(order):
+        for j in order[pos_i + 1:]:
+            # i 是大框，j 是小框
+            contain_ratio = _contain_ratio(regions[i].bbox, regions[j].bbox)
             if contain_ratio >= contain_threshold:
-                suppressed.add(idx_j)  # 删除小框
-    # 保持原始顺序返回（regions 的原始顺序是阅读顺序）
-    return [reg for idx, reg in enumerate(regions) if idx not in suppressed]
+                union(i, j)
+
+    # 按根节点分组
+    groups: dict[int, list[int]] = {}
+    for i in range(n):
+        root = find(i)
+        groups.setdefault(root, []).append(i)
+
+    # 每组取并集，记录组内最小原始索引以保持阅读顺序
+    result_with_order: list[tuple[int, TextRegion]] = []
+    for group_indices in groups.values():
+        min_idx = min(group_indices)  # 组内最小原始索引，用于排序
+        if len(group_indices) == 1:
+            result_with_order.append((min_idx, regions[group_indices[0]]))
+            continue
+
+        # 并集 bbox
+        x1 = min(regions[i].bbox[0] for i in group_indices)
+        y1 = min(regions[i].bbox[1] for i in group_indices)
+        x2 = max(regions[i].bbox[2] for i in group_indices)
+        y2 = max(regions[i].bbox[3] for i in group_indices)
+        merged_bbox = (x1, y1, x2, y2)
+
+        # 取面积最大的框的方向
+        max_area_idx = max(group_indices, key=lambda i: _area(regions[i].bbox))
+        merged_orientation = regions[max_area_idx].orientation
+
+        # 合并 mask（取并集：np.maximum）
+        merged_mask = None
+        for i in group_indices:
+            if regions[i].mask is not None:
+                if merged_mask is None:
+                    merged_mask = np.zeros_like(regions[i].mask)
+                merged_mask = np.maximum(merged_mask, regions[i].mask)
+
+        result_with_order.append((min_idx, TextRegion(
+            bbox=merged_bbox,
+            orientation=merged_orientation,
+            label="text",
+            mask=merged_mask,
+        )))
+        logger.debug(
+            "合并 %d 个重叠框 → bbox=%s",
+            len(group_indices), merged_bbox,
+        )
+
+    # 按组内最小原始索引排序，保持阅读顺序
+    result_with_order.sort(key=lambda x: x[0])
+    return [r for _, r in result_with_order]
 
 
 class Detector:
-    """文字区域检测器，基于内嵌 comic-text-detector (dmMaze)。
+    """文字区域检测器，接收检测后端实例（依赖注入）。
 
-    模型懒加载：首次 detect() 时加载，进程内复用。
-    设备自动检测：优先 CUDA，回退 CPU。
-    模型权重自动下载到 .models/ 目录（~76 MB）。
+    编排逻辑（方向推断、排序、重叠合并）保留在 core 层，
+    模型加载与推理通过后端委托给 infrastructure。
+
+    Args:
+        backend: CTD 检测后端实例（``CTDDetectorBackend``），None 时检测会失败。
+        contain_threshold: bbox 重叠合并阈值（默认 0.5）。
+        min_side_ratio: 微小 bbox 过滤比例（V2.4.7）。bbox 短边小于图片
+            短边的该比例时视为微小 bbox 并从结果中过滤。0（默认）表示禁用。
     """
 
     def __init__(
         self,
-        device: str | None = None,
-        input_size: int = DEFAULT_INPUT_SIZE,
-        contain_threshold: float = 0.8,
+        backend: Any | None = None,
+        contain_threshold: float = 0.5,
+        min_side_ratio: float = 0.0,
     ):
-        self._device = device
-        self._input_size = input_size
-        self._model: Any | None = None
-        # V2.0.4.3：bbox 重叠抑制包含阈值，detect() 末尾调用 _suppress_overlapping
+        self._backend = backend
+        # V2.2.3：bbox 重叠合并阈值，detect() 末尾调用 _merge_overlapping
         self._contain_threshold = contain_threshold
+        # V2.4.7：微小 bbox 过滤比例（相对图片短边），detect() 中过滤
+        self._min_side_ratio = min_side_ratio
 
     def _ensure_loaded(self) -> None:
-        if self._model is not None:
-            return
-
-        device = self._device or self._autodetect_device()
-        logger.info("加载 YOLO 检测模型（device=%s, input_size=%d）",
-                    device, self._input_size)
-        try:
-            from .comic_text_detector import TextDetector as CTDTextDetector
-
-            model_path = self._resolve_model_path()
-            logger.info("使用本地模型: %s", model_path)
-            # S2-8：局部抑制 comic_text_detector 内部 torch 的 DeprecationWarning，
-            # 不污染进程级 warnings 配置
-            with warnings.catch_warnings():
-                warnings.simplefilter('ignore')
-                self._model = CTDTextDetector(
-                    model_path=str(model_path),
-                    input_size=self._input_size,
-                    device=device,
-                    act='leaky',
-                )
-        # CTDTextDetector 初始化可能抛：OSError(模型文件不可读)、
-        # RuntimeError(torch 模型加载失败)、ImportError(依赖缺失)、
-        # ValueError(参数无效)
-        except (OSError, RuntimeError, ImportError, ValueError) as e:
-            raise DetectionError(f"加载检测模型失败: {e}") from e
-
-    def _resolve_model_path(self) -> Path:
-        """解析模型权重路径：优先本地缓存，否则从 URL 下载。
-
-        查找顺序：config.models_dir > 包根 .models/ > 下载。
-        """
-        from ..config import load_config
-
-        config = load_config()
-        cache_dir = config.effective_models_dir()
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        local_path = cache_dir / "comictextdetector.pt"
-
-        if local_path.exists():
-            return local_path
-
-        logger.info("模型权重未缓存，开始下载（~76 MB）...")
-        last_error = None
-        for url in _MODEL_URLS:
-            try:
-                logger.info("尝试从 %s 下载", url.split("/")[-2])
-                urllib.request.urlretrieve(url, str(local_path))
-                logger.info("模型下载完成: %s (%.1f MB)",
-                            local_path, local_path.stat().st_size / 1e6)
-                return local_path
-            # urlretrieve 可能抛：URLError(网络错误)、OSError(本地文件写入失败，
-            # 也是 URLError/ConnectionError/TimeoutError 的父类)
-            except (urllib.error.URLError, OSError) as e:
-                last_error = e
-                logger.warning("下载失败 (%s): %s，尝试下一个地址", url.split("/")[-2], e)
-                continue
-        raise DetectionError(
-            f"下载模型权重失败（已尝试 {len(_MODEL_URLS)} 个地址）: {last_error}\n"
-            f"请手动从以下任一地址下载并放置到 {local_path}:\n" +
-            "\n".join(f"  {u}" for u in _MODEL_URLS)
-        ) from last_error
-
-    @staticmethod
-    def _autodetect_device() -> str:
-        """优先 CUDA，回退 CPU。"""
-        try:
-            import torch
-            if torch.cuda.is_available():
-                return "cuda"
-        except ImportError:
-            pass
-        return "cpu"
+        """确保后端已加载模型（无后端时抛出异常）。"""
+        if self._backend is not None:
+            self._backend.ensure_loaded()
 
     def detect(self, image: Image.Image) -> list[TextRegion]:
-        """检测图像中的文字区域，返回按位置排序的列表。"""
-        self._ensure_loaded()
-        assert self._model is not None
+        """检测图像中的文字区域，返回按位置排序的列表。
+
+        Raises:
+            DetectionError: 后端未注入或推理失败。
+        """
+        if self._backend is None:
+            raise DetectionError(
+                "Detector 未注入检测后端，请通过构造函数传入 CTDDetectorBackend 实例"
+            )
 
         # PIL Image → BGR numpy array（comic-text-detector 需要 BGR）
         rgb = image.convert("RGB")
@@ -235,12 +230,9 @@ class Detector:
         img_bgr = cv2.cvtColor(arr, cv2.COLOR_RGB2BGR)
 
         try:
-            # S2-8：局部抑制 comic_text_detector 推理过程中的 DeprecationWarning
             with warnings.catch_warnings():
                 warnings.simplefilter('ignore')
-                _mask, mask_refined, blk_list = self._model(img_bgr)
-        # 模型推理可能抛：RuntimeError(torch 推理失败)、
-        # ValueError(输入形状错误)、AttributeError(模型未加载)
+                _mask, mask_refined, blk_list = self._backend.detect_raw(img_bgr)
         except (RuntimeError, ValueError, AttributeError) as e:
             raise DetectionError(f"检测失败: {e}") from e
 
@@ -261,22 +253,32 @@ class Detector:
                 ORIENTATION_VERTICAL if getattr(blk, 'vertical', False)
                 else self._infer_orientation(bbox)
             )
-            regions.append(TextRegion(bbox=bbox, orientation=orientation, label="text", mask=mask_refined))
+            # V2.1.0.1：为每个 region 生成独立 mask
+            block_mask = None
+            if mask_refined is not None:
+                block_mask = np.zeros_like(mask_refined)
+                block_mask[y1:y2, x1:x2] = mask_refined[y1:y2, x1:x2]
+            regions.append(TextRegion(bbox=bbox, orientation=orientation, label="text", mask=block_mask))
+
+        # V2.4.7：微小 bbox 过滤：bbox 短边小于图片短边的 min_side_ratio 时视为微小 bbox 并过滤
+        # 在排序/重叠合并之前过滤，避免微小框被并入大字框后意外保留
+        if self._min_side_ratio > 0:
+            img_short_side = min(h, w)
+            min_side = max(1, img_short_side * self._min_side_ratio)
+            regions = [
+                r for r in regions
+                if min(r.bbox[2] - r.bbox[0], r.bbox[3] - r.bbox[1]) >= min_side
+            ]
 
         # 按从上到下、从右到左（漫画阅读顺序）排序
         regions.sort(key=lambda r: (r.bbox[1], -r.bbox[0]))
-        # V2.0.4.3：重叠抑制后处理（所有后端统一生效）
-        # 大框包含小框面积 ≥ contain_threshold 时删除小框，保留大框
-        regions = _suppress_overlapping(regions, contain_threshold=self._contain_threshold)
+        # V2.2.3：重叠合并后处理（所有后端统一生效）
+        regions = _merge_overlapping(regions, contain_threshold=self._contain_threshold)
         return regions
 
     @staticmethod
     def _infer_orientation(bbox: tuple[int, int, int, int]) -> str:
-        """根据 bbox 长宽比推断排版方向。
-
-        高 > 宽 * 1.2 视为竖排（日文漫画气泡常为竖长形）。
-        用户可在 pipeline 层用 orientation_override 强制覆盖。
-        """
+        """根据 bbox 长宽比推断排版方向。"""
         x1, y1, x2, y2 = bbox
         width = x2 - x1
         height = y2 - y1
@@ -286,7 +288,10 @@ class Detector:
 
 
 def detect_image(image_path: str | Path, detector: Detector | None = None) -> list[TextRegion]:
-    """便利函数：检测单张图片文件。"""
+    """便利函数：检测单张图片文件。
+
+    注意：detector 必须已注入后端，否则调用 detect 会抛出 DetectionError。
+    """
     detector = detector or Detector()
     with Image.open(image_path) as img:
         return detector.detect(img)

@@ -9,9 +9,14 @@ import pytest
 
 from manga_translator.core.budget import RoughEstimateCounter, TokenCounterProtocol
 from manga_translator.core.chunker import Chunk
+from manga_translator.core.translation_base import (
+    _clean_translation_value,
+    _extract_items_by_regex,
+    _parse_translation_json,
+    _strip_paired_quotes,
+)
 from manga_translator.core.translator import (
     OllamaTranslator,
-    _parse_translation_json,
     create_translator,
 )
 from manga_translator.exceptions import ConfigError, OllamaConnectionError, TranslationError
@@ -261,21 +266,21 @@ def test_translator_context_manager():
 
 
 def test_translator_num_predict_calculated_from_context_size():
-    """num_predict 应在构造时按 floor(context_size * 0.5) 一次性计算。
+    """num_predict 应在构造时按 floor(context_size * 0.6) 一次性计算。
 
-    V1.16.8：NUM_PREDICT_RATIO 从 0.3 提到 0.5。
+    V2.4.4：NUM_PREDICT_RATIO 从 0.5 提到 0.6。
     """
     translator = OllamaTranslator(context_size=8192)
-    # floor(8192 * 0.5) = 4096
-    assert translator._num_predict == 4096
+    # floor(8192 * 0.6) = 4915
+    assert translator._num_predict == 4915
     translator.close()
 
 
 def test_translator_chunk_input_budget_calculated_from_context_size():
-    """chunk_input_budget 应在构造时按 floor(context_size * 0.4) 一次性计算。"""
+    """chunk_input_budget 应在构造时按 floor(context_size * 0.3) 一次性计算。"""
     translator = OllamaTranslator(context_size=8192)
-    # floor(8192 * 0.4) = floor(3276.8) = 3276
-    assert translator._chunk_input_budget == 3276
+    # floor(8192 * 0.3) = floor(2457.6) = 2457
+    assert translator._chunk_input_budget == 2457
     translator.close()
 
 
@@ -319,15 +324,15 @@ def test_translator_summarize_uses_override():
 def test_translator_call_ollama_without_override_uses_default():
     """_call_ollama 不传 override 时，options.num_predict 应为 self._num_predict。"""
     translator = OllamaTranslator(context_size=8192)
-    # floor(8192 * 0.5) = 4096（V1.16.8：NUM_PREDICT_RATIO 从 0.3 提到 0.5）
-    assert translator._num_predict == 4096
+    # floor(8192 * 0.6) = 4915（V2.4.4：NUM_PREDICT_RATIO 从 0.5 提到 0.6）
+    assert translator._num_predict == 4915
 
     mock_resp = _mock_response("some content")
     with patch.object(httpx.Client, "post", return_value=mock_resp) as mock_post:
         translator._call_ollama("prompt", "system", 0.3)
 
     body = mock_post.call_args.kwargs["json"]
-    assert body["options"]["num_predict"] == 4096
+    assert body["options"]["num_predict"] == 4915
     translator.close()
 
 
@@ -588,3 +593,397 @@ def test_create_translator_passes_token_counter():
     translator = create_translator(cfg, token_counter=counter)
     assert translator._token_counter is counter
     translator.close()
+
+
+# ============================================================
+# V1.19.2：OllamaTranslator base_overhead 测试
+# ============================================================
+
+
+def test_ollama_translator_default_counter_has_overhead():
+    """V1.19.2：OllamaTranslator 默认 counter 含 base_overhead=10。"""
+    translator = OllamaTranslator()
+    counter = translator._token_counter
+    assert isinstance(counter, RoughEstimateCounter)
+    # 默认 base_overhead=10
+    assert counter.count("hello") == 10 + 2  # overhead + ceil(5/4)
+    assert counter.count_incremental("hello") == 2
+    translator.close()
+
+
+def test_ollama_translator_injected_counter_respected():
+    """V1.19.2：外部注入 counter 时，token_base_overhead 参数不生效。"""
+    # 注入 base_overhead=0 的 counter
+    injected = RoughEstimateCounter(base_overhead=0)
+    translator = OllamaTranslator(token_counter=injected, token_base_overhead=10)
+    # 注入的 counter 被尊重，base_overhead 仍为 0
+    assert translator._token_counter is injected
+    assert translator._token_counter.count("hello") == 2  # 无 overhead
+    translator.close()
+
+
+def test_ollama_translator_custom_base_overhead():
+    """V1.19.2：token_base_overhead 参数可自定义。"""
+    translator = OllamaTranslator(token_base_overhead=20)
+    counter = translator._token_counter
+    assert isinstance(counter, RoughEstimateCounter)
+    # 自定义 base_overhead=20
+    assert counter.count("hello") == 20 + 2  # overhead + ceil(5/4)
+    translator.close()
+
+
+# ============================================================
+# V2.0.5：num_ctx 同步测试
+# ============================================================
+
+
+def test_call_ollama_options_includes_num_ctx():
+    """V2.0.5：_call_ollama 的 options 必须包含 num_ctx=context_size。"""
+    translator = OllamaTranslator(context_size=16384)
+
+    mock_resp = _mock_response("some content")
+    with patch.object(httpx.Client, "post", return_value=mock_resp) as mock_post:
+        translator._call_ollama("prompt", "system", 0.3)
+
+    body = mock_post.call_args.kwargs["json"]
+    assert body["options"]["num_ctx"] == 16384
+    translator.close()
+
+
+def test_call_ollama_generate_options_includes_num_ctx():
+    """V2.0.5：_call_ollama_generate 的 options 必须包含 num_ctx=context_size。"""
+    translator = OllamaTranslator("http://localhost:11434", "test-model", context_size=16384)
+
+    mock_resp = _mock_generate_response("生成内容")
+    with patch.object(httpx.Client, "post", return_value=mock_resp) as mock_post:
+        translator._call_ollama_generate("prompt", "system", 0.3, 4096)
+
+    body = mock_post.call_args.kwargs["json"]
+    assert body["options"]["num_ctx"] == 16384
+    translator.close()
+
+
+@pytest.mark.parametrize("context_size", [4096, 16384, 32768])
+def test_num_ctx_matches_context_size(context_size):
+    """V2.0.5：不同 context_size 下 num_ctx 正确传递给 Ollama。"""
+    translator = OllamaTranslator(context_size=context_size)
+
+    mock_resp = _mock_response("content")
+    with patch.object(httpx.Client, "post", return_value=mock_resp) as mock_post:
+        translator._call_ollama("prompt", "system", 0.3)
+
+    body = mock_post.call_args.kwargs["json"]
+    assert body["options"]["num_ctx"] == context_size
+    translator.close()
+
+
+# ============================================================
+# V2.0.5：正则提取改进测试
+# ============================================================
+
+
+def test_extract_items_by_regex_with_escaped_quotes():
+    """V2.0.5：LLM 输出含 \\\" 转义的译文，正则提取后应还原为 "。"""
+    raw = (
+        '[\n'
+        '  {"id": "blk_000_000", "translation": "他说\\"你好\\""}\n'
+        ']'
+    )
+    result = _extract_items_by_regex(raw, {"blk_000_000"})
+    assert result.get("blk_000_000") == '他说"你好"'
+
+
+def test_extract_items_by_regex_with_backslash():
+    """V2.0.5：LLM 输出含 \\\\ 转义，正则提取后应还原为 \\。"""
+    raw = (
+        '[\n'
+        '  {"id": "blk_000_000", "translation": "路径C:\\\\Program"}\n'
+        ']'
+    )
+    result = _extract_items_by_regex(raw, {"blk_000_000"})
+    assert result.get("blk_000_000") == "路径C:\\Program"
+
+
+def test_extract_items_by_regex_no_residual_quotes():
+    """V2.0.5：回归测试，正则提取的译文不含残留引号。"""
+    raw = (
+        '[\n'
+        '  {"id": "blk_000_000", "translation": "普通译文"}\n'
+        '  {"id": "blk_000_001", "translation": "含\\"引号\\"的译文"}\n'
+        ']'
+    )
+    result = _extract_items_by_regex(raw, {"blk_000_000", "blk_000_001"})
+    assert result.get("blk_000_000") == "普通译文"
+    assert result.get("blk_000_001") == '含"引号"的译文'
+    # 确保译文首尾不含残留引号
+    assert not result["blk_000_000"].startswith('"')
+    assert not result["blk_000_000"].endswith('"')
+    assert not result["blk_000_001"].startswith('"')
+    assert not result["blk_000_001"].endswith('"')
+
+
+def test_extract_items_by_regex_malformed_escape():
+    """V2.0.5：畸形转义序列不崩溃，原样返回。"""
+    # \x 是非法 JSON 转义，json.loads 会失败，应原样返回
+    raw = (
+        '[\n'
+        '  {"id": "blk_000_000", "translation": "含\\x畸形"}\n'
+        ']'
+    )
+    result = _extract_items_by_regex(raw, {"blk_000_000"})
+    # json.loads 还原失败时原样返回 raw_value
+    assert result.get("blk_000_000") == "含\\x畸形"
+
+
+def test_parse_translation_json_escaped_quotes_via_regex_fallback():
+    """V2.0.5：json.loads 失败时正则提取应正确还原转义引号。"""
+    # 构造 json.loads 会失败的输出（缺尾 ]）
+    raw = (
+        '[\n'
+        '  {"id": "blk_000_000", "translation": "他说\\"你好\\""}\n'
+        '  {"id": "blk_000_001", "translation": "再见"\n'  # 截断
+    )
+    result = _parse_translation_json(raw, {"blk_000_000", "blk_000_001"})
+    assert result.get("blk_000_000") == '他说"你好"'
+
+
+# ============================================================
+# V2.1.0.2：正则提取诊断日志测试
+# ============================================================
+
+
+def test_extract_items_by_regex_unescaped_quote_in_translation(caplog):
+    """V2.1.0.2：译文含未转义 ASCII 双引号导致正则匹配失败时，应记录诊断日志。
+
+    场景：LLM 输出 ``"translation": "他说"你好"吗"`` （未转义内嵌引号），
+    正则在 ``他说`` 后的第一个 ``"`` 处提前结束，后续 ``好`` 不匹配
+    ``\\s*(?:,|}|\\n|$)``，整个 match 失败 → 该 block 丢失。
+    诊断日志应识别「id 在文本中存在但 translation 字段匹配失败」。
+    """
+    import logging
+
+    # 构造 LLM 输出：第 1 个 block 译文含未转义引号，第 2 个 block 正常
+    raw = (
+        '[\n'
+        '  {"id": "blk_000_000", "translation": "他说"你好"吗"},\n'
+        '  {"id": "blk_000_001", "translation": "正常译文"}\n'
+        ']'
+    )
+    with caplog.at_level(logging.WARNING, logger="manga_translator.core.translator"):
+        result = _extract_items_by_regex(raw, {"blk_000_000", "blk_000_001"})
+
+    # blk_000_000 因译文含未转义引号匹配失败，仅提取到 blk_000_001
+    assert "blk_000_001" in result
+    assert result["blk_000_001"] == "正常译文"
+
+    # 诊断日志应包含「id 在 LLM 输出中存在但 translation 字段匹配失败」
+    diag_messages = [r.message for r in caplog.records]
+    assert any(
+        "translation 字段匹配失败" in msg and "blk_000_000" in msg
+        for msg in diag_messages
+    ), f"期望诊断日志识别 blk_000_000 匹配失败，实际: {diag_messages}"
+
+
+def test_parse_translation_json_logs_missing_ids_and_raw_output(caplog):
+    """V2.1.0.2：正则提取不完整时，应记录未匹配 id 与 LLM 原始输出片段。"""
+    import logging
+
+    # 构造 LLM 输出：缺 blk_000_001（LLM 漏输出），缺尾 ] 触发正则提取
+    raw = (
+        '[\n'
+        '  {"id": "blk_000_000", "translation": "译文1"},\n'
+        '  {"id": "blk_000_002", "translation": "译文3"\n'
+    )
+    expected = {"blk_000_000", "blk_000_001", "blk_000_002"}
+    with caplog.at_level(logging.WARNING, logger="manga_translator.core.translator"):
+        result = _parse_translation_json(raw, expected)
+
+    # 仅提取到 2/3 项
+    assert len(result) == 2
+    assert "blk_000_000" in result
+    assert "blk_000_002" in result
+    assert "blk_000_001" not in result
+
+    # 诊断日志应包含未匹配 id 和 LLM 原始输出片段
+    diag_messages = [r.message for r in caplog.records]
+    assert any(
+        "未匹配" in msg and "blk_000_001" in msg
+        for msg in diag_messages
+    ), f"期望日志含未匹配 id，实际: {diag_messages}"
+    assert any(
+        "LLM 原始输出前 500 字符" in msg
+        for msg in diag_messages
+    ), f"期望日志含 LLM 原始输出片段，实际: {diag_messages}"
+
+
+def test_extract_items_by_regex_empty_translation_diagnosis(caplog):
+    """V2.1.0.2：匹配到 id 但译文为空时，应记录诊断日志。"""
+    import logging
+
+    raw = (
+        '[\n'
+        '  {"id": "blk_000_000", "translation": ""},\n'
+        '  {"id": "blk_000_001", "translation": "正常译文"}\n'
+        ']'
+    )
+    with caplog.at_level(logging.WARNING, logger="manga_translator.core.translator"):
+        result = _extract_items_by_regex(raw, {"blk_000_000", "blk_000_001"})
+
+    # 空译文 block 不应出现在结果中
+    assert "blk_000_001" in result
+    assert "blk_000_000" not in result
+
+    # 诊断日志应包含空译文 id
+    diag_messages = [r.message for r in caplog.records]
+    assert any(
+        "空译文" in msg and "blk_000_000" in msg
+        for msg in diag_messages
+    ), f"期望日志含空译文 id，实际: {diag_messages}"
+
+
+# ============================================================
+# V2.0.5：单块容错引号清理测试
+# ============================================================
+
+
+def test_strip_paired_quotes_ascii():
+    """V2.0.5：去除 ASCII 双引号首尾配对。"""
+    assert _strip_paired_quotes('"你好"') == "你好"
+
+
+def test_strip_paired_quotes_chinese():
+    """V2.0.5：去除中文双引号首尾配对。"""
+    assert _strip_paired_quotes("\u201c你好\u201d") == "你好"
+
+
+def test_strip_paired_quotes_japanese_corner():
+    """V2.0.5：去除日式直角引号首尾配对。"""
+    assert _strip_paired_quotes("\u300c你好\u300d") == "你好"
+
+
+def test_strip_paired_quotes_japanese_double_corner():
+    """V2.0.5：去除日式双直角引号首尾配对。"""
+    assert _strip_paired_quotes("\u300e你好\u300f") == "你好"
+
+
+def test_strip_paired_quotes_preserves_inner():
+    """V2.0.5：中间引号保留，仅去首尾配对。"""
+    assert _strip_paired_quotes('"他说"你好"走了"') == '他说"你好"走了'
+
+
+def test_strip_paired_quotes_no_strip_unpaired():
+    """V2.0.5：不配对的引号不去除。"""
+    assert _strip_paired_quotes('"你好') == '"你好'
+    assert _strip_paired_quotes('你好"') == '你好"'
+
+
+def test_strip_paired_quotes_short_string():
+    """V2.0.5：长度 <2 的字符串原样返回。"""
+    assert _strip_paired_quotes('"') == '"'
+    assert _strip_paired_quotes("") == ""
+
+
+def test_parse_translation_json_single_block_strips_ascii_quotes():
+    """V2.0.5：单块容错去除 ASCII 首尾引号。"""
+    result = _parse_translation_json('"你好"', {"blk_000_000"})
+    assert result.get("blk_000_000") == "你好"
+
+
+def test_parse_translation_json_single_block_strips_chinese_quotes():
+    """V2.0.5：单块容错去除中文首尾引号。"""
+    result = _parse_translation_json("\u201c你好\u201d", {"blk_000_000"})
+    assert result.get("blk_000_000") == "你好"
+
+
+def test_parse_translation_json_single_block_strips_japanese_quotes():
+    """V2.0.5：单块容错去除日式首尾引号。"""
+    result = _parse_translation_json("\u300c你好\u300d", {"blk_000_000"})
+    assert result.get("blk_000_000") == "你好"
+
+
+def test_parse_translation_json_single_block_preserves_inner_quotes():
+    """V2.0.5：单块容错保留中间引号。"""
+    result = _parse_translation_json('他说"你好"走了', {"blk_000_000"})
+    assert result.get("blk_000_000") == '他说"你好"走了'
+
+
+# ============================================================
+# V2.4.5：译文值噪声清理（单块/单图重翻解析）
+# ============================================================
+
+
+def test_clean_translation_value_strips_trailing_empty_quotes():
+    """V2.4.5：去除末尾空引号对（含换行分隔）。"""
+    raw = "再来更多！\n\n『』"
+    assert _clean_translation_value(raw) == "再来更多！"
+
+
+def test_clean_translation_value_strips_repeated_trailing_empty_quotes():
+    """V2.4.5：去除连续多个末尾空引号对。"""
+    raw = "你好『』「」"
+    assert _clean_translation_value(raw) == "你好"
+
+
+def test_clean_translation_value_merges_adjacent_punctuation():
+    """V2.4.5：合并并排冗余标点（，。/。，保留第一个）。"""
+    assert _clean_translation_value("俺那止不住的怒涛腰摆，。") == "俺那止不住的怒涛腰摆，"
+    assert _clean_translation_value("腰摆。，") == "腰摆。"
+
+
+def test_clean_translation_value_preserves_inline_quotes():
+    """V2.4.5：多行值保留行内合法对白引号，不误删。"""
+    raw = (
+        "俺那止不住的怒涛腰摆，。\n"
+        "啪地送着，溢流而出。\n"
+        "『爽过头啦！我也快不行了啊啊♡』\n"
+        "『停下停下嘛！』\n"
+        "要坏掉了啊♡\n"
+        "全部给！\n"
+        "再来更多！\n\n"
+        "『』"
+    )
+    expected = (
+        "俺那止不住的怒涛腰摆，\n"
+        "啪地送着，溢流而出。\n"
+        "『爽过头啦！我也快不行了啊啊♡』\n"
+        "『停下停下嘛！』\n"
+        "要坏掉了啊♡\n"
+        "全部给！\n"
+        "再来更多！"
+    )
+    assert _clean_translation_value(raw) == expected
+
+
+def test_clean_translation_value_strips_single_line_wrapping():
+    """V2.4.5：单行整段包裹引号去除。"""
+    assert _clean_translation_value("「你好」") == "你好"
+
+
+def test_clean_translation_value_keeps_clean_text():
+    """V2.4.5：正常无噪声译文保持不变。"""
+    assert _clean_translation_value("哇！两位都回来啦！") == "哇！两位都回来啦！"
+    assert _clean_translation_value('他说"你好"走了') == '他说"你好"走了'
+
+
+def test_parse_translation_json_single_noise_value_cleaned_via_json():
+    """V2.4.5：LLM 输出合法 JSON 但译文值含噪声时，解析后应清理。"""
+    raw = (
+        '[\n'
+        '  {"id": "blk_000_000", "translation": "俺那止不住的怒涛腰摆，。\\n'
+        '啪地送着，溢流而出。\\n『爽过头啦！』\\n再来更多！\\n\\n『』"}\n'
+        ']'
+    )
+    result = _parse_translation_json(raw, {"blk_000_000"})
+    assert result["blk_000_000"] == "俺那止不住的怒涛腰摆，\n啪地送着，溢流而出。\n『爽过头啦！』\n再来更多！"
+
+
+def test_parse_translation_json_single_noise_value_cleaned_via_regex():
+    """V2.4.5：JSON 解析失败走正则提取时，译文值噪声同样被清理。"""
+    # 构造 json.loads 会失败的输出（缺尾 ]），触发正则逐项提取
+    raw = (
+        '[\n'
+        '  {"id": "blk_000_000", "translation": "俺那止不住的怒涛腰摆，。\\n'
+        '啪地送着，溢流而出。\\n『爽过头啦！』\\n再来更多！\\n\\n『』"}\n'
+    )
+    result = _parse_translation_json(raw, {"blk_000_000"})
+    assert result["blk_000_000"] == "俺那止不住的怒涛腰摆，\n啪地送着，溢流而出。\n『爽过头啦！』\n再来更多！"

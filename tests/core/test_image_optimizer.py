@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -19,6 +20,18 @@ from manga_translator.core.image_optimizer import (
     ImageOptimizer,
     OptimizerConfig,
 )
+
+
+def _make_tool_file(tools_dir: Path, name: str) -> Path:
+    """创建测试用工具文件，跨平台兼容。
+
+    Windows 下创建 {name}.exe，Linux/macOS 下创建无后缀文件。
+    与 image_optimizer._TOOL_EXE_CANDIDATES 的平台分支保持一致。
+    """
+    suffix = ".exe" if sys.platform == "win32" else ""
+    tool_path = tools_dir / f"{name}{suffix}"
+    tool_path.write_bytes(b"fake")
+    return tool_path
 
 
 # ---------- 工具发现的辅助 ----------
@@ -75,21 +88,18 @@ def test_optimizer_unknown_ext_returns_original(tmp_path: Path):
 
 def test_discover_tool_finds_in_tools_dir(tmp_path: Path):
     """tools_dir 下存在 .exe（Windows）或无后缀（其他平台）时能找到。"""
-    # 创建 fake jpegoptim 可执行文件
-    tool_path = tmp_path / "jpegoptim.exe"
-    tool_path.write_bytes(b"fake")
+    # 创建 fake jpegoptim 可执行文件（跨平台后缀）
+    tool_path = _make_tool_file(tmp_path, "jpegoptim")
     cfg = _make_config(tools_dir=tmp_path)
 
     opt = ImageOptimizer(cfg)
     # mock shutil.which 返回 None（不依赖系统 PATH）
     with patch("manga_translator.core.image_optimizer.shutil_which", return_value=None):
         result = opt._discover_tool("jpegoptim")
-    # Windows 下应找到 .exe
-    if result:
-        assert "jpegoptim" in result
-    else:
-        # 非 Windows 平台无 .exe 后缀候选，仍可验证逻辑不抛错
-        pass
+    # 应找到对应平台的工具文件
+    assert result is not None
+    assert "jpegoptim" in result
+    assert Path(result) == tool_path
 
 
 def test_discover_tool_returns_none_when_missing():
@@ -130,8 +140,7 @@ def test_discover_tool_uses_shutil_which(tmp_path: Path):
 
 def test_discover_tool_caches_result(tmp_path: Path):
     """第二次调用不重复探测（缓存生效）。"""
-    tool_path = tmp_path / "oxipng.exe"
-    tool_path.write_bytes(b"fake")
+    tool_path = _make_tool_file(tmp_path, "oxipng")
     cfg = _make_config(tools_dir=tmp_path)
 
     opt = ImageOptimizer(cfg)
@@ -154,8 +163,7 @@ def test_optimize_jpeg_invokes_jpegoptim(tmp_path: Path):
 
     # 准备优化后的字节（mock jpegoptim 输出）
     optimized_bytes = b"optimized-jpeg-bytes"
-    tool_path = tmp_path / "jpegoptim.exe"
-    tool_path.write_bytes(b"fake")
+    tool_path = _make_tool_file(tmp_path, "jpegoptim")
 
     cfg = _make_config(tools_dir=tmp_path, jpeg_quality=85)
     opt = ImageOptimizer(cfg)
@@ -184,8 +192,7 @@ def test_optimize_jpeg_skips_rgba(tmp_path: Path):
     img_path = tmp_path / "test.jpg"
     Image.new("RGB", (50, 50), (255, 0, 0)).save(img_path, "JPEG")
 
-    tool_path = tmp_path / "jpegoptim.exe"
-    tool_path.write_bytes(b"fake")
+    tool_path = _make_tool_file(tmp_path, "jpegoptim")
     cfg = _make_config(tools_dir=tmp_path)
     opt = ImageOptimizer(cfg)
 
@@ -213,10 +220,8 @@ def test_optimize_png_lossless_uses_oxipng_only(tmp_path: Path):
     img_path = tmp_path / "test.png"
     Image.new("RGB", (50, 50), (0, 255, 0)).save(img_path, "PNG")
 
-    oxipng_path = tmp_path / "oxipng.exe"
-    oxipng_path.write_bytes(b"fake")
-    pngquant_path = tmp_path / "pngquant.exe"
-    pngquant_path.write_bytes(b"fake")
+    oxipng_path = _make_tool_file(tmp_path, "oxipng")
+    pngquant_path = _make_tool_file(tmp_path, "pngquant")
 
     cfg = _make_config(mode=MODE_LOSSLESS, tools_dir=tmp_path)
     opt = ImageOptimizer(cfg)
@@ -237,10 +242,8 @@ def test_optimize_png_lossy_uses_pngquant_then_oxipng(tmp_path: Path):
     img_path = tmp_path / "test.png"
     Image.new("RGB", (50, 50), (0, 255, 0)).save(img_path, "PNG")
 
-    oxipng_path = tmp_path / "oxipng.exe"
-    oxipng_path.write_bytes(b"fake")
-    pngquant_path = tmp_path / "pngquant.exe"
-    pngquant_path.write_bytes(b"fake")
+    oxipng_path = _make_tool_file(tmp_path, "oxipng")
+    pngquant_path = _make_tool_file(tmp_path, "pngquant")
 
     cfg = _make_config(mode=MODE_LOSSY, tools_dir=tmp_path, png_lossy_quality="85-95")
     opt = ImageOptimizer(cfg)
@@ -267,8 +270,7 @@ def test_optimize_webp_invokes_cwebp(tmp_path: Path):
     img_path = tmp_path / "test.webp"
     Image.new("RGB", (50, 50), (0, 0, 255)).save(img_path, "WEBP")
 
-    tool_path = tmp_path / "cwebp.exe"
-    tool_path.write_bytes(b"fake")
+    tool_path = _make_tool_file(tmp_path, "cwebp")
 
     cfg = _make_config(tools_dir=tmp_path, webp_quality=90)
     opt = ImageOptimizer(cfg)
@@ -298,8 +300,7 @@ def test_optimize_jpeg_lossless_skips_compression(tmp_path: Path):
     Image.new("RGB", (50, 50), (255, 0, 0)).save(img_path, "JPEG")
     original_bytes = img_path.read_bytes()
 
-    tool_path = tmp_path / "jpegoptim.exe"
-    tool_path.write_bytes(b"fake")
+    tool_path = _make_tool_file(tmp_path, "jpegoptim")
 
     cfg = _make_config(mode=MODE_LOSSLESS, tools_dir=tmp_path)
     opt = ImageOptimizer(cfg)
@@ -318,8 +319,7 @@ def test_optimize_webp_lossless_skips_compression(tmp_path: Path):
     Image.new("RGB", (50, 50), (0, 0, 255)).save(img_path, "WEBP")
     original_bytes = img_path.read_bytes()
 
-    tool_path = tmp_path / "cwebp.exe"
-    tool_path.write_bytes(b"fake")
+    tool_path = _make_tool_file(tmp_path, "cwebp")
 
     cfg = _make_config(mode=MODE_LOSSLESS, tools_dir=tmp_path)
     opt = ImageOptimizer(cfg)
@@ -340,8 +340,7 @@ def test_optimize_failure_returns_original(tmp_path: Path):
     Image.new("RGB", (50, 50), (255, 0, 0)).save(img_path, "JPEG")
     original_bytes = img_path.read_bytes()
 
-    tool_path = tmp_path / "jpegoptim.exe"
-    tool_path.write_bytes(b"fake")
+    tool_path = _make_tool_file(tmp_path, "jpegoptim")
 
     cfg = _make_config(tools_dir=tmp_path)
     opt = ImageOptimizer(cfg)
@@ -361,8 +360,7 @@ def test_optimize_timeout_returns_original(tmp_path: Path):
     Image.new("RGB", (50, 50), (0, 255, 0)).save(img_path, "PNG")
     original_bytes = img_path.read_bytes()
 
-    oxipng_path = tmp_path / "oxipng.exe"
-    oxipng_path.write_bytes(b"fake")
+    oxipng_path = _make_tool_file(tmp_path, "oxipng")
 
     cfg = _make_config(mode=MODE_LOSSLESS, tools_dir=tmp_path)
     opt = ImageOptimizer(cfg)
@@ -379,9 +377,9 @@ def test_optimize_timeout_returns_original(tmp_path: Path):
 
 def test_available_tools_returns_all_four(tmp_path: Path):
     """available_tools 应返回四个工具的探测结果。"""
-    # 创建全部四个工具
+    # 创建全部四个工具（跨平台后缀）
     for name in ("jpegoptim", "oxipng", "pngquant", "cwebp"):
-        (tmp_path / f"{name}.exe").write_bytes(b"fake")
+        _make_tool_file(tmp_path, name)
 
     cfg = _make_config(tools_dir=tmp_path)
     opt = ImageOptimizer(cfg)
@@ -390,10 +388,10 @@ def test_available_tools_returns_all_four(tmp_path: Path):
         tools = opt.available_tools()
 
     assert set(tools.keys()) == {"jpegoptim", "oxipng", "pngquant", "cwebp"}
-    # Windows 下应找到 .exe
+    # 应找到对应平台的工具文件
     for name, path in tools.items():
-        if path:
-            assert name in path
+        assert path is not None, f"{name} 工具应被发现"
+        assert name in path
 
 
 # ---------- S0-1：空 tools_dir 静默跳过 ----------

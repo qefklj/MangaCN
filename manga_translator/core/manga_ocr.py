@@ -2,6 +2,8 @@
 
 输入 PIL Image（已裁剪的文字区域），输出日文字符串。
 模型懒加载：首次 recognize() 时加载，进程内复用。
+
+V1.19.0：新增 mask 引导参数，支持传入 mask 将背景像素置白以减少噪声。
 """
 from __future__ import annotations
 
@@ -10,6 +12,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 from PIL import Image
 
 from ..exceptions import OCRError
@@ -22,7 +25,8 @@ def _restore_pytorch_bin(model_name: str) -> None:
 
     避免 transformers 因找不到 pytorch_model.bin 而重新下载 444MB。
     """
-    hf_home = os.environ.get("HF_HOME") or os.environ.get("TRANSFORMERS_CACHE")
+    # S1：HF_HOME 由 config.ensure_hf_home 统一设置，无需双轨回退
+    hf_home = os.environ.get("HF_HOME")
     if not hf_home:
         return
     cache_root = Path(hf_home) / "hub"
@@ -64,7 +68,8 @@ def _prefer_safetensors(model_name: str) -> None:
     except ImportError:
         pass  # torch 未安装，继续尝试 safetensors 路径
 
-    hf_home = os.environ.get("HF_HOME") or os.environ.get("TRANSFORMERS_CACHE")
+    # S1：HF_HOME 由 config.ensure_hf_home 统一设置，无需双轨回退
+    hf_home = os.environ.get("HF_HOME")
     if not hf_home:
         return  # 未配置环境变量：交由 transformers 自行处理，避免猜测路径误删
 
@@ -152,12 +157,33 @@ class OCR:
         except (ImportError, OSError, RuntimeError, ValueError) as e:
             raise OCRError(f"加载 manga-ocr 模型失败: {e}") from e
 
-    def recognize(self, image: Image.Image) -> str:
-        """识别 PIL Image 中的日文，返回字符串。"""
+    def recognize(
+        self,
+        image: Image.Image,
+        mask: np.ndarray | None = None,
+        dilate: int = 0,
+    ) -> str:
+        """识别图片中的文字。
+
+        Args:
+            image: PIL Image，通常是 bbox 裁剪后的子图
+            mask: 可选，与 image 同尺寸的单通道 mask（255=文字像素，0=背景）
+                  传入时会把背景像素置白，仅保留 mask 区域，减少噪声
+            dilate: mask 膨胀像素数（0-50），仅 mask 非 None 时生效
+        """
         self._ensure_loaded()
         assert self._mocr is not None
 
         rgb = image.convert("RGB")
+        if mask is not None:
+            if dilate > 0:
+                import cv2
+                kernel = np.ones((dilate, dilate), np.uint8)
+                mask = cv2.dilate(mask, kernel, iterations=1)
+            arr = np.array(rgb)
+            white = np.array([255, 255, 255], dtype=np.uint8)
+            arr[mask == 0] = white
+            rgb = Image.fromarray(arr, "RGB")
         try:
             text = self._mocr(rgb)
         # manga-ocr 推理可能抛：RuntimeError(torch 推理失败)、

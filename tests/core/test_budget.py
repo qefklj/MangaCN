@@ -30,40 +30,38 @@ from manga_translator.core.budget import (
 
 
 def test_num_predict_ratio_value():
-    """NUM_PREDICT_RATIO 应为 0.5（输出 token 占 context_size 的 50%）。
+    """NUM_PREDICT_RATIO 应为 0.6（输出 token 占 context_size 的 60%）。
 
-    V1.16.8：从 0.3 提到 0.5，配合 /no_think 指令避免 qwen3 thinking 耗尽额度。
+    V2.4.4：从 0.5 提到 0.6，缓解长 chunk 生成完整 JSON 时的输出截断。
     """
-    assert NUM_PREDICT_RATIO == 0.5
+    assert NUM_PREDICT_RATIO == 0.6
 
 
 def test_chunk_input_budget_ratio_value():
-    """CHUNK_INPUT_BUDGET_RATIO 应为 0.4（输入分块 token 占 context_size 的 40%）。"""
-    assert CHUNK_INPUT_BUDGET_RATIO == 0.4
+    """CHUNK_INPUT_BUDGET_RATIO 应为 0.3（输入分块 token 占 context_size 的 30%）。"""
+    assert CHUNK_INPUT_BUDGET_RATIO == 0.3
 
 
 def test_budget_ratios_sum_within_context():
     """NUM_PREDICT_RATIO + CHUNK_INPUT_BUDGET_RATIO 应 ≤ 1.0，不超出上下文窗口。
 
-    50% 输出 + 40% 输入 = 90%，剩余 10% 留给 system prompt、JSON 包装等开销。
-    V1.16.8：输出比例从 30% 提到 50% 后余量收窄，但 /no_think 关闭思考后
-    实际输出 token 需求远低于 50%，开销足够。
+    60% 输出 + 30% 输入 = 90%，剩余 10% 留给 system prompt、前文摘要、JSON 包装等开销。
     """
     assert NUM_PREDICT_RATIO + CHUNK_INPUT_BUDGET_RATIO <= 1.0
 
 
 def test_budget_floor_calculation_8k():
-    """8K 上下文：num_predict=floor(8192*0.5)=4096, chunk_input_budget=floor(8192*0.4)=3276。"""
+    """8K 上下文：num_predict=floor(8192*0.6)=4915, chunk_input_budget=floor(8192*0.3)=2457。"""
     context_size = 8192
-    assert math.floor(context_size * NUM_PREDICT_RATIO) == 4096
-    assert math.floor(context_size * CHUNK_INPUT_BUDGET_RATIO) == 3276
+    assert math.floor(context_size * NUM_PREDICT_RATIO) == 4915
+    assert math.floor(context_size * CHUNK_INPUT_BUDGET_RATIO) == 2457
 
 
 def test_budget_floor_calculation_4k():
-    """4K 上下文：num_predict=floor(4096*0.5)=2048, chunk_input_budget=floor(4096*0.4)=1638。"""
+    """4K 上下文：num_predict=floor(4096*0.6)=2457, chunk_input_budget=floor(4096*0.3)=1228。"""
     context_size = 4096
-    assert math.floor(context_size * NUM_PREDICT_RATIO) == 2048
-    assert math.floor(context_size * CHUNK_INPUT_BUDGET_RATIO) == 1638
+    assert math.floor(context_size * NUM_PREDICT_RATIO) == 2457
+    assert math.floor(context_size * CHUNK_INPUT_BUDGET_RATIO) == 1228
 
 
 # ============================================================
@@ -120,3 +118,76 @@ def test_is_cjk_helper():
     assert _is_cjk(" ") is False
     assert _is_cjk("") is False
     assert _is_cjk("ab") is False  # 长度非 1
+
+
+# ============================================================
+# V1.19.2：base_overhead 与 count_incremental 测试
+# ============================================================
+
+
+def test_rough_estimate_counter_default_no_overhead():
+    """V1.19.2：默认 base_overhead=0，count 行为与旧版完全一致。"""
+    counter = RoughEstimateCounter()
+    # 旧版行为：cjk + ceil(non_cjk/4)，无 overhead
+    assert counter.count("漫画翻译") == 4  # 4 CJK
+    assert counter.count("hello") == 2  # ceil(5/4)
+    assert counter.count("") == 0
+    assert counter.count("漫画翻译 hello") == 6  # 4 + ceil(6/4)=2
+
+
+def test_rough_estimate_counter_with_base_overhead():
+    """V1.19.2：base_overhead=10 时，非空文本 count 增加 10。"""
+    counter = RoughEstimateCounter(base_overhead=10)
+    # "漫画翻译" 旧版 4 + overhead 10 = 14
+    assert counter.count("漫画翻译") == 14
+    # "hello" 旧版 2 + overhead 10 = 12
+    assert counter.count("hello") == 12
+    # 空文本不加 overhead（与"无输入即无开销"语义一致）
+    assert counter.count("") == 0
+
+
+def test_count_incremental_excludes_overhead():
+    """V1.19.2：count_incremental 不含 base_overhead，与 count 关系明确。"""
+    counter = RoughEstimateCounter(base_overhead=10)
+    # count_incremental 不含 overhead
+    assert counter.count_incremental("漫画翻译") == 4
+    assert counter.count_incremental("hello") == 2
+    assert counter.count_incremental("") == 0
+    # 关系：count(text) == base_overhead + count_incremental(text)（非空时）
+    assert counter.count("漫画翻译") == 10 + counter.count_incremental("漫画翻译")
+    assert counter.count("hello") == 10 + counter.count_incremental("hello")
+    # 空文本两者都返回 0
+    assert counter.count("") == counter.count_incremental("") == 0
+
+
+def test_count_equals_incremental_when_no_overhead():
+    """V1.19.2：base_overhead=0 时，count 与 count_incremental 结果相同。"""
+    counter = RoughEstimateCounter()  # 默认 base_overhead=0
+    assert counter.count("漫画翻译") == counter.count_incremental("漫画翻译")
+    assert counter.count("hello") == counter.count_incremental("hello")
+    assert counter.count("") == counter.count_incremental("") == 0
+
+
+def test_custom_ratios():
+    """V1.19.2：cjk_ratio 和 ascii_ratio 可调（B4 自适应学习预留）。
+
+    本批次仅验证参数传入与计算逻辑，不验证学习系数（B4 负责）。
+    """
+    # cjk_ratio=0.7：CJK 字符实际 0.7 token/字（qwen3.5 实测）
+    counter = RoughEstimateCounter(cjk_ratio=0.7, ascii_ratio=0.2, base_overhead=11)
+    # "漫画翻译" 4 CJK → ceil(4×0.7)=ceil(2.8)=3
+    assert counter.count("漫画翻译") == 11 + 3  # overhead + cjk
+    # "hello" 5 ASCII → ceil(5×0.2)=ceil(1.0)=1
+    assert counter.count("hello") == 11 + 1  # overhead + ascii
+    # count_incremental 不含 overhead
+    assert counter.count_incremental("漫画翻译") == 3
+    assert counter.count_incremental("hello") == 1
+
+
+def test_count_incremental_in_protocol():
+    """V1.19.2：RoughEstimateCounter 实现 TokenCounterProtocol 的 count_incremental。"""
+    counter = RoughEstimateCounter()
+    # runtime_checkable Protocol 通过 isinstance 检查方法存在
+    assert isinstance(counter, TokenCounterProtocol)
+    # 显式验证 count_incremental 方法存在且可调用
+    assert callable(getattr(counter, "count_incremental", None))

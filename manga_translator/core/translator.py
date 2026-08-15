@@ -1,13 +1,13 @@
-"""翻译后端抽象与实现。
+"""Ollama 翻译后端与工厂函数。
+
+共享抽象（``TranslatorBackend``、重试逻辑、prompt 模板）已移至
+``translation_base.py``，供 ``api_translator.py`` 无环引用。
 
 负责：
-    - 定义 ``TranslatorBackend`` 统一接口
     - 提供 ``OllamaTranslator``（本地 Ollama /api/chat）
     - 提供 ``create_translator`` 工厂，根据 ``AppConfig`` 选择后端
     - 翻译批量文字块（日文 → 简中）
     - 生成前文摘要（用于下一块的上下文）
-    - 指数退避重试（最多 3 次）
-    - 解析 LLM 返回的 JSON 数组
 
 不关心图像，只处理文本。
 """
@@ -16,15 +16,13 @@ from __future__ import annotations
 import json
 import logging
 import math
-import re
-import time
-from typing import Any, Protocol
+from typing import Any
 
 import httpx
 
 from ..config import AppConfig
 from ..exceptions import ConfigError, OllamaConnectionError, TranslationError
-from ..models.text_block import TextBlock
+from .api_translator import OpenAICompatibleTranslator
 from .budget import (
     CHUNK_INPUT_BUDGET_RATIO,
     NUM_PREDICT_RATIO,
@@ -32,233 +30,30 @@ from .budget import (
     TokenCounterProtocol,
 )
 from .chunker import Chunk
+from .translation_base import (
+    DEFAULT_TIMEOUT,
+    INITIAL_BACKOFF,
+    MAX_RETRIES,
+    ManagedHttpClient,
+    SUMMARY_PROMPT_TEMPLATE,
+    SUMMARY_SYSTEM,
+    SUMMARY_TEMPERATURE,
+    TRANSLATION_PROMPT_TEMPLATE,
+    TRANSLATION_SYSTEM,
+    TRANSLATION_TEMPERATURE,
+    TranslatorBackend,
+    _build_payload,
+    _parse_translation_json,
+    call_with_retry,
+)
 
 logger = logging.getLogger(__name__)
 
-# 默认请求超时（秒）
-DEFAULT_TIMEOUT = 120.0
-# 重试次数
-MAX_RETRIES = 3
-# 重试初始退避（秒）
-INITIAL_BACKOFF = 2.0
-# 翻译温度（低温度保证稳定性）
-TRANSLATION_TEMPERATURE = 0.3
-# 摘要温度
-SUMMARY_TEMPERATURE = 0.5
 # 每块在 prompt 中以 {"id": "...", "text": "..."} 形式存在的 JSON 结构开销（与 chunker 对齐）
 BLOCK_JSON_OVERHEAD_TOKENS = 20
 
-# 翻译 prompt 模板
-# V1.16.8：末尾 /no_think 指令关闭 qwen3 系列模型的 thinking 模式。
-# thinking 模式下模型会先输出 <think>...</think> 思考过程，漫画翻译这种简单任务不需要，
-# 且思考过程会耗尽 num_predict 额度导致实际翻译内容为空（done_reason=length, content=""）。
-# /no_think 对非 qwen3 模型无害（被当作普通文本忽略）。
-TRANSLATION_SYSTEM = "你是一位专业的日文漫画翻译，擅长将日文对白翻译为简体中文。"
-TRANSLATION_PROMPT_TEMPLATE = """将下列日文对白翻译为简体中文。
 
-要求：
-- 保持角色语气与情感
-- 译文简洁，适合漫画气泡（避免冗长）
-- 考虑上下文连贯性
-- 严格输出 JSON 数组，每项 {{"id": "<原id>", "translation": "<译文>"}}
-- JSON 中的引号必须使用 ASCII 标准双引号 (")，禁止使用中文引号 (\u201c\u201d)
-- 不要输出 JSON 以外的任何内容
-
-{context_section}待翻译文本：
-{payload}
-
-/no_think"""
-
-# 摘要 prompt 模板
-SUMMARY_SYSTEM = "你是漫画剧情摘要助手。"
-SUMMARY_PROMPT_TEMPLATE = """以下是一段漫画的对白原文与译文。请用约 200 字中文概括剧情要点（人物、事件、关键对话），用于帮助翻译后续内容保持连贯。
-
-原文与译文：
-{pairs}
-
-直接输出摘要内容，不要加标题或额外说明。
-
-/no_think"""
-
-
-class TranslatorBackend(Protocol):
-    """翻译后端统一接口。
-
-    所有翻译后端（Ollama、OpenAI 兼容 API 等）均须实现此协议，
-    以便 ``pipeline/translate.py`` 与 Web 层无差别调用。
-    """
-
-    def translate_batch(
-        self,
-        chunk: Chunk,
-        previous_summary: str = "",
-    ) -> dict[str, str]:
-        """翻译一个 chunk 的所有文字块。
-
-        返回 {block_id: translation} 字典。
-        单个 chunk 失败抛 ``TranslationError``（pipeline 层负责标记块为 failed）。
-        """
-        ...
-
-    def summarize(
-        self,
-        chunk: Chunk,
-        translations: dict[str, str],
-        summary_budget: int = 400,
-    ) -> str:
-        """生成一个 chunk 的剧情摘要，供下一块翻译使用。"""
-        ...
-
-    def health_check(self) -> bool:
-        """检查翻译服务是否可达。"""
-        ...
-
-    def close(self) -> None:
-        """关闭底层客户端，释放连接资源。"""
-        ...
-
-
-def _build_payload(blocks: list[TextBlock]) -> str:
-    """构造待翻译文本的 JSON 字符串。"""
-    items = [{"id": b.id, "text": b.text} for b in blocks]
-    return json.dumps(items, ensure_ascii=False, indent=2)
-
-
-def _extract_from_parsed(data: Any, expected_ids: set[str]) -> dict[str, str]:
-    """从已解析的 JSON 结构中提取 {id: translation}。"""
-    result: dict[str, str] = {}
-    if not isinstance(data, list):
-        return result
-    for item in data:
-        if not isinstance(item, dict):
-            continue
-        item_id = item.get("id")
-        translation = item.get("translation")
-        if item_id and translation and item_id in expected_ids:
-            result[item_id] = str(translation).strip()
-    return result
-
-
-def _parse_translation_json(raw: str, expected_ids: set[str]) -> dict[str, str]:
-    """从 LLM 输出解析翻译结果。
-
-    容错策略（按优先级）：
-    1. 尝试直接 json.loads
-    2. 失败则归一化中文引号（U+201C/U+201D → U+0022）后重试 json.loads
-    3. 失败则尝试提取 JSON 数组片段 [.*]
-    4. 失败则用正则逐项提取 id/translation 对（处理截断 + 中文引号）
-    5. 仍失败则：单块场景把整段输出作为该块译文，多块场景抛 TranslationError
-
-    V1.17.6：新增尝试 2（中文引号归一化）和尝试 4（正则逐项提取）。
-    根因：某些 LLM（如 qwen3.5-abliterated）在中文语境下倾向用中文引号
-    " " (U+201C/U+201D) 包裹 JSON 值，导致 json.loads 报 "Expecting value"。
-    单块时尝试 5 容错生效，多块时全部失败。
-    """
-    raw_stripped = raw.strip()
-
-    # 尝试 1：直接解析
-    try:
-        data = json.loads(raw_stripped)
-        result = _extract_from_parsed(data, expected_ids)
-        if result:
-            return result
-    except json.JSONDecodeError:
-        pass
-
-    # 尝试 2：归一化中文引号后解析
-    # LLM 可能用 " " (U+201C/U+201D) 包裹值，json.loads 无法识别
-    normalized = raw.replace("\u201c", '"').replace("\u201d", '"')
-    if normalized != raw:
-        try:
-            data = json.loads(normalized.strip())
-            result = _extract_from_parsed(data, expected_ids)
-            if result:
-                logger.warning("LLM 输出含中文引号，归一化后解析成功")
-                return result
-        except json.JSONDecodeError:
-            pass
-
-    # 尝试 3：提取首个 JSON 数组（用归一化后的文本，覆盖中文引号场景）
-    match = re.search(r"\[.*\]", normalized, re.DOTALL)
-    if match:
-        try:
-            data = json.loads(match.group(0))
-            result = _extract_from_parsed(data, expected_ids)
-            if result:
-                return result
-        except json.JSONDecodeError:
-            pass
-
-    # 尝试 4：正则逐项提取 id/translation 对
-    # 处理输出被截断（无闭合 ]）或中文引号导致 json.loads 失败的场景。
-    # 在归一化后的文本上匹配，确保中文引号已转为标准引号。
-    result = _extract_items_by_regex(normalized, expected_ids)
-    if result:
-        logger.warning(
-            "JSON 解析失败，正则逐项提取 %d/%d 项",
-            len(result), len(expected_ids),
-        )
-        return result
-
-    # 尝试 5：单块容错——LLM 未按 JSON 格式输出，但返回了译文文本
-    # 典型场景：某些模型（如 huihui_ai/qwen3.5-abliterated）在 /api/chat
-    # 模式下直接返回「啊，你们两人回来了」这样的纯文本译文。
-    # 仅在单块场景下回退，多块场景无法可靠匹配译文与块 id。
-    if len(expected_ids) == 1 and raw_stripped:
-        block_id = next(iter(expected_ids))
-        # 过滤掉可能的「译文：」「翻译：」前缀，避免污染结果
-        text = re.sub(r"^(译文|翻译|结果)[:：]\s*", "", raw_stripped)
-        # 过滤掉 LLM 常见的解释性尾注（如「以上是翻译内容」）
-        text = text.split("\n\n")[0].strip()
-        if text:
-            logger.warning(
-                "LLM 未按 JSON 格式输出，单块容错使用原文作为译文。block_id=%s, 前 100 字符: %s",
-                block_id, text[:100],
-            )
-            return {block_id: text}
-
-    raise TranslationError(
-        f"无法解析翻译结果。LLM 输出前 200 字符: {raw[:200]}"
-    )
-
-
-def _extract_items_by_regex(
-    text: str, expected_ids: set[str]
-) -> dict[str, str]:
-    """正则逐项提取 id/translation 对。
-
-    V1.17.6 新增：当 json.loads 全部失败时（中文引号 / 输出截断），
-    用正则从文本中逐项提取 ``"id": "blk_xxx"`` 与 ``"translation": "xxx"`` 对，
-    尽可能挽救已生成的译文，而非整块丢弃。
-
-    Args:
-        text: 已归一化中文引号的 LLM 输出文本。
-        expected_ids: 期望的 block id 集合，仅提取这些 id。
-
-    Returns:
-        ``{block_id: translation}`` 字典，可能不含全部 expected_ids
-        （截断场景下只能提取到前面的项）。
-    """
-    result: dict[str, str] = {}
-    # 匹配 "id": "blk_xxx" ... "translation": "xxx" 对
-    # translation 值用非贪婪匹配，以 " 后跟 , } 或换行结束
-    pattern = re.compile(
-        r'"id"\s*:\s*"(blk_\d+_\d+)"'  # id 字段
-        r'.*?'  # id 与 translation 之间的任意内容（非贪婪）
-        r'"translation"\s*:\s*"'  # translation 字段开始
-        r'(.*?)"'  # 译文值（非贪婪，到第一个 " 结束）
-        r'\s*(?:,|}|\n|$)',  # 值后跟 , } 换行 或文本结束
-        re.DOTALL,
-    )
-    for match in pattern.finditer(text):
-        block_id = match.group(1)
-        translation = match.group(2).strip()
-        if block_id in expected_ids and translation:
-            result[block_id] = translation
-    return result
-
-
-class OllamaTranslator:
+class OllamaTranslator(ManagedHttpClient):
     """Ollama 翻译客户端。
 
     一次构造，多次调用 translate_batch / summarize。
@@ -275,47 +70,73 @@ class OllamaTranslator:
         context_size: int = 4096,
         token_counter: TokenCounterProtocol | None = None,
         health_check_timeout: float = 5.0,
+        think_mode: bool = False,  # V1.19.0
+        translation_timeout: float = 120.0,  # V1.19.0
+        token_base_overhead: int = 10,  # V1.19.2：qwen3.5 实测固定开销 9-11 token
+        # V2.1.0：LLM 预设参数
+        llm_system_prompt: str = TRANSLATION_SYSTEM,
+        llm_user_prompt_template: str = TRANSLATION_PROMPT_TEMPLATE,
+        llm_temperature: float = TRANSLATION_TEMPERATURE,
+        llm_top_p: float = 0.9,
+        llm_top_k: int = 40,
+        llm_repeat_penalty: float = 1.1,
+        llm_seed: int = 0,
+        llm_summary_system_prompt: str = SUMMARY_SYSTEM,
+        llm_summary_temperature: float = SUMMARY_TEMPERATURE,
     ):
         """构造 Ollama 翻译客户端。
 
         Args:
             ollama_url: Ollama 服务地址。
             model: 模型名称。
-            timeout: 请求超时（秒）。
+            timeout: 请求超时（秒）（保留向后兼容，实际使用 translation_timeout）。
             context_size: 模型上下文窗口大小（token 数），用于按固定比例计算
                 num_predict 与 chunk_input_budget。
             token_counter: token 计数器（实现 ``TokenCounterProtocol``）。
-                为 None 时默认使用 ``RoughEstimateCounter``。
+                为 None 时默认使用 ``RoughEstimateCounter``（含 ``token_base_overhead``）。
+            health_check_timeout: 健康检查请求超时（秒）。
+            think_mode: 实例默认思考模式（V1.19.0）。
+            translation_timeout: 实际翻译请求超时（秒，V1.19.0）。
+            token_base_overhead: 模型 chat template 固定 token 开销（V1.19.2）。
+                默认 10（qwen3.5 实测 9-11 token）。仅当 ``token_counter`` 为 None 时生效；
+                外部注入 counter 时由注入方决定是否含 overhead。
+            llm_system_prompt: 翻译系统提示词（V2.1.0）。
+            llm_user_prompt_template: 翻译用户提示词模板（V2.1.0）。
+            llm_temperature: 翻译温度（V2.1.0）。
+            llm_top_p: top_p 采样参数（V2.1.0）。
+            llm_top_k: top_k 采样参数（V2.1.0）。
+            llm_repeat_penalty: 重复惩罚系数（V2.1.0）。
+            llm_seed: 随机种子，0=随机（V2.1.0）。
+            llm_summary_system_prompt: 摘要系统提示词（V2.1.0）。
+            llm_summary_temperature: 摘要温度（V2.1.0）。
         """
+        ManagedHttpClient.__init__(self, timeout=translation_timeout)
         self._url = ollama_url.rstrip("/")
         self._model = model
-        self._timeout = timeout
         self._context_size = context_size
+        # V1.19.0：实例默认思考模式
+        self._think_mode = think_mode
         # 一次性全局计算 token 预算（固定比例，无运行时动态计算）
         self._num_predict = math.floor(context_size * NUM_PREDICT_RATIO)
         self._chunk_input_budget = math.floor(context_size * CHUNK_INPUT_BUDGET_RATIO)
+        # V1.19.2：token_counter 为 None 时用默认 counter（含 base_overhead）
+        # 外部注入 counter 时尊重注入方配置，不覆盖 base_overhead
         self._token_counter = (
-            token_counter if token_counter is not None else RoughEstimateCounter()
+            token_counter if token_counter is not None
+            else RoughEstimateCounter(base_overhead=token_base_overhead)
         )
-        self._client: httpx.Client | None = None
         # S2-9：连接测试超时，由 create_translator 从 config.http_timeout 传入
         self._health_check_timeout = health_check_timeout
-
-    def _ensure_client(self) -> httpx.Client:
-        if self._client is None:
-            self._client = httpx.Client(timeout=self._timeout)
-        return self._client
-
-    def close(self) -> None:
-        if self._client is not None:
-            self._client.close()
-            self._client = None
-
-    def __enter__(self) -> OllamaTranslator:
-        return self
-
-    def __exit__(self, *args: Any) -> None:
-        self.close()
+        # V2.1.0：LLM 预设参数
+        self._llm_system_prompt = llm_system_prompt
+        self._llm_user_prompt_template = llm_user_prompt_template
+        self._llm_temperature = llm_temperature
+        self._llm_top_p = llm_top_p
+        self._llm_top_k = llm_top_k
+        self._llm_repeat_penalty = llm_repeat_penalty
+        self._llm_seed = llm_seed
+        self._llm_summary_system_prompt = llm_summary_system_prompt
+        self._llm_summary_temperature = llm_summary_temperature
 
     def health_check(self) -> bool:
         """检查 Ollama 服务是否可达。"""
@@ -344,27 +165,47 @@ class OllamaTranslator:
         self,
         chunk: Chunk,
         previous_summary: str = "",
+        *,
+        think_mode: bool | None = None,  # V1.19.0
+        temperature: float | None = None,  # V1.19.0
     ) -> dict[str, str]:
         """翻译一个 chunk 的所有文字块。
 
-        返回 {block_id: translation} 字典。
-        单个 chunk 失败抛 TranslationError（pipeline 层负责标记块为 failed）。
+        Args:
+            chunk: 待翻译分块。
+            previous_summary: 前文摘要。
+            think_mode: 是否启用思考模式。None 使用实例默认值，否则覆盖（V1.19.0）。
+            temperature: 温度参数。None 使用全局默认值，否则覆盖（V1.19.0）。
+
+        Returns:
+            {block_id: translation} 字典。
+            单个 chunk 失败抛 TranslationError（pipeline 层负责标记块为 failed）。
         """
+        actual_think = self._think_mode if think_mode is None else think_mode
+        actual_temp = temperature if temperature is not None else self._llm_temperature
+
         payload = _build_payload(chunk.blocks)
         context_section = ""
         if previous_summary:
             context_section = f"前文摘要：\n{previous_summary}\n\n"
 
-        prompt = TRANSLATION_PROMPT_TEMPLATE.format(
+        prompt = self._llm_user_prompt_template.format(
             context_section=context_section,
             payload=payload,
         )
+        # V1.19.0：根据 think_mode 动态拼接 /think 或 /no_think
+        if actual_think:
+            prompt += "\n/think"
+        else:
+            prompt += "\n/no_think"
 
         # 用注入的 token_counter 实测当前 chunk 各块的 token 数（含 JSON 包装开销）
         # 用于监控分块质量，便于排查超长 chunk 问题
+        # V1.19.2：改用 count_incremental，与 chunker._count_block_tokens 保持一致
+        # 避免 counter 含 base_overhead 时每个 block 累加 2×overhead（id + text 各加一次）
         chunk_tokens = sum(
-            self._token_counter.count(b.id)
-            + self._token_counter.count(b.text)
+            self._token_counter.count_incremental(b.id)
+            + self._token_counter.count_incremental(b.text)
             + BLOCK_JSON_OVERHEAD_TOKENS
             for b in chunk.blocks
         )
@@ -377,8 +218,10 @@ class OllamaTranslator:
         )
 
         raw = self._call_with_retry(
-            prompt, system=TRANSLATION_SYSTEM, temperature=TRANSLATION_TEMPERATURE
+            prompt, system=self._llm_system_prompt, temperature=actual_temp, think_mode=actual_think,
         )
+        # V2.3.2 调试：记录 LLM 原始返回前 300 字符
+        logger.info("LLM 原始返回前 300 字符: %s", raw[:300])
         return _parse_translation_json(raw, {b.id for b in chunk.blocks})
 
     def summarize(
@@ -404,8 +247,8 @@ class OllamaTranslator:
         prompt = SUMMARY_PROMPT_TEMPLATE.format(pairs=pairs)
         raw = self._call_with_retry(
             prompt,
-            system=SUMMARY_SYSTEM,
-            temperature=SUMMARY_TEMPERATURE,
+            system=self._llm_summary_system_prompt,
+            temperature=self._llm_summary_temperature,
             max_retries=1,  # 摘要失败不致命，少重试
             num_predict_override=summary_budget,
         )
@@ -420,35 +263,22 @@ class OllamaTranslator:
         temperature: float,
         max_retries: int = MAX_RETRIES,
         num_predict_override: int | None = None,
+        think_mode: bool = False,  # V1.19.0
     ) -> str:
         """调用 Ollama chat，带指数退避重试。
 
         Args:
             num_predict_override: 单次调用输出 token 上限覆盖值。
                 为 None 时使用 ``self._num_predict``。
+            think_mode: 是否启用思考模式（V1.19.0）。
         """
-        last_error: Exception | None = None
-        for attempt in range(max_retries):
-            try:
-                return self._call_ollama(prompt, system, temperature, num_predict_override)
-            except OllamaConnectionError:
-                # 连接错误快速失败，不重试
-                raise
-            except (httpx.HTTPError, TranslationError) as e:
-                last_error = e
-                if attempt < max_retries - 1:
-                    backoff = INITIAL_BACKOFF * (2 ** attempt)
-                    logger.warning(
-                        "Ollama 调用失败（第 %d 次），%0.1fs 后重试: %s",
-                        attempt + 1, backoff, e,
-                    )
-                    time.sleep(backoff)
-                else:
-                    logger.error("Ollama 调用失败，已达最大重试次数 %d", max_retries)
-
-        raise TranslationError(
-            f"Ollama 调用失败（已重试 {max_retries} 次）: {last_error}"
-        ) from last_error
+        return call_with_retry(
+            lambda: self._call_ollama(prompt, system, temperature, num_predict_override, think_mode=think_mode),
+            max_retries=max_retries,
+            operation="Ollama 翻译",
+            retry_logger=logger,
+            fast_fail_exceptions=(OllamaConnectionError,),
+        )
 
     @staticmethod
     def _log_model_in_use(model: str) -> None:
@@ -461,12 +291,14 @@ class OllamaTranslator:
         system: str,
         temperature: float,
         num_predict_override: int | None = None,
+        think_mode: bool = False,  # V1.19.0
     ) -> str:
         """单次调用 Ollama /api/chat。
 
         Args:
             num_predict_override: 输出 token 上限覆盖值。为 None 时使用
                 ``self._num_predict``（构造时计算或动态兜底）。
+            think_mode: 是否启用思考模式（V1.19.0）。
         """
         actual_num_predict = (
             num_predict_override if num_predict_override is not None else self._num_predict
@@ -483,8 +315,21 @@ class OllamaTranslator:
             "options": {
                 "temperature": temperature,
                 "num_predict": actual_num_predict,
+                "num_ctx": self._context_size,
+                "top_p": self._llm_top_p,
+                "top_k": self._llm_top_k,
+                "repeat_penalty": self._llm_repeat_penalty,
+                "seed": self._llm_seed,
             },
         }
+        # V1.19.0：思考模式开关
+        # V1.19.3：显式传 think:false 关闭 thinking，避免某些 abliterated 模型
+        # 即使 /no_think 指令也把生成内容输出到 thinking 字段，
+        # 导致 content 为空 + eval_count 命中 num_predict 上限（done_reason=length）
+        if think_mode:
+            body["think"] = True
+        else:
+            body["think"] = False
 
         try:
             resp = self._ensure_client().post(
@@ -567,6 +412,7 @@ class OllamaTranslator:
             "options": {
                 "temperature": temperature,
                 "num_predict": num_predict,
+                "num_ctx": self._context_size,
             },
         }
 
@@ -622,6 +468,8 @@ def create_translator(
         ConfigError: 当 ``translator_backend`` 不被支持时抛出。
     """
     backend = config.translator_backend
+    # V1.19.0：从 config 计算翻译超时秒数
+    translation_timeout_sec = config.translation_timeout * 60.0
     if backend == "ollama":
         return OllamaTranslator(
             ollama_url=config.ollama_url,
@@ -629,12 +477,21 @@ def create_translator(
             context_size=config.context_size,
             token_counter=token_counter,
             health_check_timeout=config.http_timeout,
+            think_mode=config.translation_think_mode,  # V1.19.0
+            translation_timeout=translation_timeout_sec,  # V1.19.0
+            # V2.1.0：LLM 预设参数
+            llm_system_prompt=config.llm_system_prompt,
+            llm_user_prompt_template=config.llm_user_prompt_template,
+            llm_temperature=config.llm_temperature,
+            llm_top_p=config.llm_top_p,
+            llm_top_k=config.llm_top_k,
+            llm_repeat_penalty=config.llm_repeat_penalty,
+            llm_seed=config.llm_seed,
+            llm_summary_system_prompt=config.llm_summary_system_prompt,
+            llm_summary_temperature=config.llm_summary_temperature,
         )
 
     if backend in _OPENAI_COMPATIBLE_BACKENDS:
-        # 延迟导入避免循环依赖：api_translator 依赖本模块的模板与工具函数
-        from .api_translator import OpenAICompatibleTranslator
-
         return OpenAICompatibleTranslator(
             backend=backend,
             api_key=config.api_key,
@@ -643,6 +500,18 @@ def create_translator(
             context_size=config.context_size,
             token_counter=token_counter,
             health_check_timeout=config.http_timeout,
+            think_mode=config.translation_think_mode,  # V1.19.0
+            translation_timeout=translation_timeout_sec,  # V1.19.0
+            # V2.1.0：LLM 预设参数
+            llm_system_prompt=config.llm_system_prompt,
+            llm_user_prompt_template=config.llm_user_prompt_template,
+            llm_temperature=config.llm_temperature,
+            llm_top_p=config.llm_top_p,
+            llm_top_k=config.llm_top_k,
+            llm_repeat_penalty=config.llm_repeat_penalty,
+            llm_seed=config.llm_seed,
+            llm_summary_system_prompt=config.llm_summary_system_prompt,
+            llm_summary_temperature=config.llm_summary_temperature,
         )
 
     raise ConfigError(f"不支持的翻译后端: {backend}")

@@ -248,3 +248,56 @@ def test_split_chunks_boundary_1_3_4():
     for i, chunk in enumerate(chunks_4):
         assert chunk.index == i
         assert chunk.token_estimate == 100
+
+
+# ============================================================
+# V1.19.2：_count_block_tokens 改用 count_incremental
+# ============================================================
+
+
+def test_split_chunks_counter_with_overhead_no_inflation():
+    """V1.19.2：counter 含 base_overhead 时，_count_block_tokens 不膨胀。
+
+    验证改用 count_incremental 后，每个 block 不重复累加 base_overhead。
+    场景：3 块每块 100 token（base_overhead=0 时），counter 改为 base_overhead=10 后
+    每块仍应为 100 token（不含 overhead），分块数不变。
+    """
+    from manga_translator.core.chunker import _count_block_tokens
+
+    # base_overhead=0 的 counter（与 _COUNTER 行为一致）
+    counter_no_overhead = RoughEstimateCounter(base_overhead=0)
+    # base_overhead=10 的 counter
+    counter_with_overhead = RoughEstimateCounter(base_overhead=10)
+
+    block = _make_block(0, "あ" * 77)  # 77 CJK + 3 id + 20 JSON = 100 token
+
+    # 两个 counter 对同一 block 的 _count_block_tokens 应相等
+    # （因为 count_incremental 不含 overhead）
+    tokens_no = _count_block_tokens(block, counter_no_overhead)
+    tokens_with = _count_block_tokens(block, counter_with_overhead)
+    assert tokens_no == tokens_with == 100
+
+
+def test_count_block_tokens_uses_incremental():
+    """V1.19.2：_count_block_tokens 改用 count_incremental，不重复累加 overhead。"""
+    from manga_translator.core.chunker import _count_block_tokens, JSON_OVERHEAD_TOKENS
+
+    counter = RoughEstimateCounter(base_overhead=10)
+    block = _make_block(0, "こんにちは")  # 5 CJK
+
+    # count_incremental("blk_000_000") = ceil(11/4) = 3
+    # count_incremental("こんにちは") = 5
+    # JSON_OVERHEAD_TOKENS = 20
+    # 合计 = 3 + 5 + 20 = 28（不含 base_overhead）
+    expected = (
+        counter.count_incremental("blk_000_000")
+        + counter.count_incremental("こんにちは")
+        + JSON_OVERHEAD_TOKENS
+    )
+    assert _count_block_tokens(block, counter) == expected
+    # 若用 count 会是 28 + 2×10 = 48，验证未使用 count
+    assert _count_block_tokens(block, counter) != (
+        counter.count("blk_000_000")
+        + counter.count("こんにちは")
+        + JSON_OVERHEAD_TOKENS
+    )

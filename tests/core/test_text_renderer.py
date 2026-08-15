@@ -122,28 +122,27 @@ def test_render_long_text_in_small_bbox(available_font_path):
 
 
 def test_extract_text_color_black_text_on_white():
-    """黑色文字在白色背景上应提取为接近黑色。"""
+    """V2.1.8: 无 mask 时回退黑色。"""
     img = Image.new("RGB", (200, 100), (255, 255, 255))
     draw = ImageDraw.Draw(img)
     draw.rectangle((50, 30, 150, 70), fill=(0, 0, 0))
 
     color = TextRenderer._extract_text_color(img, (50, 30, 150, 70))
-    # 允许聚类/抗锯齿带来的少量偏差
-    assert all(channel < 30 for channel in color), f"期望接近黑色，得到 {color}"
+    assert color == (0, 0, 0), f"无 mask 应回退黑色，得到 {color}"
 
 
 def test_extract_text_color_red_text_on_white():
-    """红色文字在白色背景上应提取为接近红色。"""
+    """V2.1.8: 无 mask 时回退黑色。"""
     img = Image.new("RGB", (200, 100), (255, 255, 255))
     draw = ImageDraw.Draw(img)
     draw.rectangle((50, 30, 150, 70), fill=(255, 0, 0))
 
     color = TextRenderer._extract_text_color(img, (50, 30, 150, 70))
-    assert color[0] > 200 and color[1] < 50 and color[2] < 50, f"期望接近红色，得到 {color}"
+    assert color == (0, 0, 0), f"无 mask 应回退黑色，得到 {color}"
 
 
 def test_extract_text_color_falls_back_to_black_on_all_white():
-    """区域全为浅色背景时，应回退为默认黑色。"""
+    """V2.1.8: 无 mask 时回退黑色。"""
     img = Image.new("RGB", (100, 100), (255, 255, 255))
 
     color = TextRenderer._extract_text_color(img, (10, 10, 90, 90))
@@ -156,6 +155,80 @@ def test_extract_text_color_falls_back_to_black_on_invalid_bbox():
 
     color = TextRenderer._extract_text_color(img, (50, 50, 50, 90))
     assert color == (0, 0, 0)
+
+
+def test_extract_text_color_with_mask():
+    """V2.1.8: 传入 mask 时应使用 mask 范围内的像素进行众色提取。"""
+    import numpy as np
+    img = Image.new("RGB", (200, 100), (255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle((50, 30, 150, 70), fill=(200, 100, 50))
+
+    # 创建 mask：全图大小，仅 bbox 内为 255
+    mask = np.zeros((100, 200), dtype=np.uint8)
+    mask[30:70, 50:150] = 255
+
+    color = TextRenderer._extract_text_color(img, (50, 30, 150, 70), mask=mask)
+    # 应接近 (200, 100, 50)
+    assert abs(color[0] - 200) < 20, f"期望接近红色，得到 {color}"
+    assert abs(color[1] - 100) < 20, f"期望接近绿色，得到 {color}"
+    assert abs(color[2] - 50) < 20, f"期望接近蓝色，得到 {color}"
+
+
+def test_extract_text_color_with_mask_returns_black_when_few_pixels():
+    """V2.1.8: mask 区域像素不足时回退黑色。"""
+    import numpy as np
+    img = Image.new("RGB", (200, 100), (255, 255, 255))
+
+    # mask 中仅 5 个像素为 255（< 10）
+    mask = np.zeros((100, 200), dtype=np.uint8)
+    mask[0, 0] = 255
+
+    color = TextRenderer._extract_text_color(img, (0, 0, 10, 10), mask=mask)
+    assert color == (0, 0, 0)
+
+
+def test_extract_text_color_with_mask_black_outnumber_blue():
+    """V2.1.8: 黑像素多于蓝像素但权重 0.2，蓝应胜出。"""
+    import numpy as np
+    img = Image.new("RGB", (200, 100), (255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    # 蓝色区域 150px：黑 200px*0.2=40 < 150，蓝胜
+    draw.rectangle((50, 30, 200, 31), fill=(0, 0, 255))
+    # 黑色区域 200px
+    draw.rectangle((50, 32, 150, 33), fill=(0, 0, 0))
+    draw.rectangle((50, 34, 150, 35), fill=(0, 0, 0))
+
+    mask = np.zeros((100, 200), dtype=np.uint8)
+    mask[30:31, 50:200] = 255  # 蓝色行
+    mask[32:33, 50:150] = 255  # 黑色行 1
+    mask[34:35, 50:150] = 255  # 黑色行 2
+
+    color = TextRenderer._extract_text_color(img, (50, 30, 200, 35), mask=mask)
+    # 应接近蓝色 (0, 0, 255)，而非黑色
+    assert color[2] > 200, f"期望蓝色胜出，得到 {color}"
+    assert color[0] < 50, f"期望蓝色胜出，得到 {color}"
+    assert color[1] < 50, f"期望蓝色胜出，得到 {color}"
+
+
+def test_extract_text_color_with_mask_white_excluded():
+    """V2.1.8: 白色像素不参与计算。"""
+    import numpy as np
+    img = Image.new("RGB", (200, 100), (255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    # 红色 50px + 白色 200px，白色被排除后红色应胜出
+    draw.rectangle((50, 30, 100, 31), fill=(255, 0, 0))
+    draw.rectangle((50, 32, 150, 33), fill=(255, 255, 255))
+
+    mask = np.zeros((100, 200), dtype=np.uint8)
+    mask[30:31, 50:100] = 255  # 红色行
+    mask[32:33, 50:150] = 255  # 白色行
+
+    color = TextRenderer._extract_text_color(img, (50, 30, 150, 33), mask=mask)
+    # 白色被排除后，仅剩红色像素
+    assert color[0] > 200, f"期望红色胜出，得到 {color}"
+    assert color[1] < 50, f"期望红色胜出，得到 {color}"
+    assert color[2] < 50, f"期望红色胜出，得到 {color}"
 
 
 def test_render_uses_text_color(available_font_path):

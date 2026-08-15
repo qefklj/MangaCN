@@ -18,17 +18,21 @@
         lossy     → PNG pngquant+oxipng；JPEG jpegoptim；WebP cwebp
         auto      → PNG lossless + JPEG/WebP lossy（默认）
 """
+
 from __future__ import annotations
 
 import logging
 import subprocess
 import sys
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from shutil import which as shutil_which
 from typing import Optional
 
 from PIL import Image
+
+from ..config import AppConfig
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +43,9 @@ MODE_LOSSLESS = "lossless"
 MODE_LOSSY = "lossy"
 
 # 工具发现候选后缀（Windows 优先 .exe）
-_TOOL_EXE_CANDIDATES = ("{name}.exe", "{name}") if sys.platform == "win32" else ("{name}",)
+_TOOL_EXE_CANDIDATES = (
+    ("{name}.exe", "{name}") if sys.platform == "win32" else ("{name}",)
+)
 
 
 @dataclass
@@ -55,11 +61,12 @@ class OptimizerConfig:
         webp_quality: WebP 质量（cwebp -q N，1-100）
         png_lossy_quality: PNG 有损质量范围（pngquant --quality=MIN-MAX）
     """
+
     mode: str = MODE_AUTO
     tools_dir: Path = field(default_factory=lambda: Path(""))
     custom_paths: dict[str, str] = field(default_factory=dict)
     jpeg_quality: int = 100  # S2-6：与 AppConfig.jpeg_quality 对齐（默认最高质量）
-    webp_quality: int = 95
+    webp_quality: int = 100  # 与 embed._save_with_pillow 对齐
     png_lossy_quality: str = "90-99"
 
 
@@ -108,7 +115,10 @@ class ImageOptimizer:
 
     def available_tools(self) -> dict[str, Optional[str]]:
         """探测所有工具可用性，返回 {工具名: 路径 or None}。"""
-        return {name: self._discover_tool(name) for name in ("jpegoptim", "oxipng", "pngquant", "cwebp")}
+        return {
+            name: self._discover_tool(name)
+            for name in ("jpegoptim", "oxipng", "pngquant", "cwebp")
+        }
 
     def _discover_tool(self, name: str) -> Optional[str]:
         """5 步发现顺序查找工具路径，结果缓存。
@@ -150,7 +160,9 @@ class ImageOptimizer:
         self._tools_cache[name] = None
         return None
 
-    def _run_subprocess(self, cmd: list[str], timeout: int = 120) -> Optional[subprocess.CompletedProcess]:
+    def _run_subprocess(
+        self, cmd: list[str], timeout: int = 120
+    ) -> Optional[subprocess.CompletedProcess]:
         """运行外部工具子进程，统一处理超时与 OS 错误。
 
         Windows 下使用 CREATE_NO_WINDOW 隐藏控制台窗口，避免 GUI 模式下频繁弹窗。
@@ -198,8 +210,11 @@ class ImageOptimizer:
         cmd = [
             tool,
             f"--max={self._cfg.jpeg_quality}",
-            "--strip-com", "--strip-exif", "--all-progressive",
-            "--stdout", str(path),
+            "--strip-com",
+            "--strip-exif",
+            "--all-progressive",
+            "--stdout",
+            str(path),
         ]
         result = self._run_subprocess(cmd)
         if result and result.returncode == 0 and result.stdout:
@@ -226,9 +241,13 @@ class ImageOptimizer:
         pngquant = self._discover_tool("pngquant")
         if pngquant:
             cmd = [
-                pngquant, "--force",
-                "--quality", self._cfg.png_lossy_quality,
-                "--output", str(path), str(path),
+                pngquant,
+                "--force",
+                "--quality",
+                self._cfg.png_lossy_quality,
+                "--output",
+                str(path),
+                str(path),
                 "--skip-if-larger",
             ]
             self._run_subprocess(cmd)
@@ -255,9 +274,14 @@ class ImageOptimizer:
         tmp_path = path.with_suffix(path.suffix + ".tmp")
         cmd = [
             tool,
-            "-q", str(self._cfg.webp_quality),
-            "-mt", "-m", "6",
-            str(path), "-o", str(tmp_path),
+            "-q",
+            str(self._cfg.webp_quality),
+            "-mt",
+            "-m",
+            "6",
+            str(path),
+            "-o",
+            str(tmp_path),
         ]
         result = self._run_subprocess(cmd)
         if result and result.returncode == 0 and tmp_path.exists():
@@ -269,3 +293,48 @@ class ImageOptimizer:
         else:
             tmp_path.unlink(missing_ok=True)
         return path
+
+
+def build_optimizer(
+    config: AppConfig, overrides: Mapping | None = None
+) -> ImageOptimizer | None:
+    """从全局配置构建图像优化器；未启用时返回 None。
+
+    CLI 与 Web 共用的唯一实现（原 cli/main._build_optimizer 与
+    web/task_manager._build_optimizer 合并）。
+
+    Args:
+        config: AppConfig 实例（load_config() 加载）。
+        overrides: 可选的覆盖项 dict，键为 OptimizerConfig 字段名。
+            覆盖项优先于 config 中的对应值；覆盖项中未提供的键回退到 config。
+
+    Returns:
+        ImageOptimizer 实例，或 None（optimizer == "off" 时跳过）。
+    """
+    if overrides:
+        optimizer_mode = overrides.get("optimizer") or config.optimizer
+    else:
+        optimizer_mode = config.optimizer
+    if optimizer_mode == "off":
+        return None
+
+    if overrides:
+        tools_dir = overrides.get("optimizer_tools_dir") or config.optimizer_tools_dir
+    else:
+        tools_dir = config.optimizer_tools_dir
+    optimizer_cfg = OptimizerConfig(
+        mode=optimizer_mode,
+        tools_dir=Path(tools_dir),
+        jpeg_quality=(
+            overrides.get("jpeg_quality") if overrides else config.jpeg_quality
+        ),
+        webp_quality=(
+            overrides.get("webp_quality") if overrides else config.webp_quality
+        ),
+        png_lossy_quality=(
+            overrides.get("png_lossy_quality")
+            if overrides
+            else config.png_lossy_quality
+        ),
+    )
+    return ImageOptimizer(optimizer_cfg)

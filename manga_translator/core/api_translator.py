@@ -3,15 +3,14 @@
 支持 DeepSeek、Qwen（通义千问）、GPT（OpenAI）、Kimi（月之暗面）等
 提供 ``/v1/chat/completions`` 接口的服务商。
 
-复用 ``translator.py`` 的 prompt 模板与 JSON 解析逻辑，
-仅在网络协议层做 OpenAI 兼容适配。
+共享抽象（prompt 模板、JSON 解析、重试逻辑）来自 ``translation_base.py``，
+不再依赖 ``translator.py``，消除了模块级循环依赖。
 """
 from __future__ import annotations
 
 import json
 import logging
 import math
-import time
 from typing import Any
 
 import httpx
@@ -25,17 +24,20 @@ from .budget import (
     TokenCounterProtocol,
 )
 from .chunker import Chunk
-from .translator import (
+from .translation_base import (
     DEFAULT_TIMEOUT,
     INITIAL_BACKOFF,
     MAX_RETRIES,
+    ManagedHttpClient,
     SUMMARY_PROMPT_TEMPLATE,
     SUMMARY_SYSTEM,
+    SUMMARY_TEMPERATURE,
     TRANSLATION_PROMPT_TEMPLATE,
     TRANSLATION_SYSTEM,
     TRANSLATION_TEMPERATURE,
     _build_payload,
     _parse_translation_json,
+    call_with_retry,
 )
 
 logger = logging.getLogger(__name__)
@@ -53,7 +55,7 @@ _OPENAI_MODELS_ENDPOINT = "/models"
 _OPENAI_CHAT_ENDPOINT = "/chat/completions"
 
 
-class OpenAICompatibleTranslator:
+class OpenAICompatibleTranslator(ManagedHttpClient):
     """OpenAI 兼容 API 翻译客户端。
 
     一次构造，多次调用 translate_batch / summarize。
@@ -72,6 +74,18 @@ class OpenAICompatibleTranslator:
         context_size: int = 4096,
         token_counter: TokenCounterProtocol | None = None,
         health_check_timeout: float = 5.0,
+        think_mode: bool = False,  # V1.19.0
+        translation_timeout: float = 120.0,  # V1.19.0
+        # V2.1.0：LLM 预设参数
+        llm_system_prompt: str = TRANSLATION_SYSTEM,
+        llm_user_prompt_template: str = TRANSLATION_PROMPT_TEMPLATE,
+        llm_temperature: float = TRANSLATION_TEMPERATURE,
+        llm_top_p: float = 0.9,
+        llm_top_k: int = 40,
+        llm_repeat_penalty: float = 1.1,
+        llm_seed: int = 0,
+        llm_summary_system_prompt: str = SUMMARY_SYSTEM,
+        llm_summary_temperature: float = SUMMARY_TEMPERATURE,
     ):
         """构造 OpenAI 兼容翻译客户端。
 
@@ -80,29 +94,51 @@ class OpenAICompatibleTranslator:
             api_key: API Key。为空时健康检查与翻译调用会失败。
             api_base_url: API 基础地址。为空时使用对应服务商默认地址。
             api_model: 模型名称（如 deepseek-chat、qwen-max、gpt-4o、kimi-latest）。
-            timeout: 请求超时（秒）。
+            timeout: 请求超时（秒）（保留向后兼容，实际使用 translation_timeout）。
             context_size: 模型上下文窗口大小（token 数），用于按固定比例计算
                 num_predict 与 chunk_input_budget。
             token_counter: token 计数器（实现 ``TokenCounterProtocol``）。
                 为 None 时默认使用 ``RoughEstimateCounter``。
             health_check_timeout: 健康检查请求超时（秒），由 ``create_translator``
                 从 ``config.http_timeout`` 传入，避免与翻译请求共用长超时。
+            think_mode: 实例默认思考模式（V1.19.0）。
+            translation_timeout: 实际翻译请求超时（秒，V1.19.0）。
+            llm_system_prompt: 翻译系统提示词（V2.1.0）。
+            llm_user_prompt_template: 翻译用户提示词模板（V2.1.0）。
+            llm_temperature: 翻译温度（V2.1.0）。
+            llm_top_p: top_p 采样参数（V2.1.0）。
+            llm_top_k: top_k 采样参数（V2.1.0）。
+            llm_repeat_penalty: 重复惩罚系数（V2.1.0）。
+            llm_seed: 随机种子，0=随机（V2.1.0）。
+            llm_summary_system_prompt: 摘要系统提示词（V2.1.0）。
+            llm_summary_temperature: 摘要温度（V2.1.0）。
         """
         self._backend = backend
         self._api_key = api_key
         self._base_url = (api_base_url or self._default_base_url(backend)).rstrip("/")
         self._model = api_model
-        self._timeout = timeout
+        ManagedHttpClient.__init__(self, timeout=translation_timeout)
         self._context_size = context_size
+        # V1.19.0：实例默认思考模式
+        self._think_mode = think_mode
         # 一次性全局计算 token 预算（固定比例，无运行时动态计算）
         self._num_predict = math.floor(context_size * NUM_PREDICT_RATIO)
         self._chunk_input_budget = math.floor(context_size * CHUNK_INPUT_BUDGET_RATIO)
         self._token_counter = (
             token_counter if token_counter is not None else RoughEstimateCounter()
         )
-        self._client: httpx.Client | None = None
         # S2-9：连接测试超时，由 create_translator 从 config.http_timeout 传入
         self._health_check_timeout = health_check_timeout
+        # V2.1.0：LLM 预设参数
+        self._llm_system_prompt = llm_system_prompt
+        self._llm_user_prompt_template = llm_user_prompt_template
+        self._llm_temperature = llm_temperature
+        self._llm_top_p = llm_top_p
+        self._llm_top_k = llm_top_k
+        self._llm_repeat_penalty = llm_repeat_penalty
+        self._llm_seed = llm_seed
+        self._llm_summary_system_prompt = llm_summary_system_prompt
+        self._llm_summary_temperature = llm_summary_temperature
 
     @staticmethod
     def _default_base_url(backend: str) -> str:
@@ -121,17 +157,6 @@ class OpenAICompatibleTranslator:
             )
         return self._client
 
-    def close(self) -> None:
-        if self._client is not None:
-            self._client.close()
-            self._client = None
-
-    def __enter__(self) -> OpenAICompatibleTranslator:
-        return self
-
-    def __exit__(self, *args: Any) -> None:
-        self.close()
-
     def health_check(self) -> bool:
         """检查 API 服务是否可达。
 
@@ -148,26 +173,45 @@ class OpenAICompatibleTranslator:
         self,
         chunk: Chunk,
         previous_summary: str = "",
+        *,
+        think_mode: bool | None = None,  # V1.19.0
+        temperature: float | None = None,  # V1.19.0
     ) -> dict[str, str]:
         """翻译一个 chunk 的所有文字块。
 
-        返回 {block_id: translation} 字典。
-        单个 chunk 失败抛 TranslationError。
+        Args:
+            chunk: 待翻译分块。
+            previous_summary: 前文摘要。
+            think_mode: 是否启用思考模式。None 使用实例默认值，否则覆盖（V1.19.0）。
+            temperature: 温度参数。None 使用全局默认值，否则覆盖（V1.19.0）。
+
+        Returns:
+            {block_id: translation} 字典。
+            单个 chunk 失败抛 TranslationError。
         """
+        actual_think = self._think_mode if think_mode is None else think_mode
+        actual_temp = temperature if temperature is not None else self._llm_temperature
+
         payload = _build_payload(chunk.blocks)
         context_section = ""
         if previous_summary:
             context_section = f"前文摘要：\n{previous_summary}\n\n"
 
-        prompt = TRANSLATION_PROMPT_TEMPLATE.format(
+        prompt = self._llm_user_prompt_template.format(
             context_section=context_section,
             payload=payload,
         )
+        # V1.19.0：根据 think_mode 动态拼接 /think 或 /no_think
+        if actual_think:
+            prompt += "\n/think"
+        else:
+            prompt += "\n/no_think"
 
         chunk_tokens = sum(
-            self._token_counter.count(b.id)
-            + self._token_counter.count(b.text)
-            + 20  # JSON 包装开销，与 chunker 对齐
+            # V1.19.2：改用 count_incremental，与 chunker._count_block_tokens 保持一致
+            self._token_counter.count_incremental(b.id)
+            + self._token_counter.count_incremental(b.text)
+            + 20  # JSON 包装开销，与 chunker 对齐（保留字面量，本批次不统一常量名）
             for b in chunk.blocks
         )
         logger.debug(
@@ -179,7 +223,7 @@ class OpenAICompatibleTranslator:
         )
 
         raw = self._call_with_retry(
-            prompt, system=TRANSLATION_SYSTEM, temperature=TRANSLATION_TEMPERATURE
+            prompt, system=self._llm_system_prompt, temperature=actual_temp, think_mode=actual_think,
         )
         return _parse_translation_json(raw, {b.id for b in chunk.blocks})
 
@@ -199,8 +243,8 @@ class OpenAICompatibleTranslator:
         prompt = SUMMARY_PROMPT_TEMPLATE.format(pairs=pairs)
         raw = self._call_with_retry(
             prompt,
-            system=SUMMARY_SYSTEM,
-            temperature=0.5,
+            system=self._llm_summary_system_prompt,
+            temperature=self._llm_summary_temperature,
             max_retries=1,
             max_tokens_override=summary_budget,
         )
@@ -215,32 +259,21 @@ class OpenAICompatibleTranslator:
         temperature: float,
         max_retries: int = MAX_RETRIES,
         max_tokens_override: int | None = None,
+        think_mode: bool = False,  # V1.19.0
     ) -> str:
-        """调用 OpenAI 兼容 chat completions，带指数退避重试。"""
-        last_error: Exception | None = None
-        for attempt in range(max_retries):
-            try:
-                return self._call_chat_completions(
-                    prompt, system, temperature, max_tokens_override
-                )
-            except (httpx.HTTPError, TranslationError) as e:
-                last_error = e
-                if attempt < max_retries - 1:
-                    backoff = INITIAL_BACKOFF * (2 ** attempt)
-                    logger.warning(
-                        "%s API 调用失败（第 %d 次），%0.1fs 后重试: %s",
-                        self._backend, attempt + 1, backoff, e,
-                    )
-                    time.sleep(backoff)
-                else:
-                    logger.error(
-                        "%s API 调用失败，已达最大重试次数 %d",
-                        self._backend, max_retries,
-                    )
+        """调用 OpenAI 兼容 chat completions，带指数退避重试。
 
-        raise TranslationError(
-            f"{self._backend} API 调用失败（已重试 {max_retries} 次）: {last_error}"
-        ) from last_error
+        Args:
+            think_mode: 是否启用思考模式（V1.19.0）。
+        """
+        return call_with_retry(
+            lambda: self._call_chat_completions(
+                prompt, system, temperature, max_tokens_override, think_mode=think_mode
+            ),
+            max_retries=max_retries,
+            operation=f"{self._backend} API",
+            retry_logger=logger,
+        )
 
     def _call_chat_completions(
         self,
@@ -248,8 +281,13 @@ class OpenAICompatibleTranslator:
         system: str,
         temperature: float,
         max_tokens_override: int | None = None,
+        think_mode: bool = False,  # V1.19.0
     ) -> str:
-        """单次调用 OpenAI 兼容 ``/v1/chat/completions``。"""
+        """单次调用 OpenAI 兼容 ``/v1/chat/completions``。
+
+        Args:
+            think_mode: 是否启用思考模式（V1.19.0）。
+        """
         if not self._api_key:
             raise TranslationError(f"{self._backend} API Key 未配置")
 
@@ -264,7 +302,14 @@ class OpenAICompatibleTranslator:
             ],
             "temperature": temperature,
             "max_tokens": actual_max_tokens,
+            "top_p": self._llm_top_p,
         }
+        # V2.1.0：非 0 seed 时传递（OpenAI 兼容 API 支持 seed 参数）
+        if self._llm_seed != 0:
+            body["seed"] = self._llm_seed
+        # V1.19.0：思考模式开关
+        if think_mode:
+            body["reasoning_effort"] = "medium"
 
         try:
             resp = self._ensure_client().post(

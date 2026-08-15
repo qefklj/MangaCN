@@ -315,11 +315,16 @@ class TextRenderer:
     def _extract_text_color(
         image: Image.Image,
         bbox: tuple[int, int, int, int],
+        mask: np.ndarray | None = None,  # V2.1.8: 与原图同尺寸的 mask（0/255），仅提取 mask 区域内文字颜色
     ) -> tuple[int, int, int]:
-        """从原图 bbox 区域提取文字主色调，排除浅色背景。
+        """从原图 bbox 区域提取文字主色调。
 
-        使用 k-means（k=3）对非背景像素聚类，选择最大的非浅色聚类作为文字颜色；
-        若区域过小、像素不足或计算失败则回退黑色。
+        V2.1.8: 当传入 mask 时，仅使用 mask 范围内的像素进行颜色提取，
+        使用众色（量化 + 加权最频繁颜色）方法：
+        - 白色/浅色像素（三通道均 > 230）不参与计算
+        - 黑色/深色像素（三通道均 < 30）权重降至 0.5（排除描边干扰）
+        - 其余像素权重 1.0
+        无 mask 时回退黑色 (0,0,0)。
         """
         x1, y1, x2, y2 = bbox
         width, height = image.size
@@ -331,56 +336,71 @@ class TextRenderer:
         if x2 <= x1 or y2 <= y1:
             return (0, 0, 0)
 
-        try:
-            crop = image.crop((x1, y1, x2, y2)).convert("RGB")
-            arr = np.array(crop, dtype=np.float32)
-        except (OSError, ValueError):
-            return (0, 0, 0)
+        if mask is not None:
+            # V2.1.8: mask 范围众色提取
+            try:
+                crop = image.crop((x1, y1, x2, y2)).convert("RGB")
+                arr = np.array(crop, dtype=np.float32)
+            except (OSError, ValueError):
+                return (0, 0, 0)
 
-        pixels = arr.reshape(-1, 3)
-        # 排除白色/浅色背景：三通道均 > 220 视为背景
-        min_channels = pixels.min(axis=1)
-        non_bg = pixels[min_channels <= 220]
+            try:
+                mask_crop = mask[y1:y2, x1:x2]
+                pixels = arr[mask_crop == 255]
+            except (IndexError, ValueError):
+                pixels = np.empty((0, 3), dtype=np.float32)
 
-        if len(non_bg) < 10:
-            return (0, 0, 0)
+            if len(pixels) < 10:
+                return (0, 0, 0)
 
-        # 降采样以加速并保持确定性
-        sample = non_bg
-        if len(non_bg) > 10000:
-            step = len(non_bg) // 10000
-            sample = non_bg[::step]
+            # 降采样以加速
+            if len(pixels) > 10000:
+                step = len(pixels) // 10000
+                pixels = pixels[::step]
 
-        k = 3
-        # 确定性初始化：均匀分布的 k 个样本点
-        init_indices = np.linspace(0, len(sample) - 1, k, dtype=int)
-        centroids = sample[init_indices].copy()
+            # 排除白色/浅色像素（三通道均 > 230），降低黑色/深色像素权重（三通道均 < 30）
+            white_mask = (pixels > 230).all(axis=1)
+            dark_mask = (pixels < 30).all(axis=1) & ~white_mask
+            # 白色不参与计算
+            valid = ~white_mask
+            pixels = pixels[valid]
+            dark_mask = dark_mask[valid]
 
-        for _ in range(20):
-            distances = np.linalg.norm(sample[:, np.newaxis] - centroids, axis=2)
-            labels = np.argmin(distances, axis=1)
-            new_centroids = np.array([
-                sample[labels == i].mean(axis=0) if np.any(labels == i) else centroids[i]
-                for i in range(k)
-            ])
-            if np.allclose(centroids, new_centroids, atol=1e-3):
-                break
-            centroids = new_centroids
+            if len(pixels) < 10:
+                return (0, 0, 0)
 
-        # 统计每个聚类大小
-        counts = np.bincount(labels, minlength=k)
-        # 优先选择非浅色的最大聚类（亮度均值 < 200）
-        brightness = centroids.mean(axis=1)
-        dark_mask = brightness < 200
-        if np.any(dark_mask):
-            # 仅考虑非浅色聚类
-            masked_counts = counts * dark_mask
-            chosen = int(np.argmax(masked_counts))
-        else:
-            chosen = int(np.argmax(counts))
+            # 权重：黑色 0.2，其余 1.0
+            weights = np.where(dark_mask, 0.2, 1.0)
 
-        color = tuple(max(0, min(255, int(v))) for v in centroids[chosen])
-        return color  # type: ignore[return-value]
+            # 量化颜色到 16 级色块，加权众数选取最频繁颜色
+            quantized = (pixels // 16).astype(np.int32)
+            try:
+                unique, inverse = np.unique(quantized, axis=0, return_inverse=True)
+                weighted_counts = np.zeros(len(unique), dtype=np.float64)
+                np.add.at(weighted_counts, inverse, weights)
+                best_idx = weighted_counts.argmax()
+                most_common = unique[best_idx]
+                # 取该色块内所有像素的平均值
+                mask_q = (quantized == most_common).all(axis=1)
+                avg = pixels[mask_q].mean(axis=0).round().astype(int)
+                return tuple(max(0, min(255, int(v))) for v in avg)
+            except (ValueError, IndexError):
+                return (0, 0, 0)
+
+        # 无 mask 时回退黑色
+        return (0, 0, 0)
+
+    @staticmethod
+    def extract_text_color(
+        image: Image.Image,
+        bbox: tuple[int, int, int, int],
+        mask: np.ndarray | None = None,
+    ) -> tuple[int, int, int]:
+        """公开包装：从原图 bbox 区域提取文字主色调。
+
+        委托给 ``_extract_text_color`` 实现，提供公开 API 供路由层/service 层调用。
+        """
+        return TextRenderer._extract_text_color(image, bbox, mask=mask)
 
     @staticmethod
     def _text_width(font: ImageFont.FreeTypeFont, text: str) -> int:
@@ -408,3 +428,85 @@ def render_text(
     """
     renderer = TextRenderer(font_path, stroke_width=stroke_width, stroke_color=stroke_color)
     return renderer.render(image, bbox, text, orientation, text_color=text_color)
+
+
+def match_blocks_by_color(
+    project: object,
+    block_id: str,
+    tolerance: float,
+    leaf_path: Path,
+) -> dict:
+    """按颜色匹配所有同色块。
+
+    V2.1.10：以指定块的颜色为基准，遍历项目所有块提取颜色，
+    RGB 欧氏距离 ≤ tolerance 视为匹配。
+
+    性能优化：按图片分组加载，避免重复读取同一张图。
+
+    Args:
+        project: Project 实例（需有 .images 属性）
+        block_id: 基准块 ID
+        tolerance: 颜色匹配容差
+        leaf_path: 项目根目录
+
+    Returns:
+        {"matching_block_ids": list[str], "color": [R,G,B], "color_hex": str, "count": int}
+    """
+    from ..storage.mask_store import load_mask
+
+    # 查找基准块
+    block = None
+    for img_info in project.images:
+        for b in img_info.blocks:
+            if b.id == block_id:
+                block = b
+                break
+        if block:
+            break
+
+    if block is None:
+        return {"matching_block_ids": [], "color": [0, 0, 0], "color_hex": "#000000", "count": 0}
+
+    # 提取基准块颜色
+    img_path = leaf_path / block.image_path
+    if not img_path.exists():
+        return {"matching_block_ids": [], "color": [0, 0, 0], "color_hex": "#000000", "count": 0}
+
+    base_image = Image.open(img_path).convert("RGB")
+    base_mask = load_mask(leaf_path, block.mask_path) if block.mask_path else None
+    base_color = TextRenderer.extract_text_color(base_image, block.bbox, mask=base_mask)
+    base_color_arr = np.array(base_color, dtype=np.float32)
+
+    # 按图片分组遍历所有块
+    matching_ids: list[str] = []
+    image_cache: dict[str, Image.Image] = {}
+
+    for img_info in project.images:
+        img_rel = img_info.path
+        if img_rel not in image_cache:
+            full_path = leaf_path / img_rel
+            if not full_path.exists():
+                continue
+            image_cache[img_rel] = Image.open(full_path).convert("RGB")
+
+        image = image_cache[img_rel]
+
+        for b in img_info.blocks:
+            mask = load_mask(leaf_path, b.mask_path) if b.mask_path else None
+            color = TextRenderer.extract_text_color(image, b.bbox, mask=mask)
+            color_arr = np.array(color, dtype=np.float32)
+
+            # RGB 欧氏距离
+            distance = np.sqrt(np.sum((color_arr - base_color_arr) ** 2))
+            if distance <= tolerance:
+                matching_ids.append(b.id)
+
+    color_list = [int(base_color[0]), int(base_color[1]), int(base_color[2])]
+    color_hex = "#{:02X}{:02X}{:02X}".format(*color_list)
+
+    return {
+        "matching_block_ids": matching_ids,
+        "color": color_list,
+        "color_hex": color_hex,
+        "count": len(matching_ids),
+    }
