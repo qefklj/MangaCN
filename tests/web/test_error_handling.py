@@ -15,7 +15,7 @@ from pathlib import Path
 from starlette.testclient import TestClient
 
 from manga_translator.exceptions import MangaTranslatorError
-from manga_translator.storage.project_store import ensure_project_dirs, log_path
+from manga_translator.storage.paths import ensure_project_dirs, log_path
 
 
 def test_manga_translator_error_returns_400(client):

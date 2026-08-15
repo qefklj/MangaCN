@@ -254,6 +254,76 @@ def test_reocr_block_project_not_found(client, test_root):
     assert "项目不存在" in resp.json()["detail"]
 
 
+# === V2.0.4.4：reocr 消耗 mask_dirty 标签 ===
+
+
+def test_reocr_consumes_mask_dirty(client, project_with_block, monkeypatch):
+    """mask_dirty=True 的块 re-OCR 时重生成 mask 并清除标签。"""
+    import numpy as np
+    from manga_translator.core.detector import TextRegion
+    from manga_translator.storage.project_store import load_project
+
+    # 设置块 mask_dirty=True
+    proj = load_project(project_with_block)
+    block = proj.block_by_id("blk_000_000")
+    block.mask_dirty = True
+    save_project(proj, project_with_block)
+
+    # mock detector 和 OCR
+    mock_detector = MagicMock()
+    fake_mask = np.zeros((300, 200), dtype=np.uint8)
+    fake_mask[20:80, 10:110] = 255
+    mock_detector.detect.return_value = [
+        TextRegion(bbox=(10, 20, 110, 80), orientation="horizontal", mask=fake_mask),
+    ]
+    mock_ocr = MagicMock()
+    mock_ocr.recognize.return_value = "新文字"
+    monkeypatch.setattr(
+        "manga_translator.web.routes.blocks.get_detector_and_ocr",
+        lambda: (mock_detector, mock_ocr),
+    )
+    # mock save_mask / save_mask_to_db 避免写盘
+    monkeypatch.setattr(
+        "manga_translator.storage.mask_store.save_mask",
+        lambda *a, **kw: ".manga_translator/masks/page_001_blk_000_000.png",
+    )
+    monkeypatch.setattr(
+        "manga_translator.storage.mask_store.save_mask_to_db", lambda *a, **kw: None,
+    )
+
+    resp = client.post("/api/projects/ch1/blocks/blk_000_000/reocr")
+    assert resp.status_code == 200, resp.text
+
+    mock_detector.detect.assert_called_once()
+    # 验证 mask_dirty 被清除
+    proj = load_project(project_with_block)
+    restored = proj.block_by_id("blk_000_000")
+    assert restored.mask_dirty is False
+    assert restored.mask_path is not None
+
+
+def test_reocr_mask_dirty_false_skips_detect(client, project_with_block, monkeypatch):
+    """mask_dirty=False 的块 re-OCR 不触发 detect。"""
+    from manga_translator.storage.project_store import load_project
+
+    proj = load_project(project_with_block)
+    block = proj.block_by_id("blk_000_000")
+    block.mask_dirty = False
+    save_project(proj, project_with_block)
+
+    mock_detector = MagicMock()
+    mock_ocr = MagicMock()
+    mock_ocr.recognize.return_value = "新文字"
+    monkeypatch.setattr(
+        "manga_translator.web.routes.blocks.get_detector_and_ocr",
+        lambda: (mock_detector, mock_ocr),
+    )
+
+    resp = client.post("/api/projects/ch1/blocks/blk_000_000/reocr")
+    assert resp.status_code == 200
+    mock_detector.detect.assert_not_called()
+
+
 def test_reocr_block_image_missing_returns_404(client, project_with_block, monkeypatch):
     """reocr 时原图文件被删除返回 404。"""
     from manga_translator.web.routes import blocks as blocks_module
@@ -275,12 +345,11 @@ def test_reocr_block_image_missing_returns_404(client, project_with_block, monke
 def test_reembed_block_success(client, project_with_block, monkeypatch):
     """reembed 块成功返回 200，包含 output_path 与 block_id。"""
     from manga_translator.web.routes import blocks as blocks_module
-    from pathlib import Path as _Path
 
-    # mock embed_block 返回路径，避免真实嵌字依赖字体
-    fake_out = _Path("/fake/output/page_001.jpg")
+    # mock reembed_single_block 返回 dict，避免真实嵌字依赖字体
+    fake_out = {"output_path": "/fake/output/page_001.jpg", "block_id": "blk_000_000"}
     monkeypatch.setattr(
-        blocks_module, "embed_block", lambda *a, **kw: fake_out
+        blocks_module, "reembed_single_block", lambda *a, **kw: fake_out
     )
 
     # 确保有译文
@@ -309,7 +378,7 @@ def test_reembed_block_failure_returns_500(client, project_with_block, monkeypat
     def boom(*a, **kw):
         raise RuntimeError("font load failed")
 
-    monkeypatch.setattr(blocks_module, "embed_block", boom)
+    monkeypatch.setattr(blocks_module, "reembed_single_block", boom)
 
     resp = client.post("/api/projects/ch1/blocks/blk_000_000/reembed")
     assert resp.status_code == 500
@@ -322,19 +391,17 @@ def test_reembed_block_failure_returns_500(client, project_with_block, monkeypat
 
 def test_retranslate_block_success(client, project_with_block, monkeypatch):
     """retranslate 块成功返回 200，translation 更新，status=translated。"""
-    from manga_translator.storage.project_store import load_project
-    from manga_translator.web.routes import blocks as blocks_module
+    from manga_translator.storage.project_store import load_project, save_project
+    from manga_translator.web.services.translation_service import TranslationResult
 
-    # mock 翻译器：translate_batch 返回固定译文，close 为空操作
-    fake_translator = MagicMock()
-    fake_translator.translate_batch = MagicMock(
-        return_value={"blk_000_000": "重新翻译的文本"}
-    )
-    fake_translator.close = MagicMock()
-    # S2-4：create_translator 现在用 with 语法，需配置 __enter__ 返回自身
-    fake_translator.__enter__.return_value = fake_translator
+    def mock_translate_single_block(project, block_id, leaf_path, *, request=None):
+        project.update_block(block_id, translation="重新翻译的文本", status="translated")
+        save_project(project, leaf_path)
+        return TranslationResult(block_id=block_id, translation="重新翻译的文本", success=True)
+
     monkeypatch.setattr(
-        blocks_module, "create_translator", lambda cfg: fake_translator
+        "manga_translator.web.services.translation_service.translate_single_block",
+        mock_translate_single_block,
     )
 
     resp = client.post("/api/projects/ch1/blocks/blk_000_000/retranslate")
@@ -629,3 +696,327 @@ def test_blocks_reocr_catches_specific_exceptions_not_bare_exception():
     source = inspect.getsource(blocks.reocr_block)
     assert "except Exception" not in source, \
         "reocr_block 不应使用 except Exception，应改为具体异常类型"
+
+
+# === V2.0.4.3 Spec 3：reocr_block 按 ocr_backend 选择引擎 + 回退标记 ===
+
+
+def _patch_config_for_backend(monkeypatch, ocr_backend: str, vl_expand_ratio: float = 0.1):
+    """辅助：patch load_config 返回指定 ocr_backend 与 vl_expand_ratio 的 AppConfig。
+
+    用 monkeypatch 替换 blocks 模块引用的 load_config，避免触达真实文件系统。
+    """
+    from manga_translator.config import AppConfig
+    from manga_translator.web.routes import blocks as blocks_module
+
+    cfg = AppConfig(ocr_backend=ocr_backend, vl_expand_ratio=vl_expand_ratio)
+    monkeypatch.setattr(blocks_module, "load_config", lambda: cfg)
+
+
+def test_reocr_block_response_includes_ocr_fallback_field(client, project_with_block, monkeypatch):
+    """BlockResponse 必须包含 ocr_fallback 字段（默认 False）。"""
+    from manga_translator.web.routes import blocks as blocks_module
+
+    mock_ocr = MagicMock()
+    mock_ocr.recognize.return_value = "x"
+    monkeypatch.setattr(
+        blocks_module, "get_detector_and_ocr", lambda: (MagicMock(), mock_ocr)
+    )
+    _patch_config_for_backend(monkeypatch, "manga_ocr")
+
+    resp = client.post("/api/projects/ch1/blocks/blk_000_000/reocr")
+    assert resp.status_code == 200
+    assert "ocr_fallback" in resp.json()
+    assert resp.json()["ocr_fallback"] is False
+
+
+def test_reocr_block_manga_ocr_backend_does_not_expand_bbox(client, project_with_block, monkeypatch):
+    """manga_ocr 后端：直接识别原 bbox 裁剪图，不调用 _get_recognize_fn。"""
+    from manga_translator.web.routes import blocks as blocks_module
+    from manga_translator.web.routes import _shared as shared_module
+
+    mock_ocr = MagicMock()
+    mock_ocr.recognize.return_value = "manga ocr 文本"
+    monkeypatch.setattr(
+        blocks_module, "get_detector_and_ocr", lambda: (MagicMock(), mock_ocr)
+    )
+    _patch_config_for_backend(monkeypatch, "manga_ocr", vl_expand_ratio=0.1)
+
+    # _get_recognize_fn 不应被调用：若被调用则抛错使测试失败
+    def _should_not_be_called(_backend: str):
+        raise AssertionError("manga_ocr 不应调用 _get_recognize_fn")
+
+    monkeypatch.setattr(shared_module, "_get_recognize_fn", _should_not_be_called)
+
+    resp = client.post("/api/projects/ch1/blocks/blk_000_000/reocr")
+    assert resp.status_code == 200
+    assert resp.json()["text"] == "manga ocr 文本"
+    assert resp.json()["ocr_fallback"] is False
+    mock_ocr.recognize.assert_called_once()
+
+
+def test_reocr_block_paddleocr_vl_backend_uses_vl_engine(client, project_with_block, monkeypatch):
+    """paddleocr_vl_manga 后端：扩边裁剪 → VL 识别 → 不回退，ocr_fallback=False。"""
+    from manga_translator.web.routes import blocks as blocks_module
+    from manga_translator.web.routes import _shared as shared_module
+
+    # manga-ocr 单例（回退用，不应被调用）
+    mock_manga_ocr = MagicMock()
+    mock_manga_ocr.recognize.return_value = "manga fallback"
+    monkeypatch.setattr(
+        blocks_module, "get_detector_and_ocr", lambda: (MagicMock(), mock_manga_ocr)
+    )
+    _patch_config_for_backend(monkeypatch, "paddleocr_vl_manga", vl_expand_ratio=0.1)
+
+    # VL recognize_fn mock：返回非空文本
+    fake_vl_fn = MagicMock(return_value="VL 识别结果")
+    monkeypatch.setattr(shared_module, "_get_recognize_fn", lambda b: fake_vl_fn)
+
+    resp = client.post("/api/projects/ch1/blocks/blk_000_000/reocr")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["text"] == "VL 识别结果"
+    assert data["ocr_fallback"] is False
+    fake_vl_fn.assert_called_once()
+    mock_manga_ocr.recognize.assert_not_called()
+
+
+def test_reocr_block_paddleocr_vl_manga_uses_manga_variant(client, project_with_block, monkeypatch):
+    """paddleocr_vl_manga 后端：_get_recognize_fn 接收 'paddleocr_vl_manga'。"""
+    from manga_translator.web.routes import blocks as blocks_module
+    from manga_translator.web.routes import _shared as shared_module
+
+    mock_manga_ocr = MagicMock()
+    mock_manga_ocr.recognize.return_value = "manga fallback"
+    monkeypatch.setattr(
+        blocks_module, "get_detector_and_ocr", lambda: (MagicMock(), mock_manga_ocr)
+    )
+    _patch_config_for_backend(monkeypatch, "paddleocr_vl_manga")
+
+    captured_backend = {}
+
+    def fake_get_fn(backend: str):
+        captured_backend["value"] = backend
+        fn = MagicMock(return_value="漫画特化结果")
+        return fn
+
+    monkeypatch.setattr(shared_module, "_get_recognize_fn", fake_get_fn)
+
+    resp = client.post("/api/projects/ch1/blocks/blk_000_000/reocr")
+    assert resp.status_code == 200
+    assert resp.json()["text"] == "漫画特化结果"
+    assert captured_backend["value"] == "paddleocr_vl_manga"
+
+
+def test_reocr_block_paddleocr_backend_uses_paddle_engine(client, project_with_block, monkeypatch):
+    """paddleocr 后端：_get_recognize_fn 接收 'paddleocr' 并使用其结果。"""
+    from manga_translator.web.routes import blocks as blocks_module
+    from manga_translator.web.routes import _shared as shared_module
+
+    mock_manga_ocr = MagicMock()
+    mock_manga_ocr.recognize.return_value = "manga fallback"
+    monkeypatch.setattr(
+        blocks_module, "get_detector_and_ocr", lambda: (MagicMock(), mock_manga_ocr)
+    )
+    _patch_config_for_backend(monkeypatch, "paddleocr")
+
+    captured_backend = {}
+
+    def fake_get_fn(backend: str):
+        captured_backend["value"] = backend
+        return MagicMock(return_value="PP-OCRv4 结果")
+
+    monkeypatch.setattr(shared_module, "_get_recognize_fn", fake_get_fn)
+
+    resp = client.post("/api/projects/ch1/blocks/blk_000_000/reocr")
+    assert resp.status_code == 200
+    assert resp.json()["text"] == "PP-OCRv4 结果"
+    assert captured_backend["value"] == "paddleocr"
+
+
+def test_reocr_block_vl_empty_falls_back_to_manga_ocr(client, project_with_block, monkeypatch):
+    """VL 返回空字符串时回退 manga-ocr，ocr_fallback=True。"""
+    from manga_translator.web.routes import blocks as blocks_module
+    from manga_translator.web.routes import _shared as shared_module
+    from manga_translator.storage.project_store import load_project
+
+    # manga-ocr 回退返回非空文本
+    mock_manga_ocr = MagicMock()
+    mock_manga_ocr.recognize.return_value = "manga 回退文本"
+    monkeypatch.setattr(
+        blocks_module, "get_detector_and_ocr", lambda: (MagicMock(), mock_manga_ocr)
+    )
+    _patch_config_for_backend(monkeypatch, "paddleocr_vl_manga")
+
+    # VL 返回空 → 触发回退
+    fake_vl_fn = MagicMock(return_value="")
+    monkeypatch.setattr(shared_module, "_get_recognize_fn", lambda b: fake_vl_fn)
+
+    resp = client.post("/api/projects/ch1/blocks/blk_000_000/reocr")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["text"] == "manga 回退文本"
+    assert data["ocr_fallback"] is True
+    fake_vl_fn.assert_called_once()
+    mock_manga_ocr.recognize.assert_called_once()
+
+    # 验证持久化
+    proj = load_project(project_with_block)
+    block = proj.block_by_id("blk_000_000")
+    assert block.ocr_fallback is True
+
+
+def test_reocr_block_vl_error_falls_back_to_manga_ocr(client, project_with_block, monkeypatch):
+    """VL 识别抛 OCRError 时回退 manga-ocr，ocr_fallback=True。"""
+    from manga_translator.exceptions import OCRError
+    from manga_translator.web.routes import blocks as blocks_module
+    from manga_translator.web.routes import _shared as shared_module
+
+    mock_manga_ocr = MagicMock()
+    mock_manga_ocr.recognize.return_value = "manga 回退文本"
+    monkeypatch.setattr(
+        blocks_module, "get_detector_and_ocr", lambda: (MagicMock(), mock_manga_ocr)
+    )
+    _patch_config_for_backend(monkeypatch, "paddleocr_vl_manga")
+
+    def raise_ocr_error(_img):
+        raise OCRError("VL 引擎异常")
+
+    fake_vl_fn = MagicMock(side_effect=raise_ocr_error)
+    monkeypatch.setattr(shared_module, "_get_recognize_fn", lambda b: fake_vl_fn)
+
+    resp = client.post("/api/projects/ch1/blocks/blk_000_000/reocr")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["text"] == "manga 回退文本"
+    assert data["ocr_fallback"] is True
+    mock_manga_ocr.recognize.assert_called_once()
+
+
+def test_reocr_block_vl_empty_and_manga_empty_returns_failed(client, project_with_block, monkeypatch):
+    """VL 与 manga-ocr 均返回空时，status=failed，ocr_fallback=False。"""
+    from manga_translator.web.routes import blocks as blocks_module
+    from manga_translator.web.routes import _shared as shared_module
+
+    mock_manga_ocr = MagicMock()
+    mock_manga_ocr.recognize.return_value = ""
+    monkeypatch.setattr(
+        blocks_module, "get_detector_and_ocr", lambda: (MagicMock(), mock_manga_ocr)
+    )
+    _patch_config_for_backend(monkeypatch, "paddleocr_vl_manga")
+
+    fake_vl_fn = MagicMock(return_value="")
+    monkeypatch.setattr(shared_module, "_get_recognize_fn", lambda b: fake_vl_fn)
+
+    resp = client.post("/api/projects/ch1/blocks/blk_000_000/reocr")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["text"] == ""
+    assert data["status"] == "failed"
+    assert data["ocr_fallback"] is False
+
+
+def test_reocr_block_vl_expand_ratio_zero_does_not_expand(client, project_with_block, monkeypatch):
+    """vl_expand_ratio=0 时 expand_bbox 返回原 bbox，VL 仍被调用。"""
+    from manga_translator.web.routes import blocks as blocks_module
+    from manga_translator.web.routes import _shared as shared_module
+
+    mock_manga_ocr = MagicMock()
+    mock_manga_ocr.recognize.return_value = "manga fallback"
+    monkeypatch.setattr(
+        blocks_module, "get_detector_and_ocr", lambda: (MagicMock(), mock_manga_ocr)
+    )
+    _patch_config_for_backend(monkeypatch, "paddleocr_vl_manga", vl_expand_ratio=0.0)
+
+    fake_vl_fn = MagicMock(return_value="VL 结果")
+    monkeypatch.setattr(shared_module, "_get_recognize_fn", lambda b: fake_vl_fn)
+
+    resp = client.post("/api/projects/ch1/blocks/blk_000_000/reocr")
+    assert resp.status_code == 200
+    assert resp.json()["text"] == "VL 结果"
+    fake_vl_fn.assert_called_once()
+
+
+# === V2.0.4.4：create/update 打 mask_dirty 标签 ===
+
+
+def test_create_block_sets_mask_dirty(client, project_with_block):
+    """创建新块后 mask_dirty=True（新块无 mask）。"""
+    from manga_translator.storage.project_store import load_project
+
+    resp = client.post(
+        "/api/projects/ch1/blocks",
+        json={
+            "image_path": "page_001.jpg",
+            "bbox": [20, 20, 100, 100],
+            "text": "",
+            "orientation": "horizontal",
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    new_id = resp.json()["id"]
+
+    proj = load_project(project_with_block)
+    new_block = proj.block_by_id(new_id)
+    assert new_block.mask_dirty is True
+
+
+def test_update_block_bbox_sets_mask_dirty(client, project_with_block):
+    """修改 bbox → mask_dirty=True。"""
+    from manga_translator.storage.project_store import load_project
+
+    # 先确保 mask_dirty=False
+    proj = load_project(project_with_block)
+    block = proj.block_by_id("blk_000_000")
+    block.mask_dirty = False
+    save_project(proj, project_with_block)
+
+    resp = client.patch(
+        "/api/projects/ch1/blocks/blk_000_000",
+        json={"bbox": [10, 10, 120, 90]},
+    )
+    assert resp.status_code == 200, resp.text
+
+    proj = load_project(project_with_block)
+    restored = proj.block_by_id("blk_000_000")
+    assert restored.mask_dirty is True
+
+
+def test_update_block_text_not_set_mask_dirty(client, project_with_block):
+    """修改 text 不打 mask_dirty 标签。"""
+    from manga_translator.storage.project_store import load_project
+
+    proj = load_project(project_with_block)
+    block = proj.block_by_id("blk_000_000")
+    block.mask_dirty = False
+    save_project(proj, project_with_block)
+
+    resp = client.patch(
+        "/api/projects/ch1/blocks/blk_000_000",
+        json={"text": "新原文"},
+    )
+    assert resp.status_code == 200
+
+    proj = load_project(project_with_block)
+    restored = proj.block_by_id("blk_000_000")
+    assert restored.mask_dirty is False
+
+
+def test_update_block_embed_bbox_sets_mask_dirty(client, project_with_block):
+    """修改 embed_bbox → mask_dirty=True。"""
+    from manga_translator.storage.project_store import load_project
+
+    proj = load_project(project_with_block)
+    block = proj.block_by_id("blk_000_000")
+    block.mask_dirty = False
+    save_project(proj, project_with_block)
+
+    resp = client.patch(
+        "/api/projects/ch1/blocks/blk_000_000",
+        json={"embed_bbox": [10, 10, 120, 90]},
+    )
+    assert resp.status_code == 200, resp.text
+
+    proj = load_project(project_with_block)
+    restored = proj.block_by_id("blk_000_000")
+    assert restored.mask_dirty is True

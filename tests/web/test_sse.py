@@ -49,10 +49,10 @@ def test_subscribe_unsubscribe(task_manager, tmp_path: Path):
 
     async def _run():
         q = await task_manager.subscribe(leaf)
-        assert leaf in task_manager._subscribers
-        assert q in task_manager._subscribers[leaf]
+        assert leaf in task_manager._sse_hub._subscribers
+        assert q in task_manager._sse_hub._subscribers[leaf]
         task_manager.unsubscribe(leaf, q)
-        assert leaf not in task_manager._subscribers
+        assert leaf not in task_manager._sse_hub._subscribers
 
     _run_async(_run)
 
@@ -77,7 +77,7 @@ def test_ensure_loop_captures_running_loop():
         assert tm._ensure_loop() is loop
 
     _run_async(_run)
-    assert tm._loop is not None
+    assert tm._sse_hub._loop is not None
 
 
 def test_notify_noop_when_no_loop_and_no_threadsafe_subs(task_manager, tmp_path: Path):
@@ -124,11 +124,11 @@ def test_notify_noop_without_subscribers(task_manager, tmp_path: Path):
 def test_progress_callback_triggers_notify(task_manager, tmp_path: Path):
     """ProgressTracker callback 注入后，update 触发 _notify。"""
     leaf = tmp_path / "project"
-    task_manager._loop = MagicMock()  # mock loop 避免 call_soon_threadsafe 真实调度
+    task_manager._sse_hub._loop = MagicMock()  # mock loop 避免 call_soon_threadsafe 真实调度
     # 添加 mock asyncio 订阅者，让 _notify 走 call_soon_threadsafe 分支
     mock_queue = MagicMock()
     with task_manager._lock:
-        task_manager._subscribers.setdefault(leaf, set()).add(mock_queue)
+        task_manager._sse_hub._subscribers.setdefault(leaf, set()).add(mock_queue)
 
     from manga_translator.pipeline.utils import ProgressTracker
 
@@ -141,7 +141,7 @@ def test_progress_callback_triggers_notify(task_manager, tmp_path: Path):
     tracker.update(1, 3, "processing")
 
     # _notify 被调用，loop.call_soon_threadsafe 被调用（mock 验证）
-    assert task_manager._loop.call_soon_threadsafe.called
+    assert task_manager._sse_hub._loop.call_soon_threadsafe.called
 
 
 # ---- Task 3: cancel 触发 _notify ----
@@ -150,11 +150,11 @@ def test_progress_callback_triggers_notify(task_manager, tmp_path: Path):
 def test_cancel_triggers_notify(task_manager, tmp_path: Path):
     """cancel() 内 status.status='cancelled' 后调用 _notify。"""
     leaf = tmp_path / "project"
-    task_manager._loop = MagicMock()
+    task_manager._sse_hub._loop = MagicMock()
     # 添加 mock asyncio 订阅者，让 _notify 走 call_soon_threadsafe 分支
     mock_queue = MagicMock()
     with task_manager._lock:
-        task_manager._subscribers.setdefault(leaf, set()).add(mock_queue)
+        task_manager._sse_hub._subscribers.setdefault(leaf, set()).add(mock_queue)
 
     status = TaskStatus(leaf=leaf, status="running")
     with task_manager._lock:
@@ -164,7 +164,7 @@ def test_cancel_triggers_notify(task_manager, tmp_path: Path):
 
     assert status.status == "cancelled"
     # _notify 被调用（通过 loop.call_soon_threadsafe 调用验证）
-    assert task_manager._loop.call_soon_threadsafe.called
+    assert task_manager._sse_hub._loop.call_soon_threadsafe.called
 
 
 # ---- Task 4: thread-safe 订阅 API ----
@@ -175,16 +175,15 @@ def test_subscribe_threadsafe_returns_thread_safe_queue(task_manager, tmp_path: 
     leaf = tmp_path / "project"
     q = task_manager.subscribe_threadsafe(leaf)
     assert isinstance(q, thread_queue.Queue)
-    assert leaf in task_manager._threadsafe_subscribers
-    assert q in task_manager._threadsafe_subscribers[leaf]
-
+    assert leaf in task_manager._sse_hub._threadsafe_subscribers
+    assert q in task_manager._sse_hub._threadsafe_subscribers[leaf]
 
 def test_unsubscribe_threadsafe_removes_queue(task_manager, tmp_path: Path):
     """unsubscribe_threadsafe 移除订阅。"""
     leaf = tmp_path / "project"
     q = task_manager.subscribe_threadsafe(leaf)
     task_manager.unsubscribe_threadsafe(leaf, q)
-    assert leaf not in task_manager._threadsafe_subscribers
+    assert leaf not in task_manager._sse_hub._threadsafe_subscribers
 
 
 def test_notify_delivers_to_threadsafe_subscriber(task_manager, tmp_path: Path):
@@ -220,7 +219,7 @@ def test_clear_status_sends_sentinel_to_asyncio_subscriber(task_manager, tmp_pat
         await asyncio.sleep(0.01)  # 让 call_soon_threadsafe 调度
         sentinel = q.get_nowait()
         assert sentinel is None
-        assert leaf not in task_manager._subscribers
+        assert leaf not in task_manager._sse_hub._subscribers
         assert leaf not in task_manager._tasks
 
     _run_async(_run)
@@ -235,7 +234,7 @@ def test_clear_status_sends_sentinel_to_threadsafe_subscriber(task_manager, tmp_
     task_manager.clear_status(leaf)
     sentinel = q.get_nowait()
     assert sentinel is None
-    assert leaf not in task_manager._threadsafe_subscribers
+    assert leaf not in task_manager._sse_hub._threadsafe_subscribers
 
 
 def test_is_leaf_cleared(task_manager, tmp_path: Path):
@@ -347,13 +346,14 @@ def test_batch_sse_endpoint_returns_initial_snapshot(tmp_path: Path):
     app.state.batch_task_manager = btm
     app.include_router(router)
 
-    # 用终态批量（done+failed>=total）验证初始快照内容，避免无限循环
+    # 用终态批量（finished=True）验证初始快照内容，避免无限循环
     batch_id = "test_batch_snapshot"
     btm._batches[batch_id] = BatchStatus(
         batch_id=batch_id,
         total=2,
         done=1,
         failed=1,
+        finished=True,
         leaf_statuses={
             "ch1": LeafBatchStatus(leaf="ch1", status="done"),
             "ch2": LeafBatchStatus(leaf="ch2", status="failed", error="mock error"),
@@ -422,12 +422,13 @@ def test_batch_sse_endpoint_exits_on_terminal_state(tmp_path: Path):
     app.state.batch_task_manager = btm
     app.include_router(router)
 
-    # 构造已完成的 batch（done+failed >= total）
+    # 构造已完成的 batch（finished=True）
     batch_id = "test_batch_terminal"
     btm._batches[batch_id] = BatchStatus(
         batch_id=batch_id,
         total=1,
         done=1,
+        finished=True,
         leaf_statuses={
             "ch1": LeafBatchStatus(leaf="ch1", status="done"),
         },

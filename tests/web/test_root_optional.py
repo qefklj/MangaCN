@@ -60,8 +60,8 @@ def test_post_root_restores_functionality(client_no_root, tmp_path):
     new_root.mkdir()
 
     # mock config 路由的 load_config/save_config 避免污染用户配置
-    with patch("manga_translator.web.routes.config.load_config", return_value=AppConfig()):
-        with patch("manga_translator.web.routes.config.save_config"):
+    with patch("manga_translator.web.routes.config_crud.load_config", return_value=AppConfig()):
+        with patch("manga_translator.web.routes.config_crud.save_config"):
             resp = client_no_root.post("/api/root", json={"path": str(new_root)})
 
     assert resp.status_code == 200

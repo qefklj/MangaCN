@@ -15,14 +15,12 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
-import httpx
-
 from manga_translator.config import AppConfig
 
 
 def test_get_config_returns_defaults(client):
     """GET /api/config 返回默认配置。"""
-    with patch("manga_translator.web.routes.config.load_config", return_value=AppConfig()):
+    with patch("manga_translator.web.routes.config_crud.load_config", return_value=AppConfig()):
         resp = client.get("/api/config")
 
     assert resp.status_code == 200
@@ -48,8 +46,8 @@ def test_patch_config_partial_update(client):
     """PATCH {"model": "x"} 仅更新 model 字段，其他保持默认。"""
     cfg = AppConfig()
     with (
-        patch("manga_translator.web.routes.config.load_config", return_value=cfg),
-        patch("manga_translator.web.routes.config.save_config") as mock_save,
+        patch("manga_translator.web.routes.config_crud.load_config", return_value=cfg),
+        patch("manga_translator.web.routes.config_crud.save_config") as mock_save,
     ):
         resp = client.patch("/api/config", json={"model": "x"})
 
@@ -70,8 +68,8 @@ def test_patch_config_unknown_field_ignored(client):
     """PATCH 未知字段不影响其他（Pydantic 默认忽略未知字段）。"""
     cfg = AppConfig()
     with (
-        patch("manga_translator.web.routes.config.load_config", return_value=cfg),
-        patch("manga_translator.web.routes.config.save_config"),
+        patch("manga_translator.web.routes.config_crud.load_config", return_value=cfg),
+        patch("manga_translator.web.routes.config_crud.save_config"),
     ):
         resp = client.patch("/api/config", json={"unknown_field": "x"})
 
@@ -85,12 +83,12 @@ def test_patch_config_unknown_field_ignored(client):
 
 def test_test_ollama_success(client):
     """V1.17：POST /api/config/test-ollama 成功只返回 ok=true + message（不再返回 models）。"""
-    mock_translator = MagicMock()
-    mock_translator.__enter__.return_value = mock_translator
-    mock_translator.__exit__.return_value = None
-    mock_translator.health_check.return_value = True
+    from manga_translator.web.services.connectivity_service import ConnectivityResult
 
-    with patch("manga_translator.web.routes.config.OllamaTranslator", return_value=mock_translator):
+    with patch(
+        "manga_translator.web.services.connectivity_service.test_ollama",
+        return_value=ConnectivityResult(ok=True, error="连接成功"),
+    ):
         resp = client.post(
             "/api/config/test-ollama",
             json={"url": "http://localhost:11434"},
@@ -106,12 +104,12 @@ def test_test_ollama_success(client):
 
 def test_test_ollama_failure(client):
     """V1.17：POST /api/config/test-ollama 失败返回 ok=false + message。"""
-    mock_translator = MagicMock()
-    mock_translator.__enter__.return_value = mock_translator
-    mock_translator.__exit__.return_value = None
-    mock_translator.health_check.return_value = False
+    from manga_translator.web.services.connectivity_service import ConnectivityResult
 
-    with patch("manga_translator.web.routes.config.OllamaTranslator", return_value=mock_translator):
+    with patch(
+        "manga_translator.web.services.connectivity_service.test_ollama",
+        return_value=ConnectivityResult(ok=False, error="连接失败：服务返回非 200"),
+    ):
         resp = client.post(
             "/api/config/test-ollama",
             json={"url": "http://localhost:99999"},
@@ -133,7 +131,7 @@ def test_test_font_success(client, tmp_path):
     mock_font = MagicMock()
     mock_font.font.family_name = "TestFamily"
 
-    with patch("manga_translator.web.routes.config.ImageFont") as mock_imagefont:
+    with patch("manga_translator.web.routes.config_models.ImageFont") as mock_imagefont:
         mock_imagefont.truetype.return_value = mock_font
         resp = client.post(
             "/api/config/test-font",
@@ -153,7 +151,7 @@ def test_test_font_failure(client, tmp_path):
     fake_font = tmp_path / "bad.ttf"
     fake_font.write_bytes(b"bad font data")
 
-    with patch("manga_translator.web.routes.config.ImageFont") as mock_imagefont:
+    with patch("manga_translator.web.routes.config_models.ImageFont") as mock_imagefont:
         mock_imagefont.truetype.side_effect = OSError("invalid font file")
         resp = client.post(
             "/api/config/test-font",
@@ -188,8 +186,8 @@ def test_post_root_updates_state(client, tmp_path):
     new_root.mkdir()
 
     with (
-        patch("manga_translator.web.routes.config.load_config", return_value=AppConfig()),
-        patch("manga_translator.web.routes.config.save_config") as mock_save,
+        patch("manga_translator.web.routes.config_crud.load_config", return_value=AppConfig()),
+        patch("manga_translator.web.routes.config_crud.save_config") as mock_save,
     ):
         resp = client.post("/api/root", json={"path": str(new_root)})
 
@@ -216,8 +214,8 @@ def test_post_root_nonexistent_returns_400(client, tmp_path):
     nonexistent = tmp_path / "does_not_exist"
 
     with (
-        patch("manga_translator.web.routes.config.load_config", return_value=AppConfig()),
-        patch("manga_translator.web.routes.config.save_config"),
+        patch("manga_translator.web.routes.config_crud.load_config", return_value=AppConfig()),
+        patch("manga_translator.web.routes.config_crud.save_config"),
     ):
         resp = client.post("/api/root", json={"path": str(nonexistent)})
 
@@ -230,8 +228,8 @@ def test_post_root_not_a_directory_returns_400(client, tmp_path):
     file_path.write_text("not a dir")
 
     with (
-        patch("manga_translator.web.routes.config.load_config", return_value=AppConfig()),
-        patch("manga_translator.web.routes.config.save_config"),
+        patch("manga_translator.web.routes.config_crud.load_config", return_value=AppConfig()),
+        patch("manga_translator.web.routes.config_crud.save_config"),
     ):
         resp = client.post("/api/root", json={"path": str(file_path)})
 
@@ -263,7 +261,7 @@ def test_get_roots_empty(client):
     cfg = AppConfig()
     cfg.web_roots = []
     cfg.web_root = ""
-    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
+    with patch("manga_translator.web.routes.config_crud.load_config", return_value=cfg):
         resp = client.get("/api/roots")
 
     assert resp.status_code == 200
@@ -293,7 +291,7 @@ def test_get_roots_list(client, tmp_path):
     cfg.web_roots = [str(r1), str(r2), str(r3)]
     cfg.web_root = str(r2)
 
-    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
+    with patch("manga_translator.web.routes.config_crud.load_config", return_value=cfg):
         resp = client.get("/api/roots")
 
     assert resp.status_code == 200
@@ -334,8 +332,8 @@ def test_post_roots_add_deduplicate(client, tmp_path):
     cfg.web_roots = [str(r1), str(r2)]
     cfg.web_root = str(r1)
 
-    with patch("manga_translator.web.routes.config.load_config", return_value=cfg), \
-         patch("manga_translator.web.routes.config.save_config"):
+    with patch("manga_translator.web.routes.config_crud.load_config", return_value=cfg), \
+         patch("manga_translator.web.routes.config_crud.save_config"):
         # 再次添加 r2（已存在），应被移到首位
         resp = client.post("/api/roots", json={"path": str(r2)})
 
@@ -355,8 +353,8 @@ def test_post_roots_invalid_path(client, tmp_path):
     nonexistent = tmp_path / "does_not_exist"
 
     cfg = AppConfig()
-    with patch("manga_translator.web.routes.config.load_config", return_value=cfg), \
-         patch("manga_translator.web.routes.config.save_config"):
+    with patch("manga_translator.web.routes.config_crud.load_config", return_value=cfg), \
+         patch("manga_translator.web.routes.config_crud.save_config"):
         resp = client.post("/api/roots", json={"path": str(nonexistent)})
 
     assert resp.status_code == 400
@@ -373,8 +371,8 @@ def test_delete_root(client, tmp_path):
     cfg.web_roots = [str(r1), str(r2)]
     cfg.web_root = str(r1)
 
-    with patch("manga_translator.web.routes.config.load_config", return_value=cfg), \
-         patch("manga_translator.web.routes.config.save_config"):
+    with patch("manga_translator.web.routes.config_crud.load_config", return_value=cfg), \
+         patch("manga_translator.web.routes.config_crud.save_config"):
         resp = client.delete(f"/api/roots/{r1}")
 
     assert resp.status_code == 200
@@ -401,8 +399,8 @@ def test_delete_root_with_clear_cache(client, tmp_path):
     cfg.web_roots = [str(r1)]
     cfg.web_root = str(r1)
 
-    with patch("manga_translator.web.routes.config.load_config", return_value=cfg), \
-         patch("manga_translator.web.routes.config.save_config"):
+    with patch("manga_translator.web.routes.config_crud.load_config", return_value=cfg), \
+         patch("manga_translator.web.routes.config_crud.save_config"):
         resp = client.delete(f"/api/roots/{r1}?clear_cache=true")
 
     assert resp.status_code == 200
@@ -425,8 +423,8 @@ def test_activate_root(client, tmp_path):
     cfg.web_roots = [str(r1), str(r2), str(r3)]
     cfg.web_root = str(r1)
 
-    with patch("manga_translator.web.routes.config.load_config", return_value=cfg), \
-         patch("manga_translator.web.routes.config.save_config"):
+    with patch("manga_translator.web.routes.config_crud.load_config", return_value=cfg), \
+         patch("manga_translator.web.routes.config_crud.save_config"):
         resp = client.post(f"/api/roots/{r3}/activate")
 
     assert resp.status_code == 200
@@ -454,8 +452,8 @@ def test_activate_nonexistent_root(client, tmp_path):
     cfg.web_roots = [str(r1)]
     cfg.web_root = str(r1)
 
-    with patch("manga_translator.web.routes.config.load_config", return_value=cfg), \
-         patch("manga_translator.web.routes.config.save_config"):
+    with patch("manga_translator.web.routes.config_crud.load_config", return_value=cfg), \
+         patch("manga_translator.web.routes.config_crud.save_config"):
         resp = client.post(f"/api/roots/{not_listed}/activate")
 
     assert resp.status_code == 404
@@ -474,7 +472,7 @@ def test_get_translation_backend_config(client):
         api_base_url="https://api.example.com/v1",
         api_model="deepseek-chat",
     )
-    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
+    with patch("manga_translator.web.routes.config_crud.load_config", return_value=cfg):
         resp = client.get("/api/config/translation-backend")
 
     assert resp.status_code == 200
@@ -490,8 +488,8 @@ def test_get_translation_backend_config(client):
 def test_post_translation_backend_config(client):
     """POST /api/config/translation-backend 保存并返回更新后的配置。"""
     cfg = AppConfig()
-    with patch("manga_translator.web.routes.config.load_config", return_value=cfg), \
-         patch("manga_translator.web.routes.config.save_config") as mock_save:
+    with patch("manga_translator.web.routes.config_crud.load_config", return_value=cfg), \
+         patch("manga_translator.web.routes.config_crud.save_config") as mock_save:
         resp = client.post(
             "/api/config/translation-backend",
             json={
@@ -523,8 +521,8 @@ def test_post_translation_backend_config(client):
 def test_post_translation_backend_config_partial_update(client):
     """POST 仅更新部分字段时，其他字段保持原值。"""
     cfg = AppConfig(translator_backend="deepseek", api_key="sk-old")
-    with patch("manga_translator.web.routes.config.load_config", return_value=cfg), \
-         patch("manga_translator.web.routes.config.save_config"):
+    with patch("manga_translator.web.routes.config_crud.load_config", return_value=cfg), \
+         patch("manga_translator.web.routes.config_crud.save_config"):
         resp = client.post(
             "/api/config/translation-backend",
             json={"api_key": "sk-new"},
@@ -539,8 +537,8 @@ def test_post_translation_backend_config_partial_update(client):
 def test_post_translation_backend_config_invalid_backend(client):
     """POST 不支持的 translator_backend 返回 400。"""
     cfg = AppConfig()
-    with patch("manga_translator.web.routes.config.load_config", return_value=cfg), \
-         patch("manga_translator.web.routes.config.save_config"):
+    with patch("manga_translator.web.routes.config_crud.load_config", return_value=cfg), \
+         patch("manga_translator.web.routes.config_crud.save_config"):
         resp = client.post(
             "/api/config/translation-backend",
             json={"translator_backend": "unknown"},
@@ -552,8 +550,8 @@ def test_post_translation_backend_config_invalid_backend(client):
 def test_patch_config_translator_backend_invalid(client):
     """PATCH /api/config 传不支持的 translator_backend 返回 400。"""
     cfg = AppConfig()
-    with patch("manga_translator.web.routes.config.load_config", return_value=cfg), \
-         patch("manga_translator.web.routes.config.save_config"):
+    with patch("manga_translator.web.routes.config_crud.load_config", return_value=cfg), \
+         patch("manga_translator.web.routes.config_crud.save_config"):
         resp = client.patch("/api/config", json={"translator_backend": "bad_backend"})
 
     assert resp.status_code == 400
@@ -564,14 +562,11 @@ def test_test_translation_backend_ollama_success(client):
 
     S2-7：复用 OllamaTranslator.list_models()，mock translator 而非 httpx。
     """
-    mock_translator = MagicMock()
-    mock_translator.__enter__.return_value = mock_translator
-    mock_translator.__exit__.return_value = None
-    mock_translator.list_models.return_value = ["qwen2.5:7b", "llama3:8b"]
+    from manga_translator.web.services.connectivity_service import ConnectivityResult
 
     with patch(
-        "manga_translator.web.routes.config.OllamaTranslator",
-        return_value=mock_translator,
+        "manga_translator.web.services.connectivity_service.test_translation_backend",
+        return_value=ConnectivityResult(ok=True, models=["qwen2.5:7b", "llama3:8b"]),
     ):
         resp = client.post(
             "/api/config/translation-backend/test",
@@ -590,14 +585,11 @@ def test_test_translation_backend_ollama_failure(client):
 
     S2-7：list_models 抛 httpx.HTTPError 时被端点捕获并返回 ok=False。
     """
-    mock_translator = MagicMock()
-    mock_translator.__enter__.return_value = mock_translator
-    mock_translator.__exit__.return_value = None
-    mock_translator.list_models.side_effect = httpx.ConnectError("connection refused")
+    from manga_translator.web.services.connectivity_service import ConnectivityResult
 
     with patch(
-        "manga_translator.web.routes.config.OllamaTranslator",
-        return_value=mock_translator,
+        "manga_translator.web.services.connectivity_service.test_translation_backend",
+        return_value=ConnectivityResult(ok=False, error="ConnectError: connection refused"),
     ):
         resp = client.post(
             "/api/config/translation-backend/test",
@@ -615,14 +607,11 @@ def test_test_translation_backend_openai_success(client):
 
     S2-7：使用 with 语句管理 translator 生命周期，需设置 context manager protocol。
     """
-    mock_translator = MagicMock()
-    mock_translator.__enter__.return_value = mock_translator
-    mock_translator.__exit__.return_value = None
-    mock_translator.health_check.return_value = True
+    from manga_translator.web.services.connectivity_service import ConnectivityResult
 
     with patch(
-        "manga_translator.web.routes.config.OpenAICompatibleTranslator",
-        return_value=mock_translator,
+        "manga_translator.web.services.connectivity_service.test_translation_backend",
+        return_value=ConnectivityResult(ok=True),
     ):
         resp = client.post(
             "/api/config/translation-backend/test",
@@ -637,8 +626,6 @@ def test_test_translation_backend_openai_success(client):
     assert resp.status_code == 200
     data = resp.json()
     assert data["ok"] is True
-    # with 语句退出时调用 __exit__，进而触发 close
-    mock_translator.__exit__.assert_called_once()
 
 
 def test_test_translation_backend_openai_missing_key(client):
@@ -714,14 +701,11 @@ def test_test_ollama_returns_success_message_only(client):
 
     S2-7：复用 OllamaTranslator.health_check()，mock translator 而非 httpx。
     """
-    mock_translator = MagicMock()
-    mock_translator.__enter__.return_value = mock_translator
-    mock_translator.__exit__.return_value = None
-    mock_translator.health_check.return_value = True
+    from manga_translator.web.services.connectivity_service import ConnectivityResult
 
     with patch(
-        "manga_translator.web.routes.config.OllamaTranslator",
-        return_value=mock_translator,
+        "manga_translator.web.services.connectivity_service.test_ollama",
+        return_value=ConnectivityResult(ok=True, error="连接成功"),
     ):
         resp = client.post(
             "/api/config/test-ollama",
@@ -735,7 +719,6 @@ def test_test_ollama_returns_success_message_only(client):
     # V1.17：不再返回 models 列表
     assert "models" not in data or data.get("models") == [], \
         f"test-ollama 不应返回 models 列表，实际: {data}"
-    mock_translator.health_check.assert_called_once()
 
 
 def test_test_ollama_returns_failure_message(client):
@@ -743,14 +726,11 @@ def test_test_ollama_returns_failure_message(client):
 
     S2-7：health_check 返回 False 时端点返回 ok=False。
     """
-    mock_translator = MagicMock()
-    mock_translator.__enter__.return_value = mock_translator
-    mock_translator.__exit__.return_value = None
-    mock_translator.health_check.return_value = False
+    from manga_translator.web.services.connectivity_service import ConnectivityResult
 
     with patch(
-        "manga_translator.web.routes.config.OllamaTranslator",
-        return_value=mock_translator,
+        "manga_translator.web.services.connectivity_service.test_ollama",
+        return_value=ConnectivityResult(ok=False, error="连接失败：服务返回非 200"),
     ):
         resp = client.post(
             "/api/config/test-ollama",
@@ -768,14 +748,11 @@ def test_ollama_models_endpoint_returns_list(client):
 
     S2-7：复用 OllamaTranslator.list_models()，mock translator 而非 httpx。
     """
-    mock_translator = MagicMock()
-    mock_translator.__enter__.return_value = mock_translator
-    mock_translator.__exit__.return_value = None
-    mock_translator.list_models.return_value = ["qwen2.5:7b", "llama3:8b"]
+    from manga_translator.web.services.connectivity_service import ConnectivityResult
 
     with patch(
-        "manga_translator.web.routes.config.OllamaTranslator",
-        return_value=mock_translator,
+        "manga_translator.web.services.connectivity_service.list_ollama_models",
+        return_value=ConnectivityResult(ok=True, models=["qwen2.5:7b", "llama3:8b"]),
     ):
         resp = client.get(
             "/api/config/ollama-models?url=http://localhost:11434"
@@ -785,16 +762,15 @@ def test_ollama_models_endpoint_returns_list(client):
     data = resp.json()
     assert data["ok"] is True
     assert data["models"] == ["qwen2.5:7b", "llama3:8b"]
-    mock_translator.list_models.assert_called_once()
 
 
 def test_config_test_font_catches_specific_exceptions_not_bare_exception():
-    """S1-5：config.py test_font 路由应捕获具体异常类型，不应使用 except Exception。"""
+    """S1-5：config_models.py test_font 路由应捕获具体异常类型，不应使用 except Exception。"""
     import inspect
 
-    from manga_translator.web.routes import config
+    from manga_translator.web.routes import config_models
 
-    source = inspect.getsource(config.test_font)
+    source = inspect.getsource(config_models.test_font)
     assert "except Exception" not in source, \
         "test_font 不应使用 except Exception，应改为具体异常类型"
 
@@ -849,7 +825,7 @@ def test_cuda_check_without_cuda_provider(client):
 # V2.2.2 Spec：enable_skew_detection / skew_angle_threshold 配置 API 测试
 def test_config_response_includes_enable_skew_detection(client):
     """V2.2.2：ConfigResponse 包含 enable_skew_detection 字段。"""
-    with patch("manga_translator.web.routes.config.load_config", return_value=AppConfig()):
+    with patch("manga_translator.web.routes.config_crud.load_config", return_value=AppConfig()):
         resp = client.get("/api/config")
     assert resp.status_code == 200
     data = resp.json()
@@ -859,7 +835,7 @@ def test_config_response_includes_enable_skew_detection(client):
 
 def test_config_response_includes_skew_angle_threshold(client):
     """V2.2.2：ConfigResponse 包含 skew_angle_threshold 字段。"""
-    with patch("manga_translator.web.routes.config.load_config", return_value=AppConfig()):
+    with patch("manga_translator.web.routes.config_crud.load_config", return_value=AppConfig()):
         resp = client.get("/api/config")
     assert resp.status_code == 200
     data = resp.json()
@@ -870,8 +846,8 @@ def test_config_response_includes_skew_angle_threshold(client):
 def test_patch_config_updates_enable_skew_detection(client):
     """V2.2.2：PATCH /api/config 可更新 enable_skew_detection。"""
     cfg = AppConfig()
-    with patch("manga_translator.web.routes.config.load_config", return_value=cfg), \
-         patch("manga_translator.web.routes.config.save_config"):
+    with patch("manga_translator.web.routes.config_crud.load_config", return_value=cfg), \
+         patch("manga_translator.web.routes.config_crud.save_config"):
         resp = client.patch("/api/config", json={"enable_skew_detection": False})
     assert resp.status_code == 200
     assert resp.json()["enable_skew_detection"] is False
@@ -880,8 +856,8 @@ def test_patch_config_updates_enable_skew_detection(client):
 def test_patch_config_updates_skew_angle_threshold(client):
     """V2.2.2：PATCH /api/config 可更新 skew_angle_threshold。"""
     cfg = AppConfig()
-    with patch("manga_translator.web.routes.config.load_config", return_value=cfg), \
-         patch("manga_translator.web.routes.config.save_config"):
+    with patch("manga_translator.web.routes.config_crud.load_config", return_value=cfg), \
+         patch("manga_translator.web.routes.config_crud.save_config"):
         resp = client.patch("/api/config", json={"skew_angle_threshold": 10.0})
     assert resp.status_code == 200
     assert resp.json()["skew_angle_threshold"] == 10.0
@@ -890,8 +866,8 @@ def test_patch_config_updates_skew_angle_threshold(client):
 def test_patch_config_rejects_invalid_skew_angle_threshold(client):
     """V2.2.2：非法 skew_angle_threshold（超出 [0.0, 45.0]）返回 400。"""
     cfg = AppConfig()
-    with patch("manga_translator.web.routes.config.load_config", return_value=cfg), \
-         patch("manga_translator.web.routes.config.save_config"):
+    with patch("manga_translator.web.routes.config_crud.load_config", return_value=cfg), \
+         patch("manga_translator.web.routes.config_crud.save_config"):
         resp = client.patch("/api/config", json={"skew_angle_threshold": 99.0})
     assert resp.status_code == 400
 
@@ -899,10 +875,10 @@ def test_patch_config_rejects_invalid_skew_angle_threshold(client):
 def test_get_config_returns_ppocrv6_as_legal_value(client):
     """V2.2.0：ppocrv6 是合法 ocr_backend 值。"""
     cfg = AppConfig()
-    with patch("manga_translator.web.routes.config.load_config", return_value=cfg), \
-         patch("manga_translator.web.routes.config.save_config"):
+    with patch("manga_translator.web.routes.config_crud.load_config", return_value=cfg), \
+         patch("manga_translator.web.routes.config_crud.save_config"):
         client.patch("/api/config", json={"ocr_backend": "ppocrv6"})
-    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
+    with patch("manga_translator.web.routes.config_crud.load_config", return_value=cfg):
         resp = client.get("/api/config")
     assert resp.status_code == 200
     assert resp.json()["ocr_backend"] == "ppocrv6"
@@ -986,7 +962,7 @@ def test_settings_page_has_cuda_diagnostic_panel(client):
 
 def test_config_response_includes_solid_fill_fields(client):
     """V1.18.1：GET /api/config 响应包含 solid_fill 字段及默认值。"""
-    with patch("manga_translator.web.routes.config.load_config", return_value=AppConfig()):
+    with patch("manga_translator.web.routes.config_crud.load_config", return_value=AppConfig()):
         resp = client.get("/api/config")
 
     assert resp.status_code == 200
@@ -1003,8 +979,8 @@ def test_config_patch_updates_solid_fill_fields(client):
     后续 GET 调 load_config 仍拿到同一被修改的实例，从而验证端到端透传。
     """
     cfg = AppConfig()
-    with patch("manga_translator.web.routes.config.load_config", return_value=cfg), \
-         patch("manga_translator.web.routes.config.save_config"):
+    with patch("manga_translator.web.routes.config_crud.load_config", return_value=cfg), \
+         patch("manga_translator.web.routes.config_crud.save_config"):
         resp = client.patch(
             "/api/config",
             json={"solid_fill_corner_trim_ratio": 0.3, "solid_fill_ring_ratio": 0.08},
@@ -1028,7 +1004,7 @@ def test_config_patch_updates_solid_fill_fields(client):
 def test_config_response_includes_summary_budget_fields(client):
     """V1.19.2：GET /api/config 响应含 summary_budget 三字段。"""
     cfg = AppConfig()
-    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
+    with patch("manga_translator.web.routes.config_crud.load_config", return_value=cfg):
         resp = client.get("/api/config")
     assert resp.status_code == 200
     data = resp.json()
@@ -1041,8 +1017,8 @@ def test_patch_config_updates_summary_budget_fields(client):
     """V1.19.2：PATCH /api/config 可更新 summary_budget 字段，再次 GET 反映新值。"""
     cfg = AppConfig()
     with (
-        patch("manga_translator.web.routes.config.load_config", return_value=cfg),
-        patch("manga_translator.web.routes.config.save_config") as mock_save,
+        patch("manga_translator.web.routes.config_crud.load_config", return_value=cfg),
+        patch("manga_translator.web.routes.config_crud.save_config") as mock_save,
     ):
         resp = client.patch("/api/config", json={
             "summary_budget_ratio": 0.08,
@@ -1062,8 +1038,8 @@ def test_patch_config_summary_budget_ratio_out_of_range_returns_400(client):
     """V1.19.2：summary_budget_ratio 超限返回 400，不调用 save_config。"""
     cfg = AppConfig()
     with (
-        patch("manga_translator.web.routes.config.load_config", return_value=cfg),
-        patch("manga_translator.web.routes.config.save_config") as mock_save,
+        patch("manga_translator.web.routes.config_crud.load_config", return_value=cfg),
+        patch("manga_translator.web.routes.config_crud.save_config") as mock_save,
     ):
         resp = client.patch("/api/config", json={"summary_budget_ratio": 0.50})
 
@@ -1076,8 +1052,8 @@ def test_patch_config_summary_budget_min_out_of_range_returns_400(client):
     """V1.19.2：summary_budget_min 超限返回 400。"""
     cfg = AppConfig()
     with (
-        patch("manga_translator.web.routes.config.load_config", return_value=cfg),
-        patch("manga_translator.web.routes.config.save_config"),
+        patch("manga_translator.web.routes.config_crud.load_config", return_value=cfg),
+        patch("manga_translator.web.routes.config_crud.save_config"),
     ):
         resp = client.patch("/api/config", json={"summary_budget_min": 50})
 
@@ -1089,8 +1065,8 @@ def test_patch_config_summary_budget_max_out_of_range_returns_400(client):
     """V1.19.2：summary_budget_max 超限返回 400。"""
     cfg = AppConfig()
     with (
-        patch("manga_translator.web.routes.config.load_config", return_value=cfg),
-        patch("manga_translator.web.routes.config.save_config"),
+        patch("manga_translator.web.routes.config_crud.load_config", return_value=cfg),
+        patch("manga_translator.web.routes.config_crud.save_config"),
     ):
         resp = client.patch("/api/config", json={"summary_budget_max": 5000})
 
@@ -1102,8 +1078,8 @@ def test_patch_config_summary_budget_min_gt_max_returns_400(client):
     """V1.19.2：summary_budget_min > max 时返回 400。"""
     cfg = AppConfig()  # 默认 min=200, max=800
     with (
-        patch("manga_translator.web.routes.config.load_config", return_value=cfg),
-        patch("manga_translator.web.routes.config.save_config"),
+        patch("manga_translator.web.routes.config_crud.load_config", return_value=cfg),
+        patch("manga_translator.web.routes.config_crud.save_config"),
     ):
         # 只更新 min=1000，与现有 max=800 冲突
         resp = client.patch("/api/config", json={"summary_budget_min": 1000})
@@ -1120,8 +1096,8 @@ def test_patch_config_summary_budget_max_lt_existing_min_returns_400(client):
     """
     cfg = AppConfig()  # 默认 min=200, max=800
     with (
-        patch("manga_translator.web.routes.config.load_config", return_value=cfg),
-        patch("manga_translator.web.routes.config.save_config"),
+        patch("manga_translator.web.routes.config_crud.load_config", return_value=cfg),
+        patch("manga_translator.web.routes.config_crud.save_config"),
     ):
         # 只更新 max=150，与现有 min=200 冲突，但先触发范围校验
         resp = client.patch("/api/config", json={"summary_budget_max": 150})
@@ -1134,8 +1110,8 @@ def test_patch_config_summary_budget_min_max_both_updated_valid(client):
     """V1.19.2：同时更新 min 和 max，新关系合法时通过。"""
     cfg = AppConfig()
     with (
-        patch("manga_translator.web.routes.config.load_config", return_value=cfg),
-        patch("manga_translator.web.routes.config.save_config") as mock_save,
+        patch("manga_translator.web.routes.config_crud.load_config", return_value=cfg),
+        patch("manga_translator.web.routes.config_crud.save_config") as mock_save,
     ):
         resp = client.patch("/api/config", json={
             "summary_budget_min": 500,
@@ -1163,7 +1139,7 @@ def test_settings_page_has_summary_budget_inputs(client):
 
 def test_get_config_returns_enable_adaptive_token_counting(client):
     """V1.19.2：GET /api/config 返回 enable_adaptive_token_counting 字段。"""
-    with patch("manga_translator.web.routes.config.load_config", return_value=AppConfig()):
+    with patch("manga_translator.web.routes.config_crud.load_config", return_value=AppConfig()):
         resp = client.get("/api/config")
     assert resp.status_code == 200
     data = resp.json()
@@ -1175,8 +1151,8 @@ def test_patch_config_enable_adaptive_token_counting(client):
     """V1.19.2：PATCH /api/config 更新 enable_adaptive_token_counting=True 成功。"""
     cfg = AppConfig()
     with (
-        patch("manga_translator.web.routes.config.load_config", return_value=cfg),
-        patch("manga_translator.web.routes.config.save_config"),
+        patch("manga_translator.web.routes.config_crud.load_config", return_value=cfg),
+        patch("manga_translator.web.routes.config_crud.save_config"),
     ):
         resp = client.patch(
             "/api/config",
@@ -1218,7 +1194,7 @@ def test_pipeline_config_includes_bbox_contain_threshold():
 
 def test_get_config_returns_bbox_contain_threshold(client):
     """GET /api/config 返回 bbox_contain_threshold 字段，默认 0.5。"""
-    with patch("manga_translator.web.routes.config.load_config", return_value=AppConfig()):
+    with patch("manga_translator.web.routes.config_crud.load_config", return_value=AppConfig()):
         resp = client.get("/api/config")
     assert resp.status_code == 200
     data = resp.json()
@@ -1230,8 +1206,8 @@ def test_patch_config_updates_bbox_contain_threshold(client):
     """PATCH /api/config 更新 bbox_contain_threshold 并持久化。"""
     cfg = AppConfig()
     with (
-        patch("manga_translator.web.routes.config.load_config", return_value=cfg),
-        patch("manga_translator.web.routes.config.save_config") as mock_save,
+        patch("manga_translator.web.routes.config_crud.load_config", return_value=cfg),
+        patch("manga_translator.web.routes.config_crud.save_config") as mock_save,
     ):
         resp = client.patch(
             "/api/config",
@@ -1276,7 +1252,7 @@ def test_pipeline_config_includes_vl_expand_ratio():
 
 def test_get_config_returns_vl_expand_ratio(client):
     """GET /api/config 返回 vl_expand_ratio 字段，默认 0.1。"""
-    with patch("manga_translator.web.routes.config.load_config", return_value=AppConfig()):
+    with patch("manga_translator.web.routes.config_crud.load_config", return_value=AppConfig()):
         resp = client.get("/api/config")
     assert resp.status_code == 200
     data = resp.json()
@@ -1288,8 +1264,8 @@ def test_patch_config_updates_vl_expand_ratio(client):
     """PATCH /api/config 更新 vl_expand_ratio 并持久化。"""
     cfg = AppConfig()
     with (
-        patch("manga_translator.web.routes.config.load_config", return_value=cfg),
-        patch("manga_translator.web.routes.config.save_config") as mock_save,
+        patch("manga_translator.web.routes.config_crud.load_config", return_value=cfg),
+        patch("manga_translator.web.routes.config_crud.save_config") as mock_save,
     ):
         resp = client.patch(
             "/api/config",
@@ -1306,8 +1282,8 @@ def test_patch_config_clamps_invalid_vl_expand_ratio(client):
     """V2.0.4.7：PATCH /api/config 非法 vl_expand_ratio（>2.0）被 clamp 到 0.1。"""
     cfg = AppConfig()
     with (
-        patch("manga_translator.web.routes.config.load_config", return_value=cfg),
-        patch("manga_translator.web.routes.config.save_config") as mock_save,
+        patch("manga_translator.web.routes.config_crud.load_config", return_value=cfg),
+        patch("manga_translator.web.routes.config_crud.save_config") as mock_save,
     ):
         resp = client.patch(
             "/api/config",
@@ -1322,7 +1298,7 @@ def test_patch_config_clamps_invalid_vl_expand_ratio(client):
 def test_get_config_returns_paddleocr_as_legal_value(client):
     """V2.0.4.3：paddleocr 恢复为合法值，GET /api/config 返回时不被 clamp。"""
     cfg = AppConfig(ocr_backend="paddleocr")
-    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
+    with patch("manga_translator.web.routes.config_crud.load_config", return_value=cfg):
         resp = client.get("/api/config")
     assert resp.status_code == 200
     assert resp.json()["ocr_backend"] == "paddleocr"
@@ -1330,7 +1306,7 @@ def test_get_config_returns_paddleocr_as_legal_value(client):
 
 def test_config_response_includes_optimizer_fields(client):
     """V2.1.13：ConfigResponse 包含 5 个图像优化器字段，默认值与 AppConfig 对齐。"""
-    with patch("manga_translator.web.routes.config.load_config", return_value=AppConfig()):
+    with patch("manga_translator.web.routes.config_crud.load_config", return_value=AppConfig()):
         resp = client.get("/api/config")
 
     assert resp.status_code == 200
@@ -1345,7 +1321,7 @@ def test_config_response_includes_optimizer_fields(client):
 def test_update_config_rejects_invalid_optimizer(client):
     """V2.1.13：optimizer 字段非法值返回 400。"""
     cfg = AppConfig()
-    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
+    with patch("manga_translator.web.routes.config_crud.load_config", return_value=cfg):
         resp = client.patch("/api/config", json={"optimizer": "invalid"})
 
     assert resp.status_code == 400
@@ -1355,7 +1331,7 @@ def test_update_config_rejects_invalid_optimizer(client):
 def test_update_config_rejects_jpeg_quality_out_of_range(client):
     """V2.1.13：jpeg_quality 超出 1-100 返回 400。"""
     cfg = AppConfig()
-    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
+    with patch("manga_translator.web.routes.config_crud.load_config", return_value=cfg):
         resp_low = client.patch("/api/config", json={"jpeg_quality": 0})
         resp_high = client.patch("/api/config", json={"jpeg_quality": 101})
 
@@ -1368,7 +1344,7 @@ def test_update_config_rejects_jpeg_quality_out_of_range(client):
 def test_update_config_rejects_webp_quality_out_of_range(client):
     """V2.1.13：webp_quality 超出 1-100 返回 400。"""
     cfg = AppConfig()
-    with patch("manga_translator.web.routes.config.load_config", return_value=cfg):
+    with patch("manga_translator.web.routes.config_crud.load_config", return_value=cfg):
         resp_low = client.patch("/api/config", json={"webp_quality": 0})
         resp_high = client.patch("/api/config", json={"webp_quality": 101})
 
@@ -1382,8 +1358,8 @@ def test_update_config_accepts_valid_optimizer_fields(client):
     """V2.1.13：合法的 5 个字段可被 PATCH 更新并持久化。"""
     cfg = AppConfig()
     with (
-        patch("manga_translator.web.routes.config.load_config", return_value=cfg),
-        patch("manga_translator.web.routes.config.save_config") as mock_save,
+        patch("manga_translator.web.routes.config_crud.load_config", return_value=cfg),
+        patch("manga_translator.web.routes.config_crud.save_config") as mock_save,
     ):
         resp = client.patch("/api/config", json={
             "optimizer": "auto",
@@ -1414,7 +1390,7 @@ def test_update_config_accepts_valid_optimizer_fields(client):
 
 def test_config_get_returns_color_block_fields(client):
     """V2.3.9：GET /api/config 返回 sd_color_block_* 字段及默认值。"""
-    with patch("manga_translator.web.routes.config.load_config", return_value=AppConfig()):
+    with patch("manga_translator.web.routes.config_crud.load_config", return_value=AppConfig()):
         resp = client.get("/api/config")
     assert resp.status_code == 200
     data = resp.json()
@@ -1430,8 +1406,8 @@ def test_config_patch_updates_color_block_fields(client):
     """V2.3.9：PATCH /api/config 可更新 sd_color_block_* 字段并持久化。"""
     cfg = AppConfig()
     with (
-        patch("manga_translator.web.routes.config.load_config", return_value=cfg),
-        patch("manga_translator.web.routes.config.save_config") as mock_save,
+        patch("manga_translator.web.routes.config_crud.load_config", return_value=cfg),
+        patch("manga_translator.web.routes.config_crud.save_config") as mock_save,
     ):
         resp = client.patch("/api/config", json={
             "sd_color_block_grad_threshold": 15.0,
@@ -1451,8 +1427,8 @@ def test_config_patch_updates_color_block_lists(client):
     """V2.3.9：PATCH /api/config 可更新列表字段（guidances/denoises）并持久化。"""
     cfg = AppConfig()
     with (
-        patch("manga_translator.web.routes.config.load_config", return_value=cfg),
-        patch("manga_translator.web.routes.config.save_config") as mock_save,
+        patch("manga_translator.web.routes.config_crud.load_config", return_value=cfg),
+        patch("manga_translator.web.routes.config_crud.save_config") as mock_save,
     ):
         resp = client.patch("/api/config", json={
             "sd_color_block_guidances": [1.3, 1.7],

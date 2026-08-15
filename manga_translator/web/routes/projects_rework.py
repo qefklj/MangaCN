@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import math
+from collections.abc import Callable
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -14,6 +15,7 @@ from PIL import Image, UnidentifiedImageError
 
 from ...config import load_config
 from ...core.chunker import Chunk
+from ...core.engine_registry import get_engine
 from ...core.translator import create_translator
 from ...exceptions import (
     ConfigError,
@@ -30,26 +32,31 @@ from ...models.text_block import (
     STAGE_AWAITING_EMBED_REVIEW,
     STAGE_AWAITING_EXTRACT_REVIEW,
     STAGE_AWAITING_REVIEW,
+    STAGE_CORRECTED,
     STAGE_EXTRACTED,
+    STAGE_TRANSLATED,
     STATUS_EXTRACTED,
     STATUS_FAILED,
     STATUS_TRANSLATED,
 )
-from ...pipeline.extract import reextract_all_images, reextract_image
+from ...pipeline.extract import expand_bbox
 from ...storage.chunk_summary_store import ChunkSummaryStore
 from ...storage.project_store import load_project, save_project
 from ..deps import ensure_not_running, get_task_manager, validate_leaf
 from ..schemas import (
-    BlockResponse,
     PipelineConfig,
     ReextractRequest,
     ReocrImageRequest,
-    ReocrRequest,
     RetranslateRequest,
     RewriteSummaryRequest,
+    ReworkRequest,
 )
-from ..tasks import TaskManager, get_detector_and_ocr, get_paddle_vl_engine
-from .projects_lifecycle import _build_images_data
+from ..services.rework_service import reextract as reextract_service
+from ..tasks import (
+    TaskManager,
+    get_detector_and_ocr,
+)
+from ._shared import _get_recognize_fn
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
 
@@ -103,69 +110,25 @@ def reextract(
             detail="项目不存在，请先执行 extract 阶段",
         )
 
-    # V2.0.4.2：所有后端恒定使用 comic-text-detector 检测，区别仅在识别引擎
-    cfg = load_config()
-    ocr_backend = cfg.ocr_backend
-    logger.info("reextract 请求：leaf=%s, ocr_backend=%s, all=%s, image_path=%s",
-                leaf_path.name, ocr_backend, body.all, body.image_path)
-
     try:
-        if ocr_backend in ("paddleocr_vl", "paddleocr_vl_manga"):
-            # VL 后端：comic-text-detector 检测 + VL 识别（不需要 manga-ocr）
-            variant = "manga" if ocr_backend == "paddleocr_vl_manga" else "default"
-            paddle_vl_engine = get_paddle_vl_engine(variant=variant)
-            detector, ocr = get_detector_and_ocr()
-            if body.all:
-                reextract_all_images(
-                    proj, detector,
-                    ocr_backend=ocr_backend, paddle_vl_engine=paddle_vl_engine,
-                    bbox_contain_threshold=cfg.bbox_contain_threshold,
-                )
-            else:
-                assert body.image_path is not None
-                reextract_image(
-                    proj, body.image_path, detector,
-                    ocr_backend=ocr_backend, paddle_vl_engine=paddle_vl_engine,
-                    bbox_contain_threshold=cfg.bbox_contain_threshold,
-                )
-        else:
-            # manga_ocr 后端：复用进程级 Detector / OCR 单例
-            detector, ocr = get_detector_and_ocr()
-            if body.all:
-                reextract_all_images(
-                    proj, detector, ocr,
-                    bbox_contain_threshold=cfg.bbox_contain_threshold,
-                )
-            else:
-                assert body.image_path is not None
-                reextract_image(
-                    proj, body.image_path, detector, ocr,
-                    bbox_contain_threshold=cfg.bbox_contain_threshold,
-                )
+        result = reextract_service(
+            proj, leaf_path,
+            all_images=body.all,
+            image_path=body.image_path,
+        )
+        return result
     except PipelineCancelled:
-        # 用户中止：返回 409 让前端感知冲突状态，引导用户重新触发
         raise HTTPException(status_code=409, detail="重提取被中止")
     except (DetectionError, OCRError) as e:
-        # 检测/OCR 失败属于模型层错误，归 500；前端可提示重试
         raise HTTPException(
             status_code=500,
             detail=f"重提取失败: {type(e).__name__}: {e}",
         )
     except (MangaTranslatorError, ProjectIOError) as e:
-        # 业务异常：图片不存在 / 项目 IO 失败等，归 400
         raise HTTPException(
             status_code=400,
             detail=f"{type(e).__name__}: {e}",
         )
-
-    # 重新加载以反映 reextract_* 内部的 save_project 持久化结果
-    proj = load_project(leaf_path)
-    return {
-        "leaf": leaf_path.name,
-        "stage": proj.stage if proj else "",
-        "images": _build_images_data(proj) if proj else [],
-        "errors": proj.errors if proj else [],
-    }
 
 
 @router.post("/{leaf:path}/translate", status_code=202)
@@ -202,7 +165,7 @@ def embed_only(
     要求项目 stage 为 awaiting_review 或 approved，否则返回 409。
     """
     proj = load_project(leaf_path)
-    if proj is None or proj.stage not in (STAGE_AWAITING_REVIEW, STAGE_APPROVED, STAGE_AWAITING_EMBED_REVIEW):
+    if proj is None or proj.stage not in (STAGE_AWAITING_REVIEW, STAGE_APPROVED, STAGE_AWAITING_EMBED_REVIEW, STAGE_CORRECTED, STAGE_TRANSLATED):
         raise HTTPException(status_code=409, detail="当前状态不允许嵌字（需先完成校对）")
     if not task_manager.start_embed(leaf_path, cfg.model_dump()):
         raise HTTPException(status_code=409, detail="任务正在运行")
@@ -218,7 +181,14 @@ def reocr(
 ) -> dict:
     """对指定图片上的所有文字块依次重新 OCR 识别。
 
-    复用 TaskManager 进程级 Detector / OCR 单例，避免重复加载模型。
+    V2.0.4.3：按 ``ocr_backend`` 配置选择识别引擎，与首次提取保持一致。
+    V2.0.4.5：paddleocr_vl 已移除（与 paddleocr_vl_manga 重复）。
+    V2.0.4.7：qwen3_vl_* 改为混合模式，与 VL/PaddleOCR 后端同逻辑。
+    - ``manga_ocr``：直接用 manga-ocr 识别原 bbox 裁剪图（不扩边）
+    - ``paddleocr`` / ``paddleocr_vl_manga`` / ``qwen3_vl_4b`` / ``qwen3_vl_8b``：
+      扩边裁剪 → VL/PP-OCRv4/Qwen3-VL 识别 → 空识别回退 manga-ocr（标记 ``ocr_fallback=True``）
+
+    复用 TaskManager 进程级单例，避免重复加载模型。
     单块 OCR 失败时标记该块为 failed 并继续处理其余块，不中断整张图片。
     图片无文字块时返回 200 + updated=0，供前端 toast 提示。
     """
@@ -245,25 +215,82 @@ def reocr(
             detail=f"图片文件不存在: {body.image_path}",
         )
 
-    # 复用进程级单例；detector 在本端点中无需使用，但工厂返回元组
+    # V2.0.4.3：读取后端配置 + 扩边比例，与首次提取行为对齐
+    cfg = load_config()
+    ocr_backend = cfg.ocr_backend
+    vl_expand_ratio = cfg.vl_expand_ratio
+    logger.info(
+        "reocr 请求：leaf=%s, ocr_backend=%s, image_path=%s",
+        leaf_path.name, ocr_backend, body.image_path,
+    )
+
+    # manga-ocr 所有后端都需要（manga_ocr 主路径 / VL 空识别回退）
     _, ocr = get_detector_and_ocr()
+    recognize_fn: Callable[[Image.Image], str] | None = None
+    # V2.0.4.7：qwen3_vl_* 改为混合模式，与 VL/PaddleOCR 后端同逻辑
+    if ocr_backend != "manga_ocr":
+        recognize_fn = _get_recognize_fn(ocr_backend)
+
     updated = 0
 
     try:
         with Image.open(full_path) as img:
             img.load()
+            img_w, img_h = img.size
             for block in blocks:
                 x1, y1, x2, y2 = block.bbox
                 crop = img.crop((x1, y1, x2, y2))
-                try:
-                    text = ocr.recognize(crop)
+
+                if ocr_backend == "manga_ocr":
+                    # manga_ocr 后端：直接识别原 bbox 裁剪图（不扩边）
+                    try:
+                        text = ocr.recognize(crop)
+                        block.text = text
+                        block.status = STATUS_EXTRACTED
+                        block.error = None
+                        block.ocr_fallback = False
+                        if text:
+                            updated += 1
+                    except OCRError as e:
+                        block.status = STATUS_FAILED
+                        block.error = str(e)
+                else:
+                    # VL / PaddleOCR / Qwen3-VL 后端：扩边裁剪 → 识别 → 空回退 manga-ocr
+                    ex1, ey1, ex2, ey2 = expand_bbox(
+                        block.bbox, img_w, img_h, vl_expand_ratio,
+                    )
+                    expanded_crop = img.crop((ex1, ey1, ex2, ey2))
+                    try:
+                        text = recognize_fn(expanded_crop) if recognize_fn else ""
+                    except OCRError as e:
+                        logger.warning(
+                            "块 %s %s reocr 识别失败，回退 manga-ocr: %s",
+                            block.id, ocr_backend, e,
+                        )
+                        text = ""
+
+                    if not text:
+                        # 回退 manga-ocr（用原始 bbox 裁剪，不扩边）
+                        try:
+                            text = ocr.recognize(crop)
+                            block.ocr_fallback = bool(text)
+                            if block.ocr_fallback:
+                                logger.info(
+                                    "块 %s reocr 回退 manga-ocr 成功", block.id,
+                                )
+                        except OCRError as e:
+                            block.ocr_fallback = False
+                            block.status = STATUS_FAILED
+                            block.error = str(e)
+                            continue
+                    else:
+                        block.ocr_fallback = False
+
                     block.text = text
-                    block.status = STATUS_EXTRACTED
-                    block.error = None
-                    updated += 1
-                except OCRError as e:
-                    block.status = STATUS_FAILED
-                    block.error = str(e)
+                    block.status = STATUS_EXTRACTED if text else STATUS_FAILED
+                    block.error = None if text else "OCR 识别为空"
+                    if text:
+                        updated += 1
     except (OSError, UnidentifiedImageError) as e:
         raise HTTPException(
             status_code=400,
@@ -493,6 +520,47 @@ def rewrite_summary(
         "summary_length": len(new_summary),
         "summary": new_summary,
     }
+
+
+# ============================================================
+# V2.4.1：目标块重做（重新提取 / 重新翻译）
+# ============================================================
+
+
+@router.post("/{leaf:path}/rework", status_code=202)
+def rework_project(
+    leaf_path: Path = Depends(validate_leaf),
+    _check: None = Depends(ensure_not_running),
+    body: ReworkRequest = ...,
+    task_manager: TaskManager = Depends(get_task_manager),
+) -> dict:
+    """对项目目标块执行重做（重新提取 / 重新翻译），异步提交到 TaskManager。
+
+    目标块范围：
+    - reextract：提取失败（status=failed 且无 text）的块，逐个重新 OCR
+    - retranslate：校正标记（review_flag 非空）+ 翻译失败块，批量重新翻译
+
+    返回 202，前端通过 GET /api/projects/{leaf}/progress 或 SSE 轮询进度。
+    与批量 rework（POST /api/projects/batch/rework）共用同一套 rework_service 逻辑。
+    """
+    proj = load_project(leaf_path)
+    if proj is None:
+        raise HTTPException(
+            status_code=404,
+            detail="项目不存在，请先执行 extract 阶段",
+        )
+
+    if body.rework_type not in ("reextract", "retranslate"):
+        raise HTTPException(
+            status_code=422,
+            detail="rework_type 必须为 reextract 或 retranslate",
+        )
+
+    if not task_manager.start_rework(
+        leaf_path, body.rework_type,
+    ):
+        raise HTTPException(status_code=409, detail="任务正在运行")
+    return {"task_status": "running", "leaf": leaf_path.name, "rework_type": body.rework_type}
 
 
 def _find_image_record(proj: Project, image_path: str) -> ImageRecord | None:

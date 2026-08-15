@@ -166,11 +166,13 @@ class PipelineConfig(BaseModel):
     sd_num_steps: int = 6
     sd_guidance_scale: float = 1.5
     sd_prompt: str = "anime background, clean, no text, seamless texture"
+    # V2.3.11.1：SD 反向提示词
+    sd_negative_prompt: str = "text, watermark, signature, logo, blurry, low quality"
     # V2.3.6：文字类型双后端路由 + SD denoise（仅 sd_inpainting 后端生效）
     dialogue_inpainter: str = "dominant_fill"
     sfx_inpainter: str = ""
     text_type_override: str = "auto"
-    sd_denoise: float = 0.6
+    sd_denoise: float = 0.8
     # V1.19.0
     ocr_use_mask: bool = True
     ocr_mask_dilate: int = 5
@@ -186,6 +188,8 @@ class PipelineConfig(BaseModel):
     skew_angle_threshold: float | None = None
     # V2.2.3：bbox 重叠合并阈值（透传给 Detector，原 V2.0.4.3 抑制策略已改为并集合并）
     bbox_contain_threshold: float = 0.5
+    # V2.4.7：微小 bbox 过滤比例（相对图片短边），0=禁用
+    bbox_min_side_ratio: float = 0.005
     # V2.0.4.3：VL/PaddleOCR 后端 bbox 扩边比例（透传给 extract）
     vl_expand_ratio: float = 0.1
     # V2.1.13：图像优化器配置透传（与 AppConfig 字段同名同类型）
@@ -194,6 +198,20 @@ class PipelineConfig(BaseModel):
     jpeg_quality: int | None = None
     webp_quality: int | None = None
     png_lossy_quality: str | None = None
+    # V2.3.8.6：SD 蒙版膨胀系数（仅 sd_inpainting 后端生效）。
+    # V2.3.10：补入 PipelineConfig——此前缺失导致前端发送的完整配置被
+    # Pydantic 忽略，task_manager 回退默认值，设置页修改在 Web 启动路径失效
+    sd_mask_dilate_mode: str = "ratio"
+    sd_mask_dilate_ratio: float = 0.015
+    sd_mask_dilate_px: int = 27
+    # V2.3.9：SD 修复色块检测与重修复（仅 sd_inpainting 后端生效）。
+    # V2.3.10：补入 PipelineConfig，修复「修复后色块检测重修复」取消勾选不生效
+    sd_color_block_detect: bool = True
+    sd_color_block_guidances: list[float] = Field(default_factory=lambda: [1.1, 1.5, 1.9])
+    sd_color_block_denoises: list[float] = Field(default_factory=lambda: [0.6, 0.8, 1.0])
+    sd_color_block_grad_threshold: float = 10.0
+    sd_color_block_area_ratio: float = 0.7
+    sd_color_block_min_side: int = 32
 
 
 class StartRequest(PipelineConfig):
@@ -315,19 +333,21 @@ class ConfigResponse(BaseModel):
     sd_num_steps: int = 6
     sd_guidance_scale: float = 1.5
     sd_prompt: str = "anime background, clean, no text, seamless texture"
+    # V2.3.11.1：SD 反向提示词
+    sd_negative_prompt: str = "text, watermark, signature, logo, blurry, low quality"
     # V2.3.6：文字类型双后端路由 + SD denoise
     dialogue_inpainter: str = "dominant_fill"
     sfx_inpainter: str = ""
     text_type_override: str = "auto"
-    sd_denoise: float = 0.6
+    sd_denoise: float = 0.8
     # V2.3.8.6：SD 蒙版膨胀系数（推理蒙版与贴回蒙版统一使用）
     sd_mask_dilate_mode: str = "ratio"
     sd_mask_dilate_ratio: float = 0.015
     sd_mask_dilate_px: int = 27
     # V2.3.9：SD 修复色块检测与重修复
     sd_color_block_detect: bool = True
-    sd_color_block_guidances: list[float] = [1.1, 1.5, 1.9]
-    sd_color_block_denoises: list[float] = [0.6, 0.8, 1.0]
+    sd_color_block_guidances: list[float] = Field(default_factory=lambda: [1.1, 1.5, 1.9])
+    sd_color_block_denoises: list[float] = Field(default_factory=lambda: [0.6, 0.8, 1.0])
     sd_color_block_grad_threshold: float = 10.0
     sd_color_block_area_ratio: float = 0.7
     sd_color_block_min_side: int = 32
@@ -355,6 +375,8 @@ class ConfigResponse(BaseModel):
     skew_angle_threshold: float = 5.0
     # V2.2.3：bbox 重叠合并阈值（原 V2.0.4.3 抑制策略已改为并集合并）
     bbox_contain_threshold: float = 0.5
+    # V2.4.7：微小 bbox 过滤比例（相对图片短边），0=禁用
+    bbox_min_side_ratio: float = 0.005
     # V2.0.4.3：VL/PaddleOCR 后端 bbox 扩边比例
     vl_expand_ratio: float = 0.1
     # V2.0.4.4：Qwen3-VL OCR 后端使用的 Ollama 模型名
@@ -383,7 +405,7 @@ class ConfigResponse(BaseModel):
     topaz_exe_path: str = ""
     # V2.1.0：LLM 翻译预设参数
     llm_system_prompt: str = "你是一位专业的日文漫画翻译，擅长将日文对白翻译为简体中文。"
-    llm_user_prompt_template: str = "将下列日文对白翻译为简体中文。\n\n要求：\n- 保持角色语气与情感\n- 译文简洁，适合漫画气泡（避免冗长）\n- 考虑上下文连贯性\n- 严格输出 JSON 数组，每项 {{\"id\": \"<原id>\", \"translation\": \"<译文>\"}}\n- JSON 中的引号必须使用 ASCII 标准双引号 (\")，禁止使用中文引号\n- 不要输出 JSON 以外的任何内容\n\n{context_section}待翻译文本：\n{payload}"
+    llm_user_prompt_template: str = "将下列日文对白翻译为简体中文。\n\n要求：\n- 保持角色语气与情感\n- 译文简洁，适合漫画气泡（避免冗长）\n- 适当本土化翻译，译文自然通顺，贴近中文表达习惯\n- 考虑上下文连贯性\n- 仅保留原文中本来就有的对话框引号（「」「『』」），不要额外添加引号，也不要输出多余的空引号\n- 译文若本身包含 ASCII 双引号，必须转义为 \\\"，保证 JSON 合法\n- 严格输出 JSON 数组，每项 {{\"id\": \"<原id>\", \"translation\": \"<译文>\"}}\n- 必须为输入的每一个 id 输出且仅输出一项，不得遗漏、不得编造额外 id\n- 没有可翻译内容的块输出空字符串 \"\"，禁止输出「空」「无」「略」等占位词\n- JSON 中的引号必须使用 ASCII 标准双引号 (\")，禁止使用中文引号（“ ”）\n- 输出必须是完整 JSON 数组，以 ] 结尾；即使内容较长也不得截断\n- 不要输出 JSON 以外的任何内容\n\n{context_section}待翻译文本：\n{payload}"
     llm_temperature: float = 0.3
     llm_top_p: float = 0.9
     llm_top_k: int = 40
@@ -435,6 +457,8 @@ class ConfigUpdate(BaseModel):
     sd_num_steps: int | None = None
     sd_guidance_scale: float | None = None
     sd_prompt: str | None = None
+    # V2.3.11.1：SD 反向提示词
+    sd_negative_prompt: str | None = None
     # V2.3.6：文字类型双后端路由 + SD denoise，None 表示不更新
     dialogue_inpainter: str | None = None
     sfx_inpainter: str | None = None
@@ -475,6 +499,8 @@ class ConfigUpdate(BaseModel):
     skew_angle_threshold: float | None = None
     # V2.0.4.3：bbox 重叠抑制包含阈值，None 表示不更新
     bbox_contain_threshold: float | None = None
+    # V2.4.7：微小 bbox 过滤比例，None 表示不更新
+    bbox_min_side_ratio: float | None = None
     # V2.0.4.3：VL/PaddleOCR 后端 bbox 扩边比例，None 表示不更新
     vl_expand_ratio: float | None = None
     # V2.0.4.4：Qwen3-VL OCR 后端使用的 Ollama 模型名，None 表示不更新
@@ -815,6 +841,30 @@ class RetranslateRequest(BaseModel):
     """V1.1.5：对单张图片的所有文字块重新翻译。"""
 
     image_path: str
+
+
+# ---- V2.4.1：目标块重做（重新提取 / 重新翻译）----
+
+
+class ReworkRequest(BaseModel):
+    """V2.4.1：单项目目标块重做请求。
+
+    rework_type 取值：
+    - "reextract"：对提取失败（无 text）的目标块重新 OCR
+    - "retranslate"：对校正标记 + 翻译失败的目标块重新翻译
+    """
+
+    rework_type: str  # "reextract" | "retranslate"
+
+
+class BatchReworkRequest(BaseModel):
+    """V2.4.1：批量目标块重做请求（项目列表页选中多项目）。
+
+    对所有选中项目的目标块执行同一重做类型（reextract / retranslate）。
+    """
+
+    leaf_paths: list[str]
+    rework_type: str  # "reextract" | "retranslate"
 
 
 class RewriteSummaryRequest(BaseModel):

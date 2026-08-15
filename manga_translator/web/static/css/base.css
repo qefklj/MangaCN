@@ -12,13 +12,20 @@
     box-sizing: border-box;
 }
 
+/* V1.19.1：放宽到 1400px，配合 settings-form 960px */
+/* V2.0：设置页单独放宽到 1800px 以支持双列布局，其他页面保持 1400px */
 body {
     font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-    max-width: 1200px;
+    max-width: 1400px;
     margin: 0 auto;
     padding: 16px 24px;
     color: var(--color-text);
     line-height: 1.5;
+}
+
+/* V2.0：设置页 body 放宽到 1800px */
+body:has(.settings-form) {
+    max-width: 1800px;
 }
 
 h1, h2, h3 {

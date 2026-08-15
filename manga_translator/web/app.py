@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import logging
+import sqlite3
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -19,6 +20,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.types import Scope
 
 from ..config import load_config
 from ..exceptions import MangaTranslatorError
@@ -41,20 +43,45 @@ _TEMPLATES_DIR = _MODULE_DIR / "templates"
 _STATIC_DIR = _MODULE_DIR / "static"
 
 
+class NoCacheStaticFiles(StaticFiles):
+    """禁止浏览器启发式缓存的 StaticFiles。
+
+    重写 get_response 给所有静态响应加 ``Cache-Control: no-cache, must-revalidate``，
+    让浏览器每次使用前必须向服务器验证资源是否更新（304 协商）。
+
+    V2.0.6.1 修复：StaticFiles 默认不设置 Cache-Control，浏览器对 ESM 模块
+    启发式缓存（基于 Last-Modified），导致修改 JS/CSS 后浏览器仍用旧缓存，
+    典型现象如 V2.0.4.9 的 ocr_fallback 黄标前端不显示。配合用户硬刷新一次
+    清掉旧缓存后，后续静态资源修改可即时生效。
+    """
+
+    async def get_response(self, path: str, scope: Scope):
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = "no-cache, must-revalidate"
+        return response
+
+
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
-    """应用生命周期：关闭时回收 TaskManager / BatchTaskManager 线程池，避免资源泄漏。"""
+    """应用生命周期：V2.1.7 启动时重建跨项目索引；关闭时回收线程池。
+
+    V2.1.7.1：关闭顺序改为先 BatchTaskManager 后 TaskManager，
+    确保批量调度线程先停止，再取消 leaf 级任务。
+    """
+    # V2.1.7：启动时重建索引
+    _rebuild_project_index(app)
+
     yield
-    task_manager: TaskManager | None = getattr(app.state, "task_manager", None)
-    if task_manager is not None:
-        task_manager.shutdown()
-    # BatchTaskManager 持有独立线程池，需单独关闭；其 shutdown 不会取消
-    # 正在运行的 leaf 任务（由 TaskManager.cancel / shutdown 接管）
+    # V2.1.7.1：先关闭 BatchTaskManager（取消批量调度 + 其线程池）
     batch_task_manager: BatchTaskManager | None = getattr(
         app.state, "batch_task_manager", None
     )
     if batch_task_manager is not None:
         batch_task_manager.shutdown()
+    # 再关闭 TaskManager（取消 leaf 任务 + 其线程池）
+    task_manager: TaskManager | None = getattr(app.state, "task_manager", None)
+    if task_manager is not None:
+        task_manager.shutdown()
 
 
 def create_app(root: Path | None = None) -> FastAPI:
@@ -88,7 +115,10 @@ def create_app(root: Path | None = None) -> FastAPI:
     app.state.templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
 
     # 静态文件挂载：CSS/JS/图片等
-    app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
+    # V2.0.6.1：用 NoCacheStaticFiles 替代原生 StaticFiles，给所有静态响应加
+    # Cache-Control: no-cache, must-revalidate，避免浏览器启发式缓存导致前端
+    # 修改不生效（V2.0.4.9 ocr_fallback 黄标不显示的根因）
+    app.mount("/static", NoCacheStaticFiles(directory=str(_STATIC_DIR)), name="static")
 
     _register_routes(app)
     _register_exception_handlers(app)
@@ -194,3 +224,33 @@ def _register_access_log_middleware(app: FastAPI) -> None:
             "%s %s -> %d", request.method, request.url.path, response.status_code
         )
         return response
+
+
+# ── V2.1.7：启动时重建跨项目索引 ──
+
+
+def _rebuild_project_index(app: FastAPI) -> None:
+    """V2.1.7：启动时重建跨项目索引。
+
+    遍历所有 web_roots，对每个 root 全盘扫描并重建索引。
+    失败时记 warning，不阻塞启动（列表页会回退到磁盘扫描）。
+    """
+    try:
+        cfg = load_config()
+    except (OSError, ValueError) as e:
+        logger.warning("启动索引重建跳过：配置加载失败 %s", e)
+        return
+
+    for root in cfg.web_roots:
+        root_path = Path(root)
+        if not root_path.is_dir():
+            continue
+        try:
+            from ..pipeline.utils import discover_leaf_folders
+            from ..storage.project_index_store import rebuild_index
+
+            leaves = discover_leaf_folders(root_path)
+            count = rebuild_index(str(root_path), leaves)
+            logger.info("索引重建完成: %s, %d 个项目", root_path, count)
+        except (sqlite3.Error, OSError) as e:
+            logger.warning("索引重建失败 %s: %s", root_path, e)

@@ -35,7 +35,28 @@ export class ReviewLayout {
         // v1.1.5：右键新建块状态
         this.pendingCreatePos = null;  // 右键点击位置（图片像素坐标 {x, y}）
         this.contextMenuPos = null;    // 右键菜单显示的视口坐标 {x, y}
+        // V1.19.0：8-handle resize 状态
+        this.resizeHandle = null;  // 当前拖拽的 handle 名称（'tl'|'tr'|'bl'|'br'|'t'|'b'|'l'|'r'）
+        this.resizeStartBbox = null;  // resize 起点 bbox
+        this.resizeStartMouse = null;  // resize 起点鼠标坐标
     }
+
+    // V1.19.0：8-handle 变换函数与光标映射
+    static HANDLES = {
+        tl: (b, dx, dy) => [b[0]+dx, b[1]+dy, b[2],     b[3]],
+        tr: (b, dx, dy) => [b[0],     b[1]+dy, b[2]+dx, b[3]],
+        bl: (b, dx, dy) => [b[0]+dx, b[1],     b[2],     b[3]+dy],
+        br: (b, dx, dy) => [b[0],     b[1],     b[2]+dx, b[3]+dy],
+        t:  (b, dx, dy) => [b[0],     b[1]+dy, b[2],     b[3]],
+        b:  (b, dx, dy) => [b[0],     b[1],     b[2],     b[3]+dy],
+        l:  (b, dx, dy) => [b[0]+dx, b[1],     b[2],     b[3]],
+        r:  (b, dx, dy) => [b[0],     b[1],     b[2]+dx, b[3]],
+    };
+    static CURSORS = {
+        tl: 'nw-resize', tr: 'ne-resize', bl: 'sw-resize', br: 'se-resize',
+        t: 'n-resize', b: 's-resize', l: 'w-resize', r: 'e-resize',
+        body: 'move', none: 'default',
+    };
 
     render() {
         if (this.images.length === 0) {
@@ -117,6 +138,14 @@ export class ReviewLayout {
         img.blocks.forEach(block => {
             this._drawBlock(block, block.id === this.selectedBlockId ? 'highlight' : 'normal');
         });
+
+        // V1.19.0：在选中块上绘制 8 个 handle
+        if (this.selectedBlockId) {
+            const selBlock = img.blocks.find(b => b.id === this.selectedBlockId);
+            if (selBlock) {
+                this._drawHandles(this.ctx, selBlock.bbox);
+            }
+        }
 
         // Task 7：canvas 点击命中块后高亮，并同步联动右侧块表行
         // 用 dataset.boundClick 去重保护，避免 renderMain 多次调用重复绑定导致多次触发
@@ -212,6 +241,66 @@ export class ReviewLayout {
         return null;
     }
 
+    // V1.19.0：按 blockId 查找块
+    _findBlockById(blockId) {
+        if (!this.selectedImage) return null;
+        return this.selectedImage.blocks.find(b => b.id === blockId) || null;
+    }
+
+    // V1.19.0：检测鼠标是否命中选中块的 8 个 handle
+    _hitTestHandle(mousePos) {
+        if (!this.selectedBlockId) return null;
+        const block = this._findBlockById(this.selectedBlockId);
+        if (!block) return null;
+        const [x1, y1, x2, y2] = block.bbox;
+        const handles = {
+            tl: [x1, y1], tr: [x2, y1], bl: [x1, y2], br: [x2, y2],
+            t: [(x1+x2)/2, y1], b: [(x1+x2)/2, y2],
+            l: [x1, (y1+y2)/2], r: [x2, (y1+y2)/2],
+        };
+        const THRESHOLD = 6 / this.scale;
+        for (const [name, [hx, hy]] of Object.entries(handles)) {
+            if (Math.abs(mousePos.x - hx) < THRESHOLD && Math.abs(mousePos.y - hy) < THRESHOLD) {
+                return name;
+            }
+        }
+        return null;
+    }
+
+    // V1.19.0：供外部调用选中某块进入编辑模式
+    setSelectedBlock(blockId) {
+        this.selectedBlockId = blockId;
+        this.renderMain();
+        this.renderSidebar();
+        const block = this._findBlockById(blockId);
+        if (block) {
+            const [x1, y1, x2, y2] = block.bbox;
+            const cx = (x1 + x2) / 2;
+            const cy = (y1 + y2) / 2;
+            const container = this.container.querySelector('#review-canvas-container');
+            if (container) {
+                container.scrollTo(cx * this.scale - container.clientWidth / 2, cy * this.scale - container.clientHeight / 2);
+            }
+        }
+    }
+
+    // V1.19.0：绘制选中块的 8 个 handle
+    _drawHandles(ctx, bbox) {
+        const [x1, y1, x2, y2] = bbox;
+        const handles = [
+            [x1, y1], [x2, y1], [x1, y2], [x2, y2],
+            [(x1+x2)/2, y1], [(x1+x2)/2, y2],
+            [x1, (y1+y2)/2], [x2, (y1+y2)/2],
+        ];
+        ctx.fillStyle = '#fff';
+        ctx.strokeStyle = '#000';
+        ctx.lineWidth = 1;
+        for (const [hx, hy] of handles) {
+            ctx.fillRect(hx*this.scale-4, hy*this.scale-4, 8, 8);
+            ctx.strokeRect(hx*this.scale-4, hy*this.scale-4, 8, 8);
+        }
+    }
+
     renderSidebar() {
         if (!this.selectedImage) {
             this.container.querySelector('#review-blocks-list').innerHTML = '';
@@ -232,6 +321,21 @@ export class ReviewLayout {
             const statusBadge = node.querySelector('.review-block-status');
             statusBadge.textContent = STATUS_CN[block.status] || block.status;
             statusBadge.className = 'review-block-status badge badge-' + block.status;
+
+            // V2.1.9：review_flag 校正标记
+            const flagBadge = node.querySelector('.review-block-flag');
+            if (block.review_flag) {
+                flagBadge.textContent = block.review_flag;
+                flagBadge.style.display = '';
+            } else {
+                flagBadge.style.display = 'none';
+            }
+
+            // V2.0.4.9：ocr_fallback 黄色横幅（VL/PaddleOCR 退回 manga-ocr）
+            const fallbackBanner = node.querySelector('.review-block-fallback-banner');
+            if (fallbackBanner) {
+                fallbackBanner.style.display = block.ocr_fallback ? '' : 'none';
+            }
 
             const ocrTextarea = node.querySelector('.review-block-ocr');
             ocrTextarea.value = block.text || '';
@@ -332,6 +436,18 @@ export class ReviewLayout {
         // 转换为图片像素坐标（与 block.bbox 同坐标系），便于 _hitTestBlock 命中判断
         const mx = (e.clientX - rect.left) / this.scale;
         const my = (e.clientY - rect.top) / this.scale;
+        const mousePos = { x: mx, y: my };
+
+        // V1.19.0：优先检测 handle 命中
+        const handle = this._hitTestHandle(mousePos);
+        if (handle && this.selectedBlockId) {
+            this.resizeHandle = handle;
+            this.resizeStartBbox = [...this._findBlockById(this.selectedBlockId).bbox];
+            this.resizeStartMouse = { x: mx, y: my };
+            this.canvas.style.cursor = ReviewLayout.CURSORS[handle];
+            return;
+        }
+
         const hit = this._hitTestBlock(mx, my);
         if (hit) {
             // 进入拖动模式：记录起点鼠标坐标与原 bbox，mousemove 时计算位移
@@ -343,10 +459,38 @@ export class ReviewLayout {
     }
 
     onMouseMove(e) {
-        if (!this.draggedBlockId) return;
         const rect = this.canvas.getBoundingClientRect();
         const mx = (e.clientX - rect.left) / this.scale;
         const my = (e.clientY - rect.top) / this.scale;
+        const mousePos = { x: mx, y: my };
+
+        // V1.19.0：resize 模式
+        if (this.resizeHandle) {
+            const dx = mousePos.x - this.resizeStartMouse.x;
+            const dy = mousePos.y - this.resizeStartMouse.y;
+            const newBbox = ReviewLayout.HANDLES[this.resizeHandle](this.resizeStartBbox, dx, dy);
+            // 确保最小尺寸
+            if (newBbox[2] - newBbox[0] < 10 || newBbox[3] - newBbox[1] < 10) return;
+            const block = this._findBlockById(this.selectedBlockId);
+            if (block) {
+                block.bbox = newBbox;
+                this.renderMain();
+            }
+            return;
+        }
+
+        if (!this.draggedBlockId) {
+            // V1.19.0：悬停 handle 时显示 resize 光标
+            if (!this.resizeHandle) {
+                const handle = this._hitTestHandle(mousePos);
+                if (handle) {
+                    this.canvas.style.cursor = ReviewLayout.CURSORS[handle];
+                } else {
+                    this.canvas.style.cursor = '';
+                }
+            }
+            return;
+        }
 
         // 拖动模式：计算位移，临时更新本地 block.bbox 让 renderMain 显示新位置
         const dx = mx - this.dragStartMouse.x;
@@ -363,6 +507,29 @@ export class ReviewLayout {
     }
 
     async onMouseUp(e) {
+        // V1.19.0：resize 结束，持久化
+        if (this.resizeHandle) {
+            const block = this._findBlockById(this.selectedBlockId);
+            if (block) {
+                // 取整避免浮点误差，与后端 int 坐标一致
+                const newBbox = block.bbox.map(Math.round);
+                block.bbox = newBbox;
+                try {
+                    await patchBlock(block.id, 'bbox', newBbox);
+                    showToast('块大小已保存', 'success');
+                } catch (err) {
+                    showToast('保存失败: ' + err.message, 'error');
+                    block.bbox = this.resizeStartBbox;  // 回滚
+                    this.renderMain();
+                }
+            }
+            this.resizeHandle = null;
+            this.resizeStartBbox = null;
+            this.resizeStartMouse = null;
+            this.canvas.style.cursor = '';
+            return;
+        }
+
         if (!this.draggedBlockId) return;
         const rect = this.canvas.getBoundingClientRect();
         const mx = (e.clientX - rect.left) / this.scale;
@@ -403,15 +570,28 @@ export class ReviewLayout {
 
     _onContextMenu(e) {
         // v1.1.5：canvas 右键显示自定义菜单，阻止浏览器默认菜单
+        // V2.1.10：区分空白区与块命中，命中块时显示块操作菜单
         if (!this.selectedImage) return;
         if (this.readonly) return;
         e.preventDefault();
         const rect = this.canvas.getBoundingClientRect();
         const mx = (e.clientX - rect.left) / this.scale;
         const my = (e.clientY - rect.top) / this.scale;
-        this.pendingCreatePos = { x: mx, y: my };
-        this.contextMenuPos = { x: e.clientX, y: e.clientY };
-        this._showContextMenu(e.clientX, e.clientY);
+
+        // 检测是否命中已有块
+        const hitBlock = this._hitTestBlock(mx, my);
+
+        if (hitBlock) {
+            // 命中块：选中该块并显示块操作菜单
+            this.selectedBlockId = hitBlock.id;
+            this.renderMain();
+            this._showBlockContextMenu(e.clientX, e.clientY, hitBlock.id);
+        } else {
+            // 未命中块：显示原"新建文字块"菜单
+            this.pendingCreatePos = { x: mx, y: my };
+            this.contextMenuPos = { x: e.clientX, y: e.clientY };
+            this._showContextMenu(e.clientX, e.clientY);
+        }
     }
 
     _showContextMenu(x, y) {
@@ -445,6 +625,163 @@ export class ReviewLayout {
     _hideContextMenu() {
         const menu = document.getElementById('review-context-menu');
         if (menu) menu.style.display = 'none';
+    }
+
+    // V2.1.10：块操作右键菜单
+    _showBlockContextMenu(x, y, blockId) {
+        const menu = document.getElementById('review-block-context-menu');
+        if (!menu) return;
+        menu.style.display = 'block';
+        menu.style.left = x + 'px';
+        menu.style.top = y + 'px';
+        this._contextMenuBlockId = blockId;
+
+        if (!menu.dataset.bound) {
+            menu.dataset.bound = '1';
+
+            // 显示提取字体颜色
+            menu.querySelector('#context-menu-show-color').addEventListener('click', () => {
+                this._hideBlockContextMenu();
+                this._showBlockColor(this._contextMenuBlockId);
+            });
+
+            // 过滤所有该字体颜色的文本框
+            menu.querySelector('#context-menu-filter-color').addEventListener('click', () => {
+                this._hideBlockContextMenu();
+                this._filterBlocksByColor(this._contextMenuBlockId);
+            });
+
+            menu.addEventListener('mouseleave', () => this._hideBlockContextMenu());
+        }
+
+        // 点击页面其他区域关闭菜单
+        const closeHandler = (evt) => {
+            if (!menu.contains(evt.target)) {
+                this._hideBlockContextMenu();
+                document.removeEventListener('click', closeHandler);
+            }
+        };
+        setTimeout(() => document.addEventListener('click', closeHandler), 0);
+    }
+
+    _hideBlockContextMenu() {
+        const menu = document.getElementById('review-block-context-menu');
+        if (menu) menu.style.display = 'none';
+    }
+
+    // V2.1.10：显示块的提取字体颜色
+    async _showBlockColor(blockId) {
+        if (!this.leaf) return;
+        try {
+            const resp = await fetch(
+                `/api/projects/${encodeURIComponent(this.leaf)}/blocks/${encodeURIComponent(blockId)}/color`,
+                { method: 'GET' }
+            );
+            if (!resp.ok) {
+                const err = await resp.json().catch(() => ({}));
+                alert(`提取颜色失败: ${err.detail || resp.statusText}`);
+                return;
+            }
+            const data = await resp.json();
+            const [r, g, b] = data.color;
+            const hex = data.color_hex;
+
+            // 填充弹窗内容
+            const popup = document.getElementById('color-display-popup');
+            const swatch = document.getElementById('color-popup-swatch');
+            const hexEl = document.getElementById('color-popup-hex');
+            const rgbEl = document.getElementById('color-popup-rgb');
+
+            if (!popup || !swatch || !hexEl || !rgbEl) return;
+
+            swatch.style.backgroundColor = hex;
+            hexEl.textContent = hex;
+            rgbEl.textContent = `RGB(${r}, ${g}, ${b})`;
+
+            // 显示弹窗
+            popup.style.display = 'block';
+
+            // 绑定关闭事件（一次性）
+            const closeBtn = document.getElementById('color-popup-close');
+            if (closeBtn && !closeBtn.dataset.bound) {
+                closeBtn.dataset.bound = '1';
+                closeBtn.addEventListener('click', () => {
+                    popup.style.display = 'none';
+                });
+            }
+
+            // 点击弹窗外部关闭
+            const outsideHandler = (evt) => {
+                if (!popup.contains(evt.target)) {
+                    popup.style.display = 'none';
+                    document.removeEventListener('click', outsideHandler);
+                }
+            };
+            setTimeout(() => document.addEventListener('click', outsideHandler), 0);
+        } catch (err) {
+            alert(`提取颜色失败: ${err.message}`);
+        }
+    }
+
+    // V2.1.10：过滤所有同色块并删除
+    async _filterBlocksByColor(blockId) {
+        if (!this.leaf) return;
+        try {
+            // 第一步：获取匹配块列表
+            const matchResp = await fetch(
+                `/api/projects/${encodeURIComponent(this.leaf)}/blocks:match-color`,
+                {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ block_id: blockId, tolerance: 30 }),
+                }
+            );
+            if (!matchResp.ok) {
+                const err = await matchResp.json().catch(() => ({}));
+                alert(`颜色匹配失败: ${err.detail || matchResp.statusText}`);
+                return;
+            }
+            const matchData = await matchResp.json();
+            const matchingIds = matchData.matching_block_ids;
+            const hex = matchData.color_hex;
+
+            // 排除当前选中的块自身
+            const toDelete = matchingIds.filter(id => id !== blockId);
+
+            if (toDelete.length === 0) {
+                alert('没有找到其他相同字体颜色的文本框');
+                return;
+            }
+
+            // 第二步：弹窗确认
+            const confirmed = confirm(
+                `将删除 ${toDelete.length} 个相同字体颜色(${hex})的文本框（不含当前块），确认？`
+            );
+            if (!confirmed) return;
+
+            // 第三步：批量删除
+            const deleteResp = await fetch(
+                `/api/projects/${encodeURIComponent(this.leaf)}/blocks:batch-delete`,
+                {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ block_ids: toDelete }),
+                }
+            );
+            if (!deleteResp.ok) {
+                const err = await deleteResp.json().catch(() => ({}));
+                alert(`批量删除失败: ${err.detail || deleteResp.statusText}`);
+                return;
+            }
+            const deleteData = await deleteResp.json();
+
+            // 第四步：刷新视图
+            alert(`已删除 ${deleteData.deleted} 个文本框`);
+            await refreshProject();
+
+        } catch (err) {
+            alert(`过滤失败: ${err.message}`);
+        }
     }
 
     _computeNextBlockId() {
@@ -646,6 +983,22 @@ export class ReviewLayout {
                 }
             });
         }
+        // V2.1.8：页码快速跳转
+        const jumpInput = this.container.querySelector('#review-page-jump');
+        const jumpBtn = this.container.querySelector('#review-jump-page');
+        if (jumpInput && !jumpInput.dataset.bound) {
+            jumpInput.dataset.bound = '1';
+            const doJump = () => {
+                const totalPages = Math.ceil(this.images.length / this.pageSize);
+                const val = parseInt(jumpInput.value, 10);
+                if (val >= 1 && val <= totalPages) {
+                    this.currentPage = val - 1;
+                    this.renderThumbnails();
+                }
+            };
+            jumpInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') doJump(); });
+            if (jumpBtn) jumpBtn.addEventListener('click', doJump);
+        }
         // v1.1.5：批量重新 OCR / 重新翻译按钮
         const reocrBtn = this.container.querySelector('#batch-reocr-btn');
         if (reocrBtn && !reocrBtn.dataset.bound) {
@@ -656,6 +1009,29 @@ export class ReviewLayout {
         if (retranslateBtn && !retranslateBtn.dataset.bound) {
             retranslateBtn.dataset.bound = '1';
             retranslateBtn.addEventListener('click', () => this.batchRetranslate());
+        }
+        // V1.19.2：重写摘要按钮（B7）
+        const rewriteSummaryBtn = this.container.querySelector('#rewrite-summary-btn');
+        if (rewriteSummaryBtn && !rewriteSummaryBtn.dataset.bound) {
+            rewriteSummaryBtn.dataset.bound = '1';
+            rewriteSummaryBtn.addEventListener('click', () => this.rewriteSummary());
+        }
+        // V2.1.0.5：顶部保存全部修改按钮
+        const saveAllBtn = this.container.querySelector('#save-all-blocks-btn');
+        if (saveAllBtn && !saveAllBtn.dataset.bound) {
+            saveAllBtn.dataset.bound = '1';
+            saveAllBtn.addEventListener('click', () => this.saveAllBlocks());
+        }
+        // V2.4.1：问题块重做按钮（V2.4.2 移至顶部 action-area，不在侧栏容器内，用全局选择器）
+        const reworkExtractBtn = document.getElementById('rework-extract-btn');
+        if (reworkExtractBtn && !reworkExtractBtn.dataset.bound) {
+            reworkExtractBtn.dataset.bound = '1';
+            reworkExtractBtn.addEventListener('click', () => this.reworkTargets('reextract'));
+        }
+        const reworkRetranslateBtn = document.getElementById('rework-retranslate-btn');
+        if (reworkRetranslateBtn && !reworkRetranslateBtn.dataset.bound) {
+            reworkRetranslateBtn.dataset.bound = '1';
+            reworkRetranslateBtn.addEventListener('click', () => this.reworkTargets('retranslate'));
         }
         // v1.1.5：Del 键删除当前选中块
         // 守卫条件：selectedBlockId 存在 + 焦点不在 textarea/input（避免编辑译文时误删）
@@ -712,6 +1088,7 @@ export class ReviewLayout {
 
     async batchRetranslate() {
         // v1.1.5：对当前图片所有文字块触发重新翻译
+        // V1.19.2：显示 loading + 差异化 toast（B6）
         if (!this.selectedImage) {
             showToast('未选择图片', 'warning');
             return;
@@ -720,6 +1097,13 @@ export class ReviewLayout {
         if (!blocks.length) {
             showToast('当前图片无文字块', 'warning');
             return;
+        }
+        // V1.19.2：调用前禁用按钮 + 改文案，避免用户重复点击
+        const btn = this.container.querySelector('#batch-retranslate-btn');
+        const originalText = btn ? btn.textContent : '';
+        if (btn) {
+            btn.disabled = true;
+            btn.textContent = '重翻中...';
         }
         try {
             const resp = await fetch(`/api/projects/${state.currentLeaf}/retranslate`, {
@@ -741,9 +1125,56 @@ export class ReviewLayout {
             }
             this.renderMain();
             this.renderSidebar();
-            showToast(`已重新翻译 ${data.count || blocks.length} 个文字块`, 'success');
+            // V1.19.2：根据 previous_summary_used 字段差异化 toast
+            const count = data.updated != null ? data.updated : blocks.length;
+            const summaryHint = data.previous_summary_used ? '（使用前文摘要）' : '（无前文摘要）';
+            showToast(`已重新翻译 ${count} 个文字块${summaryHint}`, 'success');
         } catch (err) {
             showToast('重新翻译失败: ' + err.message, 'error');
+        } finally {
+            // V1.19.2：无论成功失败都恢复按钮状态
+            if (btn) {
+                btn.disabled = false;
+                btn.textContent = originalText;
+            }
+        }
+    }
+
+    // V1.19.2：重写当前图片所在 chunk 的摘要（B7）
+    // 使用场景：用户修改译文后希望刷新摘要，或 LLM 生成的摘要质量不佳
+    async rewriteSummary() {
+        if (!this.selectedImage) {
+            showToast('未选择图片', 'warning');
+            return;
+        }
+        // V1.19.2：调用前禁用按钮 + 改文案，避免用户重复点击
+        const btn = this.container.querySelector('#rewrite-summary-btn');
+        const originalText = btn ? btn.textContent : '';
+        if (btn) {
+            btn.disabled = true;
+            btn.textContent = '重写中...';
+        }
+        try {
+            const resp = await fetch(`/api/projects/${state.currentLeaf}/rewrite-summary`, {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({ image_path: this.selectedImage.path })
+            });
+            if (!resp.ok) {
+                const d = await resp.json().catch(() => ({}));
+                throw new Error(formatError(d.detail) || '请求失败');
+            }
+            const data = await resp.json();
+            // V1.19.2：重写摘要不改变 block 数据，无需 refreshProject / 重新渲染
+            showToast(`已重写摘要（${data.summary_length} 字）`, 'success');
+        } catch (err) {
+            showToast('重写摘要失败: ' + err.message, 'error');
+        } finally {
+            // V1.19.2：无论成功失败都恢复按钮状态
+            if (btn) {
+                btn.disabled = false;
+                btn.textContent = originalText;
+            }
         }
     }
 
@@ -799,6 +1230,85 @@ export class ReviewLayout {
         }
     }
 
+    // V2.4.1：问题块重做（问题块重新提取 / 问题块重新翻译），异步任务 + toast 反馈
+    async reworkTargets(reworkType) {
+        const label = reworkType === 'reextract' ? '问题块重新提取' : '问题块重新翻译';
+        const btnId = reworkType === 'reextract' ? 'rework-extract-btn' : 'rework-retranslate-btn';
+        const btn = document.getElementById(btnId);
+        const originalText = btn ? btn.textContent : '';
+        if (btn) {
+            btn.disabled = true;
+            btn.textContent = '处理中...';
+        }
+        try {
+            const resp = await fetch(`/api/projects/${state.currentLeaf}/rework`, {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({ rework_type: reworkType })
+            });
+            if (!resp.ok) {
+                const d = await resp.json().catch(() => ({}));
+                throw new Error(formatError(d.detail) || '请求失败');
+            }
+            showToast(`${label}：已提交，任务后台执行中`, 'success');
+            // 任务完成后轮询刷新项目（复用现有任务状态监听）
+            // 详情页已有 pollProgress / SSE 机制，任务终态后 reloadTree/refreshProject 自动刷新
+        } catch (err) {
+            showToast(`${label}失败: ` + err.message, 'error');
+        } finally {
+            if (btn) {
+                btn.disabled = false;
+                btn.textContent = originalText;
+            }
+        }
+    }
+
+    // V2.1.0.5：保存当前图片所有文字块的 OCR 和译文修改
+    async saveAllBlocks() {
+        if (!this.selectedImage) {
+            showToast('未选择图片', 'warning');
+            return;
+        }
+        const blocks = this.selectedImage.blocks;
+        if (!blocks.length) {
+            showToast('当前图片无文字块', 'warning');
+            return;
+        }
+        const btn = this.container.querySelector('#save-all-blocks-btn');
+        const originalText = btn ? btn.textContent : '';
+        if (btn) {
+            btn.disabled = true;
+            btn.textContent = '保存中...';
+        }
+        let saved = 0;
+        const rows = this.container.querySelectorAll('.review-block-row');
+        for (const row of rows) {
+            const blockId = row.dataset.blockId;
+            if (!blockId) continue;
+            const ocrTextarea = row.querySelector('.review-block-ocr');
+            const transTextarea = row.querySelector('.review-block-translation');
+            if (!ocrTextarea && !transTextarea) continue;
+            try {
+                if (ocrTextarea) {
+                    await patchBlock(blockId, 'text', ocrTextarea.value);
+                }
+                if (transTextarea) {
+                    await patchBlock(blockId, 'translation', transTextarea.value);
+                }
+                saved++;
+            } catch (err) {
+                showToast(`块 ${blockId} 保存失败: ${err.message}`, 'error');
+            }
+        }
+        if (btn) {
+            btn.disabled = false;
+            btn.textContent = originalText;
+        }
+        if (saved > 0) {
+            showToast(`已保存 ${saved} 个文字块`, 'success');
+        }
+    }
+
     // Task 11：任务运行中调用 setReadonly(true) 禁用拖动/删除/批量操作；
     // 暂停/失败/完成态调用 setReadonly(false) 恢复编辑。
     // 由 pollProgress 在 task_status 变化时触发，避免每 2 秒重渲染 sidebar
@@ -817,7 +1327,14 @@ export class ReviewLayout {
         // v1.1.5：同步禁用/启用批量操作按钮
         const reocrBtn = this.container.querySelector('#batch-reocr-btn');
         const retranslateBtn = this.container.querySelector('#batch-retranslate-btn');
+        const saveAllBtn = this.container.querySelector('#save-all-blocks-btn');
+        // V2.4.1：问题块重做按钮在任务运行中同样禁用（V2.4.2 不在侧栏内，用全局选择器）
+        const reworkExtractBtn = document.getElementById('rework-extract-btn');
+        const reworkRetranslateBtn = document.getElementById('rework-retranslate-btn');
         if (reocrBtn) reocrBtn.disabled = this.readonly;
         if (retranslateBtn) retranslateBtn.disabled = this.readonly;
+        if (saveAllBtn) saveAllBtn.disabled = this.readonly;
+        if (reworkExtractBtn) reworkExtractBtn.disabled = this.readonly;
+        if (reworkRetranslateBtn) reworkRetranslateBtn.disabled = this.readonly;
     }
 }

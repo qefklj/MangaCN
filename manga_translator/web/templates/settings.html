@@ -6,699 +6,726 @@
 <div class="settings-header">
     <h1>流水线参数设置</h1>
     <div class="settings-actions">
+        <button type="button" class="ghost-button" onclick="exportConfig()">导出配置</button>
+        <button type="button" class="ghost-button" onclick="importConfig()">导入配置</button>
         <button type="button" class="primary-button" onclick="saveSettings()">保存</button>
         <button type="button" class="ghost-button" onclick="loadSettings()">重置</button>
     </div>
 </div>
 <form class="settings-form" id="settings-form">
-    <fieldset>
-        <legend>翻译后端</legend>
-        <div class="form-row">
-            <label for="cfg-translator-backend">翻译后端</label>
-            <select id="cfg-translator-backend" data-field="translator_backend">
-                <option value="ollama">Ollama（本地）</option>
-                <option value="deepseek">DeepSeek</option>
-                <option value="qwen">Qwen（通义千问）</option>
-                <option value="gpt">GPT（OpenAI）</option>
-                <option value="kimi">Kimi（月之暗面）</option>
-            </select>
-        </div>
+    <div class="settings-columns">
+        <!-- ==================== 左列 ==================== -->
+        <div class="settings-col">
 
-        <div id="ollama-config" class="backend-config">
-            <div class="form-row">
-                <label for="cfg-ollama-url">Ollama URL</label>
-                <input type="text" id="cfg-ollama-url" data-field="ollama_url" placeholder="http://localhost:11434">
-            </div>
-            <div class="form-row">
-                <label for="cfg-model">模型</label>
-                <!-- V1.17：模型选择器 = 输入框 + 下拉箭头，点击拉取 /api/config/ollama-models -->
-                <div class="model-input-wrapper" style="position:relative; display:flex; gap:4px; align-items:center;">
-                    <input type="text" id="cfg-model" data-field="model" placeholder="qwen2.5:7b" style="flex:1;">
-                    <button type="button" id="ollama-model-dropdown-btn" class="ghost-button" style="flex:0 0 auto;" title="拉取可用模型列表">▼</button>
-                    <div id="ollama-model-dropdown" style="display:none; position:absolute; top:100%; right:0; background:#fff; border:1px solid #ccc; max-height:200px; overflow-y:auto; z-index:1000; min-width:200px; box-shadow:0 2px 6px rgba(0,0,0,0.15);"></div>
-                </div>
-            </div>
-        </div>
-
-        <div id="api-config" class="backend-config" style="display:none;">
-            <div class="form-row">
-                <label for="cfg-api-key">API Key</label>
-                <input type="password" id="cfg-api-key" data-field="api_key" placeholder="sk-...">
-            </div>
-            <div class="form-row">
-                <label for="cfg-api-base-url">Base URL</label>
-                <input type="text" id="cfg-api-base-url" data-field="api_base_url" placeholder="https://api.example.com/v1">
-                <span class="form-hint">留空使用对应服务商默认地址</span>
-            </div>
-            <div class="form-row">
-                <label for="cfg-api-model">模型</label>
-                <input type="text" id="cfg-api-model" data-field="api_model" placeholder="deepseek-chat">
-            </div>
-        </div>
-
-        <div class="form-row">
-            <label for="cfg-context-size">上下文窗口（tokens）</label>
-            <input type="number" id="cfg-context-size" data-field="context_size" min="1024" max="65536" step="1024">
-        </div>
-        <!-- V1.19.0：翻译思考模式 -->
-        <div class="form-row">
-            <label for="cfg-translation-think-mode">翻译思考模式</label>
-            <input type="checkbox" id="cfg-translation-think-mode" data-field="translation_think_mode">
-            <span class="form-hint">开启后允许 qwen3 等模型使用 thinking 模式，耗时更长</span>
-        </div>
-        <div class="form-row">
-            <label for="cfg-translation-timeout">翻译超时（分钟）</label>
-            <select id="cfg-translation-timeout" data-field="translation_timeout">
-                <option value="2">2 分钟（快速）</option>
-                <option value="8">8 分钟（标准）</option>
-                <option value="20">20 分钟（深度思考）</option>
-            </select>
-            <span class="form-hint">单块重翻译恒定 2 分钟，此设置仅作用于批量翻译</span>
-        </div>
-        <!-- V1.19.2：摘要预算可调参数 -->
-        <div class="form-row">
-            <label for="cfg-summary-budget-ratio">摘要预算比例</label>
-            <input type="number" id="cfg-summary-budget-ratio" data-field="summary_budget_ratio" min="0.01" max="0.20" step="0.01">
-            <span class="form-hint">占 context_size 的比例，计算公式：floor(context_size × ratio)，范围 [0.01, 0.20]</span>
-        </div>
-        <div class="form-row">
-            <label for="cfg-summary-budget-min">摘要预算下限（tokens）</label>
-            <input type="number" id="cfg-summary-budget-min" data-field="summary_budget_min" min="100" max="2000" step="50">
-            <span class="form-hint">200tokens 约 100 字中文下限，范围 [100, 2000]</span>
-        </div>
-        <div class="form-row">
-            <label for="cfg-summary-budget-max">摘要预算上限（tokens）</label>
-            <input type="number" id="cfg-summary-budget-max" data-field="summary_budget_max" min="200" max="4000" step="50">
-            <span class="form-hint">800tokens 约 400 字中文上限，范围 [200, 4000]，必须 ≥ 下限</span>
-        </div>
-        <!-- V1.19.2：分块策略选择 -->
-        <div class="form-row">
-            <label for="cfg-chunk-strategy">分块策略</label>
-            <select id="cfg-chunk-strategy" data-field="chunk_strategy">
-                <option value="by_image">按图切分（推荐，同图同块）</option>
-                <option value="by_block">按块切分（低上下文友好）</option>
-            </select>
-            <span class="form-hint">按图：同图 block 尽量在同 chunk，单图超预算时内部退化按块切；按块：纯按 token 贪心切</span>
-        </div>
-        <!-- V1.19.2：自适应 token 计数（仅 ollama 后端生效） -->
-        <div class="form-row">
-            <label for="cfg-adaptive-token-counting">自适应 Token 计数</label>
-            <input type="checkbox" id="cfg-adaptive-token-counting" data-field="enable_adaptive_token_counting">
-            <span class="form-hint">开启后翻译流程结束自动学习模型 tokenizer 系数，下次翻译用学习后的系数（仅 ollama 后端生效）</span>
-        </div>
-        <div class="form-row">
-            <button type="button" id="test-translation-backend-btn" class="ghost-button">测试连接</button>
-            <span id="translation-backend-test-result" class="test-result"></span>
-        </div>
-    </fieldset>
-
-    <!-- V2.1.0：LLM / VL 预设选项卡 -->
-    <div class="preset-tabs">
-        <div class="preset-tab-bar">
-            <button type="button" class="preset-tab active" data-tab="llm">LLM 翻译预设</button>
-            <button type="button" class="preset-tab" data-tab="vl">VL OCR 预设</button>
-        </div>
-
-        <!-- LLM 翻译预设 -->
-        <div class="preset-panel active" id="preset-llm">
+            <!-- 模型与缓存 -->
             <fieldset>
-                <legend>系统提示词</legend>
-                <div class="form-row form-row-wide">
-                    <label for="cfg-llm-system-prompt">翻译系统提示词</label>
-                    <textarea id="cfg-llm-system-prompt" data-field="llm_system_prompt" rows="3" style="min-width:400px; font-family:monospace; font-size:13px;"></textarea>
-                    <span class="form-hint">翻译时发送给 LLM 的系统提示词。修改后需重启翻译任务生效。</span>
-                </div>
-                <div class="form-row form-row-wide">
-                    <label for="cfg-llm-summary-system-prompt">摘要系统提示词</label>
-                    <textarea id="cfg-llm-summary-system-prompt" data-field="llm_summary_system_prompt" rows="2" style="min-width:400px; font-family:monospace; font-size:13px;"></textarea>
-                    <span class="form-hint">生成剧情摘要时发送给 LLM 的系统提示词。</span>
+                <legend>模型与缓存</legend>
+                <div class="form-row">
+                    <label for="cfg-models-dir">模型下载目录</label>
+                    <input type="text" id="cfg-models-dir" data-field="models_dir" placeholder="默认：项目根 .models/">
+                    <span class="form-hint">留空使用项目根目录下的 .models/</span>
                 </div>
             </fieldset>
+
+            <!-- 导出命名（V2.3.11：去掉独立保存按钮，通过全局保存按钮统一保存） -->
             <fieldset>
-                <legend>用户提示词模板</legend>
-                <div class="form-row form-row-wide">
-                    <label for="cfg-llm-user-prompt-template">翻译用户提示词模板</label>
-                    <textarea id="cfg-llm-user-prompt-template" data-field="llm_user_prompt_template" rows="8" style="min-width:400px; font-family:monospace; font-size:13px;"></textarea>
-                    <span class="form-hint">翻译时发送的用户提示词模板。必须保留 <code>{context_section}</code> 和 <code>{payload}</code> 两个占位符，否则翻译会失败。</span>
+                <legend>导出命名</legend>
+                <div class="form-row">
+                    <label for="export-prefix">导出文件夹前缀</label>
+                    <input type="text" id="export-prefix" data-field="export_prefix" placeholder="如：汉化_">
+                </div>
+                <div class="form-row">
+                    <label for="export-suffix">导出文件夹后缀</label>
+                    <input type="text" id="export-suffix" data-field="export_suffix" placeholder="如： [klj机翻]">
+                </div>
+                <div class="form-row help-text">
+                    <small>默认导出到同级目录，命名为「前缀+原名+后缀」。</small>
                 </div>
             </fieldset>
+
+            <!-- 批量执行 -->
             <fieldset>
-                <legend>采样参数</legend>
+                <legend>批量执行</legend>
                 <div class="form-row">
-                    <label for="cfg-llm-temperature">Temperature</label>
-                    <input type="number" id="cfg-llm-temperature" data-field="llm_temperature" min="0" max="2" step="0.05" style="min-width: 120px;">
-                    <span class="form-hint">控制输出随机性。0=几乎确定，1.0=平衡，2.0=高随机。默认 0.3</span>
+                    <label for="task-max-workers">项目并发数</label>
+                    <input type="number" id="task-max-workers" data-field="task_max_workers" min="1" max="3" step="1" value="1">
                 </div>
-                <div class="form-row">
-                    <label for="cfg-llm-top-p">Top P</label>
-                    <input type="number" id="cfg-llm-top-p" data-field="llm_top_p" min="0" max="1" step="0.05" style="min-width: 120px;">
-                    <span class="form-hint">核采样阈值。0.9=保留概率质量前 90% 的 token。默认 0.9</span>
-                </div>
-                <div class="form-row">
-                    <label for="cfg-llm-top-k">Top K</label>
-                    <input type="number" id="cfg-llm-top-k" data-field="llm_top_k" min="0" max="200" step="1" style="min-width: 120px;">
-                    <span class="form-hint">仅从概率最高的 K 个 token 中采样。0=关闭。默认 40</span>
-                </div>
-                <div class="form-row">
-                    <label for="cfg-llm-repeat-penalty">Repeat Penalty</label>
-                    <input type="number" id="cfg-llm-repeat-penalty" data-field="llm_repeat_penalty" min="1.0" max="2.0" step="0.05" style="min-width: 120px;">
-                    <span class="form-hint">重复惩罚系数。1.0=不惩罚，>1.0 抑制重复。默认 1.1</span>
-                </div>
-                <div class="form-row">
-                    <label for="cfg-llm-seed">Seed</label>
-                    <input type="number" id="cfg-llm-seed" data-field="llm_seed" min="0" max="2147483647" step="1" style="min-width: 120px;">
-                    <span class="form-hint">随机种子。0=随机，非 0 值固定随机种子使结果可复现（仅 Ollama 后端生效）</span>
-                </div>
-                <div class="form-row">
-                    <label for="cfg-llm-summary-temperature">摘要 Temperature</label>
-                    <input type="number" id="cfg-llm-summary-temperature" data-field="llm_summary_temperature" min="0" max="2" step="0.05" style="min-width: 120px;">
-                    <span class="form-hint">生成摘要时的温度，独立于翻译温度。默认 0.5</span>
+                <div class="form-row help-text">
+                    <small>阶段串行+项目并发模型：同一阶段内并发执行多个项目。默认 1（串行），可调 1-3。4070s 12GB 轻量配置支持 2-3 并发，调高会增加 VRAM 占用。<strong>修改后需重启 Web 服务生效。</strong></small>
                 </div>
             </fieldset>
-            <div class="preset-actions">
-                <button type="button" class="ghost-button" onclick="resetPresetDefaults('llm')">重置为默认值</button>
-            </div>
-        </div>
 
-        <!-- VL OCR 预设 -->
-        <div class="preset-panel" id="preset-vl">
-            <fieldset>
-                <legend>识别提示词</legend>
-                <div class="form-row form-row-wide">
-                    <label for="cfg-vl-recognize-prompt">VL 识别提示词</label>
-                    <textarea id="cfg-vl-recognize-prompt" data-field="vl_recognize_prompt" rows="3" style="min-width:400px; font-family:monospace; font-size:13px;"></textarea>
-                    <span class="form-hint">发送给 Qwen3-VL 模型的识别提示词，要求模型仅输出文字不翻译。</span>
+            <!-- V2.3.11：预设选项卡（LLM / VL / 图像优化） -->
+            <div class="preset-tabs">
+                <div class="preset-tab-bar">
+                    <button type="button" class="preset-tab active" data-tab="llm">LLM 翻译预设</button>
+                    <button type="button" class="preset-tab" data-tab="vl">VL OCR 预设</button>
+                    <button type="button" class="preset-tab" data-tab="optimizer">图像优化</button>
                 </div>
-            </fieldset>
-            <fieldset>
-                <legend>采样参数</legend>
-                <div class="form-row">
-                    <label for="cfg-vl-temperature">Temperature</label>
-                    <input type="number" id="cfg-vl-temperature" data-field="vl_temperature" min="0" max="2" step="0.05" style="min-width: 120px;">
-                    <span class="form-hint">VL 识别温度。0=确定性输出，推荐 0-0.2。默认 0</span>
-                </div>
-                <div class="form-row">
-                    <label for="cfg-vl-num-predict">Num Predict</label>
-                    <input type="number" id="cfg-vl-num-predict" data-field="vl_num_predict" min="64" max="4096" step="64" style="min-width: 120px;">
-                    <span class="form-hint">VL 识别最大输出 token 数。默认 512，漫画单框文字通常 < 256</span>
-                </div>
-                <div class="form-row">
-                    <label for="cfg-vl-repeat-penalty">Repeat Penalty</label>
-                    <input type="number" id="cfg-vl-repeat-penalty" data-field="vl_repeat_penalty" min="1.0" max="2.0" step="0.05" style="min-width: 120px;">
-                    <span class="form-hint">VL 识别重复惩罚系数。1.3 可有效抑制重复字符循环。默认 1.3</span>
-                </div>
-            </fieldset>
-            <div class="preset-actions">
-                <button type="button" class="ghost-button" onclick="resetPresetDefaults('vl')">重置为默认值</button>
-            </div>
-        </div>
-    </div>
 
-    <fieldset>
-        <legend>模型与缓存</legend>
-        <div class="form-row">
-            <label for="cfg-models-dir">模型下载目录</label>
-            <input type="text" id="cfg-models-dir" data-field="models_dir" placeholder="默认：项目根 .models/">
-            <span class="form-hint">留空使用项目根目录下的 .models/</span>
-        </div>
-    </fieldset>
-
-    <fieldset>
-        <legend>嵌字配置</legend>
-        <div class="form-row">
-            <label for="cfg-font-path">字体文件路径</label>
-            <div class="model-input-wrapper" style="position:relative; display:flex; gap:4px; align-items:center;">
-                <input type="text" id="cfg-font-path" data-field="font_path" placeholder="C:/path/to/font.ttf" style="flex:1;">
-                <button type="button" id="font-dropdown-btn" class="ghost-button" style="flex:0 0 auto;" title="选择内置字体">▼</button>
-                <div id="font-dropdown" style="display:none; position:absolute; top:100%; right:0; background:#fff; border:1px solid #ccc; max-height:200px; overflow-y:auto; z-index:1000; min-width:200px; box-shadow:0 2px 6px rgba(0,0,0,0.15);"></div>
-            </div>
-            <button type="button" onclick="testFont()">测试</button>
-        </div>
-        <!-- V2.1.2：字体白边开关 -->
-        <div class="form-row">
-            <label for="cfg-embed-stroke-enabled">字体白边</label>
-            <input type="checkbox" id="cfg-embed-stroke-enabled" data-field="embed_stroke_enabled">
-            <span class="form-hint">勾选后文字添加白色描边，在深色背景上更清晰（默认 2px 白边）</span>
-        </div>
-        <div class="form-row">
-            <label for="cfg-inpainter">修复后端</label>
-            <select id="cfg-inpainter" data-field="inpainter_name">
-                <option value="solid_fill">solid_fill（背景色检测填充，零依赖首选）</option>
-                <option value="dominant_fill">dominant_fill（背景众色填充，适合网点/纹理背景）</option>
-                <option value="lama_mpe">lama_mpe（LaMa fp32 模型）</option>
-                <option value="lama_large">lama_large（LaMa 大模型）</option>
-                <option value="grid_fill">grid_fill（网格背景填充，适合网点/纹理背景）</option>
-                <option value="big_lama_manga">big_lama_manga（漫画特化 LaMa，需 torch）</option>
-                <option value="lama_manga">lama_manga（漫画特化 LaMa ONNX，512×512）</option>
-                <option value="lama_manga_dynamic">lama_manga_dynamic（漫画特化 LaMa ONNX，动态输入）</option>
-                <option value="sd_inpainting">sd_inpainting（Anything V4.0 + LCM-LoRA，扩散修复）</option>
-            </select>
-        </div>
-        <!-- V2.3.6：文字类型路由（气泡内 dialogue / 游离 sfx 双后端） -->
-        <div class="param-group" style="margin-top: 16px; padding-top: 12px; border-top: 1px dashed var(--color-border);">
-            <h4 class="param-group-title" style="margin: 0 0 12px; font-size: 14px; color: var(--color-text-secondary);">文字类型路由（V2.3.6，检测阶段自动判定）</h4>
-            <div class="form-row">
-                <label for="cfg-dialogue-inpainter">气泡内文字修复</label>
-                <select id="cfg-dialogue-inpainter" data-field="dialogue_inpainter">
-                    <option value="solid_fill">solid_fill（背景色检测填充，零依赖首选）</option>
-                    <option value="dominant_fill">dominant_fill（背景众色填充，适合网点/纹理背景）</option>
-                    <option value="lama_mpe">lama_mpe（LaMa fp32 模型）</option>
-                    <option value="lama_large">lama_large（LaMa 大模型）</option>
-                    <option value="grid_fill">grid_fill（网格背景填充，适合网点/纹理背景）</option>
-                    <option value="big_lama_manga">big_lama_manga（漫画特化 LaMa，需 torch）</option>
-                    <option value="lama_manga">lama_manga（漫画特化 LaMa ONNX，512×512）</option>
-                    <option value="lama_manga_dynamic">lama_manga_dynamic（漫画特化 LaMa ONNX，动态输入）</option>
-                    <option value="sd_inpainting">sd_inpainting（Anything V4.0 + LCM-LoRA，扩散修复）</option>
-                </select>
-                <span class="form-hint">气泡内文字（背景纯色）使用 fill 类后端，效率高；默认 dominant_fill</span>
-            </div>
-            <div class="form-row">
-                <label for="cfg-sfx-inpainter">游离文字修复</label>
-                <select id="cfg-sfx-inpainter" data-field="sfx_inpainter">
-                    <option value="">跟随「修复后端」（inpainter_name）</option>
-                    <option value="solid_fill">solid_fill（背景色检测填充，零依赖首选）</option>
-                    <option value="dominant_fill">dominant_fill（背景众色填充，适合网点/纹理背景）</option>
-                    <option value="lama_mpe">lama_mpe（LaMa fp32 模型）</option>
-                    <option value="lama_large">lama_large（LaMa 大模型）</option>
-                    <option value="grid_fill">grid_fill（网格背景填充，适合网点/纹理背景）</option>
-                    <option value="big_lama_manga">big_lama_manga（漫画特化 LaMa，需 torch）</option>
-                    <option value="lama_manga">lama_manga（漫画特化 LaMa ONNX，512×512）</option>
-                    <option value="lama_manga_dynamic">lama_manga_dynamic（漫画特化 LaMa ONNX，动态输入）</option>
-                    <option value="sd_inpainting">sd_inpainting（Anything V4.0 + LCM-LoRA，扩散修复）</option>
-                </select>
-                <span class="form-hint">游离文字（复杂背景/网点）使用 lama/sd 修复；留空跟随主后端</span>
-            </div>
-            <div class="form-row">
-                <label for="cfg-text-type-override">强制覆盖</label>
-                <select id="cfg-text-type-override" data-field="text_type_override">
-                    <option value="auto">auto（按检测自动路由）</option>
-                    <option value="dialogue">dialogue（全部按气泡处理）</option>
-                    <option value="sfx">sfx（全部按游离处理）</option>
-                </select>
-                <span class="form-hint">auto 用背景标准差自动判定（气泡纯色 / 游离复杂背景）；强制覆盖跳过判定</span>
-            </div>
-        </div><!-- /文字类型路由 -->
-        <div class="form-row">
-            <label for="cfg-device">推理设备</label>
-            <select id="cfg-device" data-field="inpainter_device">
-                <option value="auto">auto（自动）</option>
-                <option value="cuda">cuda（GPU）</option>
-                <option value="cpu">cpu（CPU）</option>
-            </select>
-            <button type="button" id="cuda-check-btn" class="ghost-button">检测 CUDA 环境</button>
-        </div>
-        <!-- V1.17.6：CUDA 环境诊断可视化面板 -->
-        <div id="cuda-diagnostic-panel" class="cuda-diagnostic-panel" style="display:none;">
-            <div id="cuda-status-banner" class="cuda-status-banner"></div>
-            <div class="cuda-diag-row">
-                <span class="cuda-diag-label">Python 路径</span>
-                <code id="cuda-python-path" class="cuda-diag-value"></code>
-            </div>
-            <div class="cuda-diag-row">
-                <span class="cuda-diag-label">onnxruntime</span>
-                <span id="cuda-ort-version" class="cuda-diag-value"></span>
-            </div>
-            <div class="cuda-diag-row">
-                <span class="cuda-diag-label">Providers</span>
-                <div id="cuda-providers" class="cuda-provider-chips"></div>
-            </div>
-            <div class="cuda-diag-row" id="cuda-gpu-row" style="display:none;">
-                <span class="cuda-diag-label">GPU</span>
-                <span id="cuda-gpu-name" class="cuda-diag-value"></span>
-            </div>
-            <div class="cuda-diag-row" id="cuda-torch-row" style="display:none;">
-                <span class="cuda-diag-label">torch.cuda</span>
-                <span id="cuda-torch-status" class="cuda-diag-value"></span>
-            </div>
-            <!-- V2.0.3：paddlepaddle-gpu 检测（paddleocr_vl_manga 后端依赖） -->
-            <div class="cuda-diag-row" id="cuda-paddle-row" style="display:none;">
-                <span class="cuda-diag-label">paddle</span>
-                <span id="cuda-paddle-status" class="cuda-diag-value"></span>
-            </div>
-            <div class="cuda-diag-hint" id="cuda-diag-hint"></div>
-        </div>
-        <div class="form-row">
-            <label for="cfg-output-format">输出图片格式</label>
-            <select id="cfg-output-format" data-field="output_format">
-                <option value="keep">keep（保留原图格式）</option>
-                <option value="png">png</option>
-                <option value="jpeg">jpeg</option>
-                <option value="webp">webp</option>
-            </select>
-        </div>
-        <!-- V2.1.13：图像优化器配置（与 CLI --optimizer 参数对齐） -->
-        <div class="param-group" style="margin-top: 16px; padding-top: 12px; border-top: 1px dashed var(--color-border);">
-            <h4 class="param-group-title" style="margin: 0 0 12px; font-size: 14px; color: var(--color-text-secondary);">图像优化（外置工具）</h4>
-            <div class="form-row">
-                <label for="cfg-optimizer">优化模式</label>
-                <select id="cfg-optimizer" data-field="optimizer">
-                    <option value="off">off（关闭优化）</option>
-                    <option value="lossless">lossless（仅无损：oxipng）</option>
-                    <option value="lossy">lossy（有损：pngquant + oxipng / jpegoptim / cwebp）</option>
-                    <option value="auto">auto（按格式自动选择）</option>
-                </select>
-                <span class="form-hint">默认 lossless（无损）。lossy 模式会调用 pngquant 等有损压缩工具</span>
-            </div>
-            <div class="form-row">
-                <label for="cfg-optimizer-tools-dir">工具目录</label>
-                <input type="text" id="cfg-optimizer-tools-dir" data-field="optimizer_tools_dir"
-                       placeholder="留空跳过优化；填写绝对路径如 /opt/tools 或 C:/tools">
-                <span class="form-hint">外部工具所在目录，需包含 jpegoptim/pngquant/oxipng/cwebp 可执行文件</span>
-            </div>
-            <div class="form-row">
-                <label for="cfg-jpeg-quality">JPEG 质量</label>
-                <input type="number" id="cfg-jpeg-quality" data-field="jpeg_quality"
-                       step="1" min="1" max="100" value="100" style="min-width: 120px;">
-                <span class="form-hint">1-100，默认 100（最高质量，与 embed._save_with_pillow 对齐）</span>
-            </div>
-            <div class="form-row">
-                <label for="cfg-webp-quality">WebP 质量</label>
-                <input type="number" id="cfg-webp-quality" data-field="webp_quality"
-                       step="1" min="1" max="100" value="100" style="min-width: 120px;">
-                <span class="form-hint">1-100，默认 100（与 embed._save_with_pillow 的 WebP quality=100 对齐）</span>
-            </div>
-            <div class="form-row">
-                <label for="cfg-png-lossy-quality">PNG 有损质量范围</label>
-                <input type="text" id="cfg-png-lossy-quality" data-field="png_lossy_quality"
-                       placeholder="90-99" value="90-99" style="min-width: 120px;">
-                <span class="form-hint">pngquant --quality=MIN-MAX 范围，仅 lossy 模式生效</span>
-            </div>
-        </div>
-        <div class="form-row">
-            <label for="cfg-orientation">排版方向</label>
-            <select id="cfg-orientation" data-field="orientation_override">
-                <option value="">auto（自动检测）</option>
-                <option value="vertical">vertical（竖向）</option>
-                <option value="horizontal">horizontal（横向）</option>
-            </select>
-        </div>
-        <div class="form-row">
-            <label for="cfg-keep-clean">保留无字版</label>
-            <input type="checkbox" id="cfg-keep-clean" data-field="keep_clean_image">
-            <span class="form-hint">勾选后嵌字时保存无字版底图到导出目录 clean/ 子目录</span>
-        </div>
-        <!-- V1.19.1：填充后端参数分组 -->
-        <div class="param-group" style="margin-top: 16px; padding-top: 12px; border-top: 1px dashed var(--color-border);">
-            <h4 class="param-group-title" style="margin: 0 0 12px; font-size: 14px; color: var(--color-text-secondary);">填充后端参数（SolidFill / DominantFill / GridFill）</h4>
-            <div class="form-row">
-                <label for="cfg-solid-fill-corner-trim">SolidFill 角部裁剪比例</label>
-            <input type="number" id="cfg-solid-fill-corner-trim" data-field="solid_fill_corner_trim_ratio"
-                   step="0.01" min="0" max="0.5" value="0.2" style="min-width: 120px;">
-            <span class="form-hint">避开 bbox 四角黑线，0.2=裁掉两侧各 20%，0.5=不裁剪</span>
-        </div>
-        <div class="form-row">
-            <label for="cfg-solid-fill-ring-ratio">SolidFill 采样环带系数</label>
-            <input type="number" id="cfg-solid-fill-ring-ratio" data-field="solid_fill_ring_ratio"
-                   step="0.01" min="0" value="0.05" style="min-width: 120px;">
-            <span class="form-hint">采样环带向外扩展 (w+h)*ratio 像素</span>
-        </div>
-        <div class="form-row">
-            <label for="cfg-fill-expand-ratio">填充扩边比例</label>
-            <input type="number" id="cfg-fill-expand-ratio" data-field="fill_expand_ratio"
-                   step="0.01" min="0" max="0.5" value="0.05" style="min-width: 120px;">
-            <span class="form-hint">V1.18.6 仅影响贴回（0=不扩边，0.05=扩 5%），消除 bbox 边缘残留文字点</span>
-        </div>
-        <div class="form-row">
-            <label for="cfg-grid-fill-period">GridFill 网格周期</label>
-            <input type="number" id="cfg-grid-fill-period" data-field="grid_fill_period"
-                   step="1" min="1" value="1" style="min-width: 120px;">
-            <span class="form-hint">1=自动检测（自相关法），>1=手动指定网格周期（像素）</span>
-        </div>
-        <div class="form-row">
-            <label for="cfg-grid-fill-interval-ratio">GridFill 间隔倍数</label>
-            <input type="number" id="cfg-grid-fill-interval-ratio" data-field="grid_fill_interval_ratio"
-                   step="0.1" min="0.1" value="1.0" style="min-width: 120px;">
-            <span class="form-hint">带宽 = 网格周期 × 此倍数（默认 1.0）</span>
-        </div>
-        </div><!-- /填充后端参数 -->
-
-        <!-- V1.19.1：LaMa 大图分块参数分组 -->
-        <div class="param-group" style="margin-top: 16px; padding-top: 12px; border-top: 1px dashed var(--color-border);">
-            <h4 class="param-group-title" style="margin: 0 0 12px; font-size: 14px; color: var(--color-text-secondary);">LaMa 大图分块参数（仅 lama_mpe / lama_large / big_lama_manga / lama_manga 后端生效）</h4>
-            <div class="form-row">
-                <label for="cfg-lama-large-threshold">大图总像素阈值</label>
-                <input type="number" id="cfg-lama-large-threshold" data-field="lama_large_image_threshold"
-                       step="100000" min="100000" value="1048576" style="min-width: 140px;">
-                <span class="form-hint">超过此像素数的图片走 bbox 区域修复（默认 1048576=1MP）</span>
-            </div>
-            <div class="form-row">
-                <label for="cfg-lama-bbox-side">bbox 边长阈值</label>
-                <input type="number" id="cfg-lama-bbox-side" data-field="lama_bbox_side_threshold"
-                       step="1" min="100" value="683" style="min-width: 140px;">
-                <span class="form-hint">边长 ≤ 此值时从中心扩到 1024×1024（默认 683）</span>
-            </div>
-            <div class="form-row">
-                <label for="cfg-lama-bbox-merge">bbox 合并阈值</label>
-                <input type="number" id="cfg-lama-bbox-merge" data-field="lama_bbox_merge_threshold"
-                       step="1" min="100" value="720" style="min-width: 140px;">
-                <span class="form-hint">bbox 周长 ≤ 此值时与最近 bbox 合并（默认 720）</span>
-            </div>
-            <div class="form-row">
-                <label for="cfg-lama-bbox-sum">bbox 周长上限</label>
-                <input type="number" id="cfg-lama-bbox-sum" data-field="lama_bbox_sum_threshold"
-                       step="1" min="100" value="1400" style="min-width: 140px;">
-                <span class="form-hint">周长 > 此值时缩放 + Topaz 超分（默认 1400）</span>
-            </div>
-            <div class="form-row">
-                <label for="cfg-topaz-exe">Topaz Gigapixel 路径</label>
-                <input type="text" id="cfg-topaz-exe" data-field="topaz_exe_path"
-                       placeholder="C:\APP\Topaz Gigapixel AI 8.4.2\gigapixel.exe" style="min-width: 300px;">
-                <span class="form-hint">bbox 周长 > 1400 时用于超分回原始像素</span>
-            </div>
-        </div><!-- /LaMa 大图分块参数 -->
-
-        <!-- V2.3.5：SD inpainting 参数分组 -->
-        <div class="param-group" style="margin-top: 16px; padding-top: 12px; border-top: 1px dashed var(--color-border);">
-            <h4 class="param-group-title" style="margin: 0 0 12px; font-size: 14px; color: var(--color-text-secondary);">SD 修复参数（仅 sd_inpainting 后端生效）</h4>
-            <div class="form-row">
-                <label for="cfg-sd-num-steps">LCM 推理步数</label>
-                <input type="number" id="cfg-sd-num-steps" data-field="sd_num_steps"
-                       step="1" min="2" max="20" value="6" style="min-width: 120px;">
-                <span class="form-hint">LCM-LoRA 推荐 4-8 步（6 步平衡质量与速度，再多反而变糊）</span>
-            </div>
-            <div class="form-row">
-                <label for="cfg-sd-guidance-scale">CFG 引导强度</label>
-                <input type="number" id="cfg-sd-guidance-scale" data-field="sd_guidance_scale"
-                       step="0.1" min="0.5" max="3.0" value="1.5" style="min-width: 120px;">
-                <span class="form-hint">LCM 推荐 1.0-2.0（1.5 平衡，超过 2.0 可能崩坏）</span>
-            </div>
-            <div class="form-row form-row-wide">
-                <label for="cfg-sd-prompt">修复提示词</label>
-                <input type="text" id="cfg-sd-prompt" data-field="sd_prompt"
-                       value="anime background, clean, no text, seamless texture" style="min-width: 400px;">
-                <span class="form-hint">指导扩散模型生成背景方向（英文效果最佳）</span>
-            </div>
-            <div class="form-row">
-                <label for="cfg-sd-denoise">SD denoise（0.1-2.0）</label>
-                <input type="number" id="cfg-sd-denoise" data-field="sd_denoise"
-                       step="0.05" min="0.1" max="2.0" value="0.6" style="min-width: 120px;">
-                <span class="form-hint">重绘强度，默认 0.6。推理前会对 mask 区域做环带颜色预填充，</span>
-                <span class="form-hint">SD 从带颜色的 latent 出发重绘，消除 CG 彩漫渐变灰块；</span>
-                <span class="form-hint">&gt;1.0 按完全重绘处理（无颜色锚点，大块游离文字易出灰块）</span>
-            </div>
-            <!-- V2.3.8.6：SD 蒙版膨胀系数（推理蒙版与贴回蒙版统一使用） -->
-            <div class="form-row">
-                <label for="cfg-sd-mask-dilate-mode">SD 蒙版膨胀系数</label>
-                <select id="cfg-sd-mask-dilate-mode" data-field="sd_mask_dilate_mode" style="min-width: 200px;">
-                    <option value="ratio">按图片长边比例</option>
-                    <option value="fixed">固定像素</option>
-                </select>
-                <span class="form-hint">蒙版同时用于 SD 推理与贴回，膨胀覆盖背景边缘给 SD 生成锚点，避免灰块</span>
-            </div>
-            <div class="form-row" id="row-sd-mask-dilate-ratio">
-                <label for="cfg-sd-mask-dilate-ratio">膨胀比例（长边）</label>
-                <input type="number" id="cfg-sd-mask-dilate-ratio" data-field="sd_mask_dilate_ratio"
-                       step="0.001" min="0.001" max="0.2" value="0.015" style="min-width: 120px;">
-                <span class="form-hint">按图片长边比例膨胀，默认 0.015（1920 长边 ≈ 27px）</span>
-            </div>
-            <div class="form-row" id="row-sd-mask-dilate-px">
-                <label for="cfg-sd-mask-dilate-px">膨胀像素</label>
-                <input type="number" id="cfg-sd-mask-dilate-px" data-field="sd_mask_dilate_px"
-                       step="1" min="0" max="200" value="27" style="min-width: 120px;">
-                <span class="form-hint">固定像素膨胀，仅在「固定像素」模式下生效（默认 27px）</span>
-            </div>
-            <!-- V2.3.9：SD 色块检测与重修复 -->
-            <div class="form-row">
-                <label for="cfg-sd-color-block-detect">
-                    <input type="checkbox" id="cfg-sd-color-block-detect" data-field="sd_color_block_detect" checked>
-                    修复后色块检测重修复
-                </label>
-                <span class="form-hint">检测修复区域是否出现纯色/慢渐变色块，有则用 9 组参数（CFG×denoise）重修复，通过即采用</span>
-            </div>
-            <div class="form-row">
-                <label for="cfg-sd-color-block-grad-threshold">色块平滑度阈值</label>
-                <input type="number" id="cfg-sd-color-block-grad-threshold" data-field="sd_color_block_grad_threshold"
-                       step="1" min="1" max="50" value="10" style="min-width: 120px;">
-                <span class="form-hint">区域灰度梯度低于此值视为平滑像素（默认 10）</span>
-            </div>
-            <div class="form-row">
-                <label for="cfg-sd-color-block-area-ratio">平滑像素占比</label>
-                <input type="number" id="cfg-sd-color-block-area-ratio" data-field="sd_color_block_area_ratio"
-                       step="0.05" min="0.1" max="1.0" value="0.7" style="min-width: 120px;">
-                <span class="form-hint">平滑像素占比 ≥ 此值判为色块（默认 0.7）</span>
-            </div>
-            <div class="form-row">
-                <label for="cfg-sd-color-block-min-side">最小检测边长</label>
-                <input type="number" id="cfg-sd-color-block-min-side" data-field="sd_color_block_min_side"
-                       step="1" min="8" max="128" value="32" style="min-width: 120px;">
-                <span class="form-hint">修复区域边长小于此值不检测（默认 32px）</span>
-            </div>
-        </div><!-- /SD 修复参数 -->
-        <div class="test-result" id="font-test-result"></div>
-    </fieldset>
-
-    <fieldset>
-        <legend>OCR 配置</legend>
-        <!-- V2.2.2：倾斜文本检测 -->
-        <div class="form-row form-row-wide">
-            <label for="cfg-enable-skew-detection">
-                <input type="checkbox" id="cfg-enable-skew-detection" data-field="enable_skew_detection">
-                启用倾斜文本检测
-            </label>
-            <span class="form-hint">启用后用 PP-OCRv6Det 检测倾斜文本（如 SFX 特效字），自动丢弃包含倾斜文本的检测框</span>
-        </div>
-        <div class="form-row">
-            <label for="cfg-skew-angle-threshold">倾斜角度阈值（度）</label>
-            <input type="number" id="cfg-skew-angle-threshold" data-field="skew_angle_threshold"
-                   min="0" max="45" step="0.5" value="5.0">
-            <span class="form-hint">既不接近 0°（水平）也不接近 -90°（竖排）的文本视为倾斜；默认 5.0</span>
-        </div>
-        <!-- V1.19.4：OCR 后端选择 -->
-        <div class="form-row form-row-wide">
-            <label for="cfg-ocr-backend">OCR 后端</label>
-            <select id="cfg-ocr-backend" data-field="ocr_backend">
-                <option value="manga_ocr">manga_ocr（comic-text-detector 检测 + manga-ocr 识别，适合有文字泡）</option>
-                <option value="paddleocr">paddleocr（comic-text-detector 检测 + PaddleOCR PP-OCRv4 识别，CPU 可用，轻量）</option>
-                <option value="paddleocr_vl_manga">paddleocr_vl_manga（comic-text-detector 检测 + VL漫画特化识别，全句准确率 70%）</option>
-                <option value="qwen3_vl_4b">qwen3_vl_4b（Qwen3-VL 4B 整图检测+识别，不走 comic-text-detector，无 mask，需 Ollama）</option>
-                <option value="qwen3_vl_8b">qwen3_vl_8b（Qwen3-VL 8B 整图检测+识别，官方 huihui_ai/qwen3-vl-abliterated:8b，显存充裕时用）</option>
-                <option value="ppocrv6">ppocrv6（comic-text-detector 检测 + PaddleOCR PP-OCRv6 识别，多语言精度提升）</option>
-            </select>
-        </div>
-        <!-- V2.1.7.3：PaddleOCR 推理设备（paddleocr 后端专用） -->
-        <div class="form-row">
-            <label for="cfg-paddle-device">PaddleOCR 推理设备</label>
-            <select id="cfg-paddle-device" data-field="paddle_device">
-                <option value="auto">auto（自动检测：优先 GPU，无则 CPU）</option>
-                <option value="gpu">gpu（强制 GPU，不支持则报错中止）</option>
-                <option value="cpu">cpu（强制 CPU，轻量模式）</option>
-            </select>
-            <span class="form-hint">仅 paddleocr 后端生效；选 GPU 时若环境不支持会报错中止，不回退 CPU</span>
-        </div>
-        <!-- V2.3.0：VL OCR 后端配置（替换原 Qwen-VL 模型名输入框） -->
-        <!-- 仅 qwen3_vl_4b / qwen3_vl_8b 后端显示 -->
-        <div id="vl-backend-config" style="display:none; border-top:1px solid #e0e0e0; padding-top:12px; margin-top:12px;">
-            <div class="form-row">
-                <label for="cfg-vl-backend">VL 调用方式</label>
-                <select id="cfg-vl-backend" data-field="vl_backend">
-                    <option value="ollama">Ollama（本地）</option>
-                    <option value="api">通用 API（OpenAI 兼容）</option>
-                </select>
-                <span class="form-hint">选择 VL 模型调用方式：本地 Ollama 或联网 OpenAI 兼容 API</span>
-            </div>
-
-            <div id="vl-ollama-config" class="backend-config">
-                <div class="form-row">
-                    <label for="cfg-vl-ollama-url">VL Ollama URL</label>
-                    <input type="text" id="cfg-vl-ollama-url" data-field="vl_ollama_url" placeholder="http://localhost:11434">
-                    <span class="form-hint">VL OCR 独立的 Ollama 地址，与上方翻译后端的 Ollama URL 互不影响</span>
-                </div>
-                <div class="form-row form-row-wide">
-                    <label for="cfg-qwen-vl-model">VL 模型名</label>
-                    <div class="model-input-wrapper" style="position:relative; display:flex; gap:4px; align-items:center;">
-                        <input type="text" id="cfg-qwen-vl-model" data-field="qwen_vl_model"
-                               placeholder="留空=用后端默认模型；填写 Ollama vision 模型名覆盖"
-                               style="flex:1; min-width:320px;">
-                        <button type="button" id="vl-ollama-model-dropdown-btn" class="ghost-button" style="flex:0 0 auto;" title="拉取可用模型列表">▼</button>
-                        <div id="vl-ollama-model-dropdown" style="display:none; position:absolute; top:100%; right:0; background:#fff; border:1px solid #ccc; max-height:200px; overflow-y:auto; z-index:1000; min-width:200px; box-shadow:0 2px 6px rgba(0,0,0,0.15);"></div>
+                <!-- LLM 翻译预设 -->
+                <div class="preset-panel active" id="preset-llm">
+                    <fieldset>
+                        <legend>系统提示词</legend>
+                        <div class="form-row form-row-wide">
+                            <label for="cfg-llm-system-prompt">翻译系统提示词</label>
+                            <textarea id="cfg-llm-system-prompt" data-field="llm_system_prompt" rows="3" style="min-width:400px; font-family:monospace; font-size:13px;"></textarea>
+                            <span class="form-hint">翻译时发送给 LLM 的系统提示词。修改后需重启翻译任务生效。</span>
+                        </div>
+                        <div class="form-row form-row-wide">
+                            <label for="cfg-llm-summary-system-prompt">摘要系统提示词</label>
+                            <textarea id="cfg-llm-summary-system-prompt" data-field="llm_summary_system_prompt" rows="2" style="min-width:400px; font-family:monospace; font-size:13px;"></textarea>
+                            <span class="form-hint">生成剧情摘要时发送给 LLM 的系统提示词。</span>
+                        </div>
+                    </fieldset>
+                    <fieldset>
+                        <legend>用户提示词模板</legend>
+                        <div class="form-row form-row-wide">
+                            <label for="cfg-llm-user-prompt-template">翻译用户提示词模板</label>
+                            <textarea id="cfg-llm-user-prompt-template" data-field="llm_user_prompt_template" rows="8" style="min-width:400px; font-family:monospace; font-size:13px;"></textarea>
+                            <span class="form-hint">翻译时发送的用户提示词模板。必须保留 <code>{context_section}</code> 和 <code>{payload}</code> 两个占位符，否则翻译会失败。</span>
+                        </div>
+                    </fieldset>
+                    <fieldset>
+                        <legend>采样参数</legend>
+                        <div class="form-row">
+                            <label for="cfg-llm-temperature">Temperature</label>
+                            <input type="number" id="cfg-llm-temperature" data-field="llm_temperature" min="0" max="2" step="0.05" style="min-width: 120px;">
+                            <span class="form-hint">控制输出随机性。0=几乎确定，1.0=平衡，2.0=高随机。默认 0.3</span>
+                        </div>
+                        <div class="form-row">
+                            <label for="cfg-llm-top-p">Top P</label>
+                            <input type="number" id="cfg-llm-top-p" data-field="llm_top_p" min="0" max="1" step="0.05" style="min-width: 120px;">
+                            <span class="form-hint">核采样阈值。0.9=保留概率质量前 90% 的 token。默认 0.9</span>
+                        </div>
+                        <div class="form-row">
+                            <label for="cfg-llm-top-k">Top K</label>
+                            <input type="number" id="cfg-llm-top-k" data-field="llm_top_k" min="0" max="200" step="1" style="min-width: 120px;">
+                            <span class="form-hint">仅从概率最高的 K 个 token 中采样。0=关闭。默认 40</span>
+                        </div>
+                        <div class="form-row">
+                            <label for="cfg-llm-repeat-penalty">Repeat Penalty</label>
+                            <input type="number" id="cfg-llm-repeat-penalty" data-field="llm_repeat_penalty" min="1.0" max="2.0" step="0.05" style="min-width: 120px;">
+                            <span class="form-hint">重复惩罚系数。1.0=不惩罚，>1.0 抑制重复。默认 1.1</span>
+                        </div>
+                        <div class="form-row">
+                            <label for="cfg-llm-seed">Seed</label>
+                            <input type="number" id="cfg-llm-seed" data-field="llm_seed" min="0" max="2147483647" step="1" style="min-width: 120px;">
+                            <span class="form-hint">随机种子。0=随机，非 0 值固定随机种子使结果可复现（仅 Ollama 后端生效）</span>
+                        </div>
+                        <div class="form-row">
+                            <label for="cfg-llm-summary-temperature">摘要 Temperature</label>
+                            <input type="number" id="cfg-llm-summary-temperature" data-field="llm_summary_temperature" min="0" max="2" step="0.05" style="min-width: 120px;">
+                            <span class="form-hint">生成摘要时的温度，独立于翻译温度。默认 0.5</span>
+                        </div>
+                    </fieldset>
+                    <div class="preset-actions">
+                        <button type="button" class="ghost-button" onclick="resetPresetDefaults('llm')">重置为默认值</button>
                     </div>
-                    <span class="form-hint">留空时由 OCR 后端选项自动绑定默认模型；填写后覆盖。不限于 Qwen 系列，任何 Ollama 已注册的多模态 vision 模型均可</span>
+                </div>
+
+                <!-- VL OCR 预设 -->
+                <div class="preset-panel" id="preset-vl">
+                    <fieldset>
+                        <legend>识别提示词</legend>
+                        <div class="form-row form-row-wide">
+                            <label for="cfg-vl-recognize-prompt">VL 识别提示词</label>
+                            <textarea id="cfg-vl-recognize-prompt" data-field="vl_recognize_prompt" rows="3" style="min-width:400px; font-family:monospace; font-size:13px;"></textarea>
+                            <span class="form-hint">发送给 Qwen3-VL 模型的识别提示词，要求模型仅输出文字不翻译。</span>
+                        </div>
+                    </fieldset>
+                    <fieldset>
+                        <legend>采样参数</legend>
+                        <div class="form-row">
+                            <label for="cfg-vl-temperature">Temperature</label>
+                            <input type="number" id="cfg-vl-temperature" data-field="vl_temperature" min="0" max="2" step="0.05" style="min-width: 120px;">
+                            <span class="form-hint">VL 识别温度。0=确定性输出，推荐 0-0.2。默认 0</span>
+                        </div>
+                        <div class="form-row">
+                            <label for="cfg-vl-num-predict">Num Predict</label>
+                            <input type="number" id="cfg-vl-num-predict" data-field="vl_num_predict" min="64" max="4096" step="64" style="min-width: 120px;">
+                            <span class="form-hint">VL 识别最大输出 token 数。默认 512，漫画单框文字通常 < 256</span>
+                        </div>
+                        <div class="form-row">
+                            <label for="cfg-vl-repeat-penalty">Repeat Penalty</label>
+                            <input type="number" id="cfg-vl-repeat-penalty" data-field="vl_repeat_penalty" min="1.0" max="2.0" step="0.05" style="min-width: 120px;">
+                            <span class="form-hint">VL 识别重复惩罚系数。1.3 可有效抑制重复字符循环。默认 1.3</span>
+                        </div>
+                    </fieldset>
+                    <div class="preset-actions">
+                        <button type="button" class="ghost-button" onclick="resetPresetDefaults('vl')">重置为默认值</button>
+                    </div>
+                </div>
+
+                <!-- 图像优化（V2.3.11：从嵌字配置移出，独立为第三个翻页） -->
+                <div class="preset-panel" id="preset-optimizer">
+                    <fieldset>
+                        <legend>图像优化（外置工具）</legend>
+                        <div class="form-row">
+                            <label for="cfg-optimizer">优化模式</label>
+                            <select id="cfg-optimizer" data-field="optimizer">
+                                <option value="off">off（关闭优化）</option>
+                                <option value="lossless">lossless（仅无损：oxipng）</option>
+                                <option value="lossy">lossy（有损：pngquant + oxipng / jpegoptim / cwebp）</option>
+                                <option value="auto">auto（按格式自动选择）</option>
+                            </select>
+                            <span class="form-hint">默认 lossless（无损）。lossy 模式会调用 pngquant 等有损压缩工具</span>
+                        </div>
+                        <div class="form-row">
+                            <label for="cfg-optimizer-tools-dir">工具目录</label>
+                            <input type="text" id="cfg-optimizer-tools-dir" data-field="optimizer_tools_dir"
+                                   placeholder="留空跳过优化；填写绝对路径如 /opt/tools 或 C:/tools">
+                            <span class="form-hint">外部工具所在目录，需包含 jpegoptim/pngquant/oxipng/cwebp 可执行文件</span>
+                        </div>
+                        <div class="form-row">
+                            <label for="cfg-jpeg-quality">JPEG 质量</label>
+                            <input type="number" id="cfg-jpeg-quality" data-field="jpeg_quality"
+                                   step="1" min="1" max="100" value="100" style="min-width: 120px;">
+                            <span class="form-hint">1-100，默认 100（最高质量，与 embed._save_with_pillow 对齐）</span>
+                        </div>
+                        <div class="form-row">
+                            <label for="cfg-webp-quality">WebP 质量</label>
+                            <input type="number" id="cfg-webp-quality" data-field="webp_quality"
+                                   step="1" min="1" max="100" value="100" style="min-width: 120px;">
+                            <span class="form-hint">1-100，默认 100（与 embed._save_with_pillow 的 WebP quality=100 对齐）</span>
+                        </div>
+                        <div class="form-row">
+                            <label for="cfg-png-lossy-quality">PNG 有损质量范围</label>
+                            <input type="text" id="cfg-png-lossy-quality" data-field="png_lossy_quality"
+                                   placeholder="90-99" value="90-99" style="min-width: 120px;">
+                            <span class="form-hint">pngquant --quality=MIN-MAX 范围，仅 lossy 模式生效</span>
+                        </div>
+                    </fieldset>
                 </div>
             </div>
 
-            <div id="vl-api-config" class="backend-config" style="display:none;">
-                <div class="form-row">
-                    <label for="cfg-vl-api-key">API Key</label>
-                    <input type="password" id="cfg-vl-api-key" data-field="vl_api_key" placeholder="sk-...">
+        </div><!-- /settings-col 左列 -->
+
+        <!-- ==================== 右列 ==================== -->
+        <div class="settings-col">
+
+            <!-- V2.3.11：右侧 OCR / 翻译 / 嵌字 三个翻页 -->
+            <div class="preset-tabs">
+                <div class="preset-tab-bar">
+                    <button type="button" class="preset-tab active" data-tab="ocr">OCR</button>
+                    <button type="button" class="preset-tab" data-tab="translation">翻译</button>
+                    <button type="button" class="preset-tab" data-tab="embed">嵌字</button>
                 </div>
-                <div class="form-row">
-                    <label for="cfg-vl-api-base-url">Base URL</label>
-                    <input type="text" id="cfg-vl-api-base-url" data-field="vl_api_base_url" placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1">
-                    <span class="form-hint">OpenAI 兼容 API 基础地址（含 /v1 后缀）</span>
+
+                <!-- OCR 配置 -->
+                <div class="preset-panel active" id="preset-ocr">
+                    <fieldset>
+                        <legend>OCR 配置</legend>
+                        <!-- V2.2.2：倾斜文本检测 -->
+                        <div class="form-row form-row-wide">
+                            <label for="cfg-enable-skew-detection">
+                                <input type="checkbox" id="cfg-enable-skew-detection" data-field="enable_skew_detection">
+                                启用倾斜文本检测
+                            </label>
+                            <span class="form-hint">启用后用 PP-OCRv6Det 检测倾斜文本（如 SFX 特效字），自动丢弃包含倾斜文本的检测框</span>
+                        </div>
+                        <div class="form-row">
+                            <label for="cfg-skew-angle-threshold">倾斜角度阈值（度）</label>
+                            <input type="number" id="cfg-skew-angle-threshold" data-field="skew_angle_threshold"
+                                   min="0" max="45" step="0.5" value="5.0">
+                            <span class="form-hint">既不接近 0°（水平）也不接近 -90°（竖排）的文本视为倾斜；默认 5.0</span>
+                        </div>
+                        <!-- V1.19.4：OCR 后端选择 -->
+                        <div class="form-row form-row-wide">
+                            <label for="cfg-ocr-backend">OCR 后端</label>
+                            <select id="cfg-ocr-backend" data-field="ocr_backend">
+                                <option value="manga_ocr">manga_ocr（comic-text-detector 检测 + manga-ocr 识别，适合有文字泡）</option>
+                                <option value="paddleocr">paddleocr（comic-text-detector 检测 + PaddleOCR PP-OCRv4 识别，CPU 可用，轻量）</option>
+                                <option value="paddleocr_vl_manga">paddleocr_vl_manga（comic-text-detector 检测 + VL漫画特化识别，全句准确率 70%）</option>
+                                <option value="qwen3_vl_4b">qwen3_vl_4b（Qwen3-VL 4B 整图检测+识别，不走 comic-text-detector，无 mask，需 Ollama）</option>
+                                <option value="qwen3_vl_8b">qwen3_vl_8b（Qwen3-VL 8B 整图检测+识别，官方 huihui_ai/qwen3-vl-abliterated:8b，显存充裕时用）</option>
+                                <option value="ppocrv6">ppocrv6（comic-text-detector 检测 + PaddleOCR PP-OCRv6 识别，多语言精度提升）</option>
+                            </select>
+                        </div>
+                        <!-- V2.1.7.3：PaddleOCR 推理设备（paddleocr 后端专用） -->
+                        <div class="form-row">
+                            <label for="cfg-paddle-device">PaddleOCR 推理设备</label>
+                            <select id="cfg-paddle-device" data-field="paddle_device">
+                                <option value="auto">auto（自动检测：优先 GPU，无则 CPU）</option>
+                                <option value="gpu">gpu（强制 GPU，不支持则报错中止）</option>
+                                <option value="cpu">cpu（强制 CPU，轻量模式）</option>
+                            </select>
+                            <span class="form-hint">仅 paddleocr 后端生效；选 GPU 时若环境不支持会报错中止，不回退 CPU</span>
+                        </div>
+                        <!-- V2.3.0：VL OCR 后端配置（替换原 Qwen-VL 模型名输入框） -->
+                        <!-- 仅 qwen3_vl_4b / qwen3_vl_8b 后端显示 -->
+                        <div id="vl-backend-config" style="display:none; border-top:1px solid #e0e0e0; padding-top:12px; margin-top:12px;">
+                            <div class="form-row">
+                                <label for="cfg-vl-backend">VL 调用方式</label>
+                                <select id="cfg-vl-backend" data-field="vl_backend">
+                                    <option value="ollama">Ollama（本地）</option>
+                                    <option value="api">通用 API（OpenAI 兼容）</option>
+                                </select>
+                                <span class="form-hint">选择 VL 模型调用方式：本地 Ollama 或联网 OpenAI 兼容 API</span>
+                            </div>
+
+                            <div id="vl-ollama-config" class="backend-config">
+                                <div class="form-row">
+                                    <label for="cfg-vl-ollama-url">VL Ollama URL</label>
+                                    <input type="text" id="cfg-vl-ollama-url" data-field="vl_ollama_url" placeholder="http://localhost:11434">
+                                    <span class="form-hint">VL OCR 独立的 Ollama 地址，与上方翻译后端的 Ollama URL 互不影响</span>
+                                </div>
+                                <div class="form-row form-row-wide">
+                                    <label for="cfg-qwen-vl-model">VL 模型名</label>
+                                    <div class="model-input-wrapper" style="position:relative; display:flex; gap:4px; align-items:center;">
+                                        <input type="text" id="cfg-qwen-vl-model" data-field="qwen_vl_model"
+                                               placeholder="留空=用后端默认模型；填写 Ollama vision 模型名覆盖"
+                                               style="flex:1; min-width:320px;">
+                                        <button type="button" id="vl-ollama-model-dropdown-btn" class="ghost-button" style="flex:0 0 auto;" title="拉取可用模型列表">▼</button>
+                                        <div id="vl-ollama-model-dropdown" style="display:none; position:absolute; top:100%; right:0; background:#fff; border:1px solid #ccc; max-height:200px; overflow-y:auto; z-index:1000; min-width:200px; box-shadow:0 2px 6px rgba(0,0,0,0.15);"></div>
+                                    </div>
+                                    <span class="form-hint">留空时由 OCR 后端选项自动绑定默认模型；填写后覆盖。不限于 Qwen 系列，任何 Ollama 已注册的多模态 vision 模型均可</span>
+                                </div>
+                            </div>
+
+                            <div id="vl-api-config" class="backend-config" style="display:none;">
+                                <div class="form-row">
+                                    <label for="cfg-vl-api-key">API Key</label>
+                                    <input type="password" id="cfg-vl-api-key" data-field="vl_api_key" placeholder="sk-...">
+                                </div>
+                                <div class="form-row">
+                                    <label for="cfg-vl-api-base-url">Base URL</label>
+                                    <input type="text" id="cfg-vl-api-base-url" data-field="vl_api_base_url" placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1">
+                                    <span class="form-hint">OpenAI 兼容 API 基础地址（含 /v1 后缀）</span>
+                                </div>
+                                <div class="form-row">
+                                    <label for="cfg-vl-api-model">模型</label>
+                                    <input type="text" id="cfg-vl-api-model" data-field="vl_api_model" placeholder="qwen-vl-max / gpt-4o">
+                                    <span class="form-hint">支持 vision 的模型名</span>
+                                </div>
+                            </div>
+
+                            <div class="form-row">
+                                <button type="button" id="test-vl-backend-btn" class="ghost-button">测试连接</button>
+                                <span id="vl-backend-test-result" class="test-result"></span>
+                            </div>
+                        </div>
+                        <!-- V1.19.0：OCR mask 引导（移到通用区域） -->
+                        <div class="form-row">
+                            <label for="cfg-ocr-use-mask">OCR 使用 Mask 引导</label>
+                            <input type="checkbox" id="cfg-ocr-use-mask" data-field="ocr_use_mask">
+                            <span class="form-hint">启用后 OCR 仅识别 mask 范围内像素，减少背景噪声</span>
+                        </div>
+                        <div class="form-row">
+                            <label for="cfg-ocr-mask-dilate">Mask 膨胀像素</label>
+                            <input type="number" id="cfg-ocr-mask-dilate" data-field="ocr_mask_dilate"
+                                   min="0" max="50" step="1" value="5" style="min-width: 120px;">
+                            <span class="form-hint">0-50 像素，扩大 mask 范围以覆盖 bbox 边缘文字残留</span>
+                        </div>
+                        <!-- V2.2.3：bbox 重叠合并阈值（原 V2.0.4.3 抑制策略已改为并集合并） -->
+                        <div class="form-row">
+                            <label for="cfg-bbox-contain-threshold">bbox 重叠合并阈值</label>
+                            <input type="number" id="cfg-bbox-contain-threshold" data-field="bbox_contain_threshold"
+                                   min="0.5" max="1.0" step="0.05" value="0.5" style="min-width: 120px;">
+                            <span class="form-hint">大框覆盖小框面积占比 ≥ 此值时取并集合并为大框（0.5=50% 重叠即合并，1.0=仅完全包含才合并）</span>
+                        </div>
+                        <!-- V2.4.7：微小 bbox 过滤比例 -->
+                        <div class="form-row">
+                            <label for="cfg-bbox-min-side-ratio">微小 bbox 过滤比例</label>
+                            <input type="number" id="cfg-bbox-min-side-ratio" data-field="bbox_min_side_ratio"
+                                   min="0" max="0.1" step="0.001" value="0.005" style="min-width: 120px;">
+                            <span class="form-hint">bbox 短边小于图片短边的该比例时视为微小 bbox 并过滤（0=禁用，0.005=图片短边的 0.5%）</span>
+                        </div>
+                        <!-- V2.0.4.3：VL/PaddleOCR/Qwen3-VL 后端 bbox 扩边比例 -->
+                        <!-- V2.0.4.7：扩边算法改为按短边计算，上限提高至 2.0 -->
+                        <div class="form-row">
+                            <label for="cfg-vl-expand-ratio">VL/PaddleOCR 扩边比例</label>
+                            <input type="number" id="cfg-vl-expand-ratio" data-field="vl_expand_ratio"
+                                   min="0" max="2.0" step="0.05" value="0.1" style="min-width: 120px;">
+                            <span class="form-hint">按短边计算扩边量（0=不扩边，1.0=每边扩1倍短边，如50×200扩1.0→150×300），VL/PaddleOCR/Qwen3-VL 后端生效</span>
+                        </div>
+                    </fieldset>
                 </div>
-                <div class="form-row">
-                    <label for="cfg-vl-api-model">模型</label>
-                    <input type="text" id="cfg-vl-api-model" data-field="vl_api_model" placeholder="qwen-vl-max / gpt-4o">
-                    <span class="form-hint">支持 vision 的模型名</span>
+
+                <!-- 翻译后端 -->
+                <div class="preset-panel" id="preset-translation">
+                    <fieldset>
+                        <legend>翻译后端</legend>
+                        <div class="form-row">
+                            <label for="cfg-translator-backend">翻译后端</label>
+                            <select id="cfg-translator-backend" data-field="translator_backend">
+                                <option value="ollama">Ollama（本地）</option>
+                                <option value="deepseek">DeepSeek</option>
+                                <option value="qwen">Qwen（通义千问）</option>
+                                <option value="gpt">GPT（OpenAI）</option>
+                                <option value="kimi">Kimi（月之暗面）</option>
+                            </select>
+                        </div>
+
+                        <div id="ollama-config" class="backend-config">
+                            <div class="form-row">
+                                <label for="cfg-ollama-url">Ollama URL</label>
+                                <input type="text" id="cfg-ollama-url" data-field="ollama_url" placeholder="http://localhost:11434">
+                            </div>
+                            <div class="form-row">
+                                <label for="cfg-model">模型</label>
+                                <!-- V1.17：模型选择器 = 输入框 + 下拉箭头，点击拉取 /api/config/ollama-models -->
+                                <div class="model-input-wrapper" style="position:relative; display:flex; gap:4px; align-items:center;">
+                                    <input type="text" id="cfg-model" data-field="model" placeholder="qwen2.5:7b" style="flex:1;">
+                                    <button type="button" id="ollama-model-dropdown-btn" class="ghost-button" style="flex:0 0 auto;" title="拉取可用模型列表">▼</button>
+                                    <div id="ollama-model-dropdown" style="display:none; position:absolute; top:100%; right:0; background:#fff; border:1px solid #ccc; max-height:200px; overflow-y:auto; z-index:1000; min-width:200px; box-shadow:0 2px 6px rgba(0,0,0,0.15);"></div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div id="api-config" class="backend-config" style="display:none;">
+                            <div class="form-row">
+                                <label for="cfg-api-key">API Key</label>
+                                <input type="password" id="cfg-api-key" data-field="api_key" placeholder="sk-...">
+                            </div>
+                            <div class="form-row">
+                                <label for="cfg-api-base-url">Base URL</label>
+                                <input type="text" id="cfg-api-base-url" data-field="api_base_url" placeholder="https://api.example.com/v1">
+                                <span class="form-hint">留空使用对应服务商默认地址</span>
+                            </div>
+                            <div class="form-row">
+                                <label for="cfg-api-model">模型</label>
+                                <input type="text" id="cfg-api-model" data-field="api_model" placeholder="deepseek-chat">
+                            </div>
+                        </div>
+
+                        <div class="form-row">
+                            <label for="cfg-context-size">上下文窗口（tokens）</label>
+                            <input type="number" id="cfg-context-size" data-field="context_size" min="1024" max="65536" step="1024">
+                        </div>
+                        <!-- V1.19.0：翻译思考模式 -->
+                        <div class="form-row">
+                            <label for="cfg-translation-think-mode">翻译思考模式</label>
+                            <input type="checkbox" id="cfg-translation-think-mode" data-field="translation_think_mode">
+                            <span class="form-hint">开启后允许 qwen3 等模型使用 thinking 模式，耗时更长</span>
+                        </div>
+                        <div class="form-row">
+                            <label for="cfg-translation-timeout">翻译超时（分钟）</label>
+                            <select id="cfg-translation-timeout" data-field="translation_timeout">
+                                <option value="2">2 分钟（快速）</option>
+                                <option value="8">8 分钟（标准）</option>
+                                <option value="20">20 分钟（深度思考）</option>
+                            </select>
+                            <span class="form-hint">单块重翻译恒定 2 分钟，此设置仅作用于批量翻译</span>
+                        </div>
+                        <!-- V1.19.2：摘要预算可调参数 -->
+                        <div class="form-row">
+                            <label for="cfg-summary-budget-ratio">摘要预算比例</label>
+                            <input type="number" id="cfg-summary-budget-ratio" data-field="summary_budget_ratio" min="0.01" max="0.20" step="0.01">
+                            <span class="form-hint">占 context_size 的比例，计算公式：floor(context_size × ratio)，范围 [0.01, 0.20]</span>
+                        </div>
+                        <div class="form-row">
+                            <label for="cfg-summary-budget-min">摘要预算下限（tokens）</label>
+                            <input type="number" id="cfg-summary-budget-min" data-field="summary_budget_min" min="100" max="2000" step="50">
+                            <span class="form-hint">200tokens 约 100 字中文下限，范围 [100, 2000]</span>
+                        </div>
+                        <div class="form-row">
+                            <label for="cfg-summary-budget-max">摘要预算上限（tokens）</label>
+                            <input type="number" id="cfg-summary-budget-max" data-field="summary_budget_max" min="200" max="4000" step="50">
+                            <span class="form-hint">800tokens 约 400 字中文上限，范围 [200, 4000]，必须 ≥ 下限</span>
+                        </div>
+                        <!-- V1.19.2：分块策略选择 -->
+                        <div class="form-row">
+                            <label for="cfg-chunk-strategy">分块策略</label>
+                            <select id="cfg-chunk-strategy" data-field="chunk_strategy">
+                                <option value="by_image">按图切分（推荐，同图同块）</option>
+                                <option value="by_block">按块切分（低上下文友好）</option>
+                            </select>
+                            <span class="form-hint">按图：同图 block 尽量在同 chunk，单图超预算时内部退化按块切；按块：纯按 token 贪心切</span>
+                        </div>
+                        <!-- V1.19.2：自适应 token 计数（仅 ollama 后端生效） -->
+                        <div class="form-row">
+                            <label for="cfg-adaptive-token-counting">自适应 Token 计数</label>
+                            <input type="checkbox" id="cfg-adaptive-token-counting" data-field="enable_adaptive_token_counting">
+                            <span class="form-hint">开启后翻译流程结束自动学习模型 tokenizer 系数，下次翻译用学习后的系数（仅 ollama 后端生效）</span>
+                        </div>
+                        <div class="form-row">
+                            <button type="button" id="test-translation-backend-btn" class="ghost-button">测试连接</button>
+                            <span id="translation-backend-test-result" class="test-result"></span>
+                        </div>
+                    </fieldset>
                 </div>
-            </div>
 
-            <div class="form-row">
-                <button type="button" id="test-vl-backend-btn" class="ghost-button">测试连接</button>
-                <span id="vl-backend-test-result" class="test-result"></span>
-            </div>
-        </div>
-        <!-- V1.19.0：OCR mask 引导（移到通用区域） -->
-        <div class="form-row">
-            <label for="cfg-ocr-use-mask">OCR 使用 Mask 引导</label>
-            <input type="checkbox" id="cfg-ocr-use-mask" data-field="ocr_use_mask">
-            <span class="form-hint">启用后 OCR 仅识别 mask 范围内像素，减少背景噪声</span>
-        </div>
-        <div class="form-row">
-            <label for="cfg-ocr-mask-dilate">Mask 膨胀像素</label>
-            <input type="number" id="cfg-ocr-mask-dilate" data-field="ocr_mask_dilate"
-                   min="0" max="50" step="1" value="5" style="min-width: 120px;">
-            <span class="form-hint">0-50 像素，扩大 mask 范围以覆盖 bbox 边缘文字残留</span>
-        </div>
-        <!-- V2.2.3：bbox 重叠合并阈值（原 V2.0.4.3 抑制策略已改为并集合并） -->
-        <div class="form-row">
-            <label for="cfg-bbox-contain-threshold">bbox 重叠合并阈值</label>
-            <input type="number" id="cfg-bbox-contain-threshold" data-field="bbox_contain_threshold"
-                   min="0.5" max="1.0" step="0.05" value="0.5" style="min-width: 120px;">
-            <span class="form-hint">大框覆盖小框面积占比 ≥ 此值时取并集合并为大框（0.5=50% 重叠即合并，1.0=仅完全包含才合并）</span>
-        </div>
-        <!-- V2.0.4.3：VL/PaddleOCR/Qwen3-VL 后端 bbox 扩边比例 -->
-        <!-- V2.0.4.7：扩边算法改为按短边计算，上限提高至 2.0 -->
-        <div class="form-row">
-            <label for="cfg-vl-expand-ratio">VL/PaddleOCR 扩边比例</label>
-            <input type="number" id="cfg-vl-expand-ratio" data-field="vl_expand_ratio"
-                   min="0" max="2.0" step="0.05" value="0.1" style="min-width: 120px;">
-            <span class="form-hint">按短边计算扩边量（0=不扩边，1.0=每边扩1倍短边，如50×200扩1.0→150×300），VL/PaddleOCR/Qwen3-VL 后端生效</span>
-        </div>
+                <!-- 嵌字配置 -->
+                <div class="preset-panel" id="preset-embed">
+                    <fieldset>
+                        <legend>嵌字配置</legend>
+                        <div class="form-row">
+                            <label for="cfg-font-path">字体文件路径</label>
+                            <div class="model-input-wrapper" style="position:relative; display:flex; gap:4px; align-items:center;">
+                                <input type="text" id="cfg-font-path" data-field="font_path" placeholder="C:/path/to/font.ttf" style="flex:1;">
+                                <button type="button" id="font-dropdown-btn" class="ghost-button" style="flex:0 0 auto;" title="选择内置字体">▼</button>
+                                <div id="font-dropdown" style="display:none; position:absolute; top:100%; right:0; background:#fff; border:1px solid #ccc; max-height:200px; overflow-y:auto; z-index:1000; min-width:200px; box-shadow:0 2px 6px rgba(0,0,0,0.15);"></div>
+                            </div>
+                            <button type="button" onclick="testFont()">测试</button>
+                        </div>
+                        <!-- V2.1.2：字体白边开关 -->
+                        <div class="form-row">
+                            <label for="cfg-embed-stroke-enabled">字体白边</label>
+                            <input type="checkbox" id="cfg-embed-stroke-enabled" data-field="embed_stroke_enabled">
+                            <span class="form-hint">勾选后文字添加白色描边，在深色背景上更清晰（默认 2px 白边）</span>
+                        </div>
+                        <!-- V2.3.11：移除「修复后端」选择栏（与下方 dialogue/sfx 双后端重复） -->
+                        <!-- V2.3.6：文字类型路由（气泡内 dialogue / 游离 sfx 双后端） -->
+                        <div class="param-group" style="margin-top: 16px; padding-top: 12px; border-top: 1px dashed var(--color-border);">
+                            <h4 class="param-group-title" style="margin: 0 0 12px; font-size: 14px; color: var(--color-text-secondary);">文字类型路由（V2.3.6，检测阶段自动判定）</h4>
+                            <div class="form-row">
+                                <label for="cfg-dialogue-inpainter">气泡内文字修复</label>
+                                <select id="cfg-dialogue-inpainter" data-field="dialogue_inpainter">
+                                    <option value="solid_fill">solid_fill（背景色检测填充，零依赖首选）</option>
+                                    <option value="dominant_fill">dominant_fill（背景众色填充，适合网点/纹理背景）</option>
+                                    <option value="grid_fill">grid_fill（网格背景填充，适合网点/纹理背景）</option>
+                                    <option value="big_lama_manga">big_lama_manga（漫画特化 LaMa，需 torch）</option>
+                                    <option value="lama_manga">lama_manga（漫画特化 LaMa ONNX，512×512）</option>
+                                    <option value="lama_manga_dynamic">lama_manga_dynamic（漫画特化 LaMa ONNX，动态输入）</option>
+                                    <option value="sd_inpainting">sd_inpainting（Anything V4.0 + LCM-LoRA，扩散修复）</option>
+                                </select>
+                                <span class="form-hint">气泡内文字（背景纯色）使用 fill 类后端，效率高；默认 dominant_fill</span>
+                            </div>
+                            <div class="form-row">
+                                <label for="cfg-sfx-inpainter">游离文字修复</label>
+                                <select id="cfg-sfx-inpainter" data-field="sfx_inpainter">
+                                    <option value="">跟随「气泡内文字修复」</option>
+                                    <option value="solid_fill">solid_fill（背景色检测填充，零依赖首选）</option>
+                                    <option value="dominant_fill">dominant_fill（背景众色填充，适合网点/纹理背景）</option>
+                                    <option value="grid_fill">grid_fill（网格背景填充，适合网点/纹理背景）</option>
+                                    <option value="big_lama_manga">big_lama_manga（漫画特化 LaMa，需 torch）</option>
+                                    <option value="lama_manga">lama_manga（漫画特化 LaMa ONNX，512×512）</option>
+                                    <option value="lama_manga_dynamic">lama_manga_dynamic（漫画特化 LaMa ONNX，动态输入）</option>
+                                    <option value="sd_inpainting">sd_inpainting（Anything V4.0 + LCM-LoRA，扩散修复）</option>
+                                </select>
+                                <span class="form-hint">游离文字（复杂背景/网点）使用 lama/sd 修复；留空跟随气泡内文字修复</span>
+                            </div>
+                            <div class="form-row">
+                                <label for="cfg-text-type-override">强制覆盖</label>
+                                <select id="cfg-text-type-override" data-field="text_type_override">
+                                    <option value="auto">auto（按检测自动路由）</option>
+                                    <option value="dialogue">dialogue（全部按气泡处理）</option>
+                                    <option value="sfx">sfx（全部按游离处理）</option>
+                                </select>
+                                <span class="form-hint">auto 用背景标准差自动判定（气泡纯色 / 游离复杂背景）；强制覆盖跳过判定</span>
+                            </div>
+                        </div><!-- /文字类型路由 -->
+                        <div class="form-row">
+                            <label for="cfg-device">推理设备</label>
+                            <select id="cfg-device" data-field="inpainter_device">
+                                <option value="auto">auto（自动）</option>
+                                <option value="cuda">cuda（GPU）</option>
+                                <option value="cpu">cpu（CPU）</option>
+                            </select>
+                            <button type="button" id="cuda-check-btn" class="ghost-button">检测 CUDA 环境</button>
+                        </div>
+                        <!-- V1.17.6：CUDA 环境诊断可视化面板 -->
+                        <div id="cuda-diagnostic-panel" class="cuda-diagnostic-panel" style="display:none;">
+                            <div id="cuda-status-banner" class="cuda-status-banner"></div>
+                            <div class="cuda-diag-row">
+                                <span class="cuda-diag-label">Python 路径</span>
+                                <code id="cuda-python-path" class="cuda-diag-value"></code>
+                            </div>
+                            <div class="cuda-diag-row">
+                                <span class="cuda-diag-label">onnxruntime</span>
+                                <span id="cuda-ort-version" class="cuda-diag-value"></span>
+                            </div>
+                            <div class="cuda-diag-row">
+                                <span class="cuda-diag-label">Providers</span>
+                                <div id="cuda-providers" class="cuda-provider-chips"></div>
+                            </div>
+                            <div class="cuda-diag-row" id="cuda-gpu-row" style="display:none;">
+                                <span class="cuda-diag-label">GPU</span>
+                                <span id="cuda-gpu-name" class="cuda-diag-value"></span>
+                            </div>
+                            <div class="cuda-diag-row" id="cuda-torch-row" style="display:none;">
+                                <span class="cuda-diag-label">torch.cuda</span>
+                                <span id="cuda-torch-status" class="cuda-diag-value"></span>
+                            </div>
+                            <!-- V2.0.3：paddlepaddle-gpu 检测（paddleocr_vl_manga 后端依赖） -->
+                            <div class="cuda-diag-row" id="cuda-paddle-row" style="display:none;">
+                                <span class="cuda-diag-label">paddle</span>
+                                <span id="cuda-paddle-status" class="cuda-diag-value"></span>
+                            </div>
+                            <div class="cuda-diag-hint" id="cuda-diag-hint"></div>
+                        </div>
+                        <div class="form-row">
+                            <label for="cfg-output-format">输出图片格式</label>
+                            <select id="cfg-output-format" data-field="output_format">
+                                <option value="keep">keep（保留原图格式）</option>
+                                <option value="png">png</option>
+                                <option value="jpeg">jpeg</option>
+                                <option value="webp">webp</option>
+                            </select>
+                        </div>
+                        <div class="form-row">
+                            <label for="cfg-orientation">排版方向</label>
+                            <select id="cfg-orientation" data-field="orientation_override">
+                                <option value="">auto（自动检测）</option>
+                                <option value="vertical">vertical（竖向）</option>
+                                <option value="horizontal">horizontal（横向）</option>
+                            </select>
+                        </div>
+                        <div class="form-row">
+                            <label for="cfg-keep-clean">保留无字版</label>
+                            <input type="checkbox" id="cfg-keep-clean" data-field="keep_clean_image">
+                            <span class="form-hint">勾选后嵌字时保存无字版底图到导出目录 clean/ 子目录</span>
+                        </div>
+                        <!-- V1.19.1：填充后端参数分组 -->
+                        <div class="param-group" style="margin-top: 16px; padding-top: 12px; border-top: 1px dashed var(--color-border);">
+                            <h4 class="param-group-title" style="margin: 0 0 12px; font-size: 14px; color: var(--color-text-secondary);">填充后端参数（SolidFill / DominantFill / GridFill）</h4>
+                            <div class="form-row">
+                                <label for="cfg-solid-fill-corner-trim">SolidFill 角部裁剪比例</label>
+                            <input type="number" id="cfg-solid-fill-corner-trim" data-field="solid_fill_corner_trim_ratio"
+                                   step="0.01" min="0" max="0.5" value="0.2" style="min-width: 120px;">
+                            <span class="form-hint">避开 bbox 四角黑线，0.2=裁掉两侧各 20%，0.5=不裁剪</span>
+                        </div>
+                        <div class="form-row">
+                            <label for="cfg-solid-fill-ring-ratio">SolidFill 采样环带系数</label>
+                            <input type="number" id="cfg-solid-fill-ring-ratio" data-field="solid_fill_ring_ratio"
+                                   step="0.01" min="0" value="0.05" style="min-width: 120px;">
+                            <span class="form-hint">采样环带向外扩展 (w+h)*ratio 像素</span>
+                        </div>
+                        <div class="form-row">
+                            <label for="cfg-fill-expand-ratio">填充扩边比例</label>
+                            <input type="number" id="cfg-fill-expand-ratio" data-field="fill_expand_ratio"
+                                   step="0.01" min="0" max="0.5" value="0.05" style="min-width: 120px;">
+                            <span class="form-hint">V1.18.6 仅影响贴回（0=不扩边，0.05=扩 5%），消除 bbox 边缘残留文字点</span>
+                        </div>
+                        <div class="form-row">
+                            <label for="cfg-grid-fill-period">GridFill 网格周期</label>
+                            <input type="number" id="cfg-grid-fill-period" data-field="grid_fill_period"
+                                   step="1" min="1" value="1" style="min-width: 120px;">
+                            <span class="form-hint">1=自动检测（自相关法），>1=手动指定网格周期（像素）</span>
+                        </div>
+                        <div class="form-row">
+                            <label for="cfg-grid-fill-interval-ratio">GridFill 间隔倍数</label>
+                            <input type="number" id="cfg-grid-fill-interval-ratio" data-field="grid_fill_interval_ratio"
+                                   step="0.1" min="0.1" value="1.0" style="min-width: 120px;">
+                            <span class="form-hint">带宽 = 网格周期 × 此倍数（默认 1.0）</span>
+                        </div>
+                        </div><!-- /填充后端参数 -->
 
-        
-    </fieldset>
+                        <!-- V1.19.1：LaMa 大图分块参数分组 -->
+                        <div class="param-group" style="margin-top: 16px; padding-top: 12px; border-top: 1px dashed var(--color-border);">
+                            <h4 class="param-group-title" style="margin: 0 0 12px; font-size: 14px; color: var(--color-text-secondary);">LaMa 大图分块参数（仅 lama_mpe / lama_large / big_lama_manga / lama_manga 后端生效）</h4>
+                            <div class="form-row">
+                                <label for="cfg-lama-large-threshold">大图总像素阈值</label>
+                                <input type="number" id="cfg-lama-large-threshold" data-field="lama_large_image_threshold"
+                                       step="100000" min="100000" value="1048576" style="min-width: 140px;">
+                                <span class="form-hint">超过此像素数的图片走 bbox 区域修复（默认 1048576=1MP）</span>
+                            </div>
+                            <div class="form-row">
+                                <label for="cfg-lama-bbox-side">bbox 边长阈值</label>
+                                <input type="number" id="cfg-lama-bbox-side" data-field="lama_bbox_side_threshold"
+                                       step="1" min="100" value="683" style="min-width: 140px;">
+                                <span class="form-hint">边长 ≤ 此值时从中心扩到 1024×1024（默认 683）</span>
+                            </div>
+                            <div class="form-row">
+                                <label for="cfg-lama-bbox-merge">bbox 合并阈值</label>
+                                <input type="number" id="cfg-lama-bbox-merge" data-field="lama_bbox_merge_threshold"
+                                       step="1" min="100" value="720" style="min-width: 140px;">
+                                <span class="form-hint">bbox 周长 ≤ 此值时与最近 bbox 合并（默认 720）</span>
+                            </div>
+                            <div class="form-row">
+                                <label for="cfg-lama-bbox-sum">bbox 周长上限</label>
+                                <input type="number" id="cfg-lama-bbox-sum" data-field="lama_bbox_sum_threshold"
+                                       step="1" min="100" value="1400" style="min-width: 140px;">
+                                <span class="form-hint">周长 > 此值时缩放 + Topaz 超分（默认 1400）</span>
+                            </div>
+                            <div class="form-row">
+                                <label for="cfg-topaz-exe">Topaz Gigapixel 路径</label>
+                                <input type="text" id="cfg-topaz-exe" data-field="topaz_exe_path"
+                                       placeholder="C:\APP\Topaz Gigapixel AI 8.4.2\gigapixel.exe" style="min-width: 300px;">
+                                <span class="form-hint">bbox 周长 > 1400 时用于超分回原始像素</span>
+                            </div>
+                        </div><!-- /LaMa 大图分块参数 -->
 
-    <fieldset>
-        <legend>导出命名</legend>
-        <div class="form-row">
-            <label for="export-prefix">导出文件夹前缀</label>
-            <input type="text" id="export-prefix" name="export_prefix" placeholder="如：汉化_">
-        </div>
-        <div class="form-row">
-            <label for="export-suffix">导出文件夹后缀</label>
-            <input type="text" id="export-suffix" name="export_suffix" placeholder="如： [klj机翻]">
-        </div>
-        <div class="form-row">
-            <button type="button" id="save-export-config-btn" class="primary-button">保存导出配置</button>
-            <span id="export-config-status" class="save-status"></span>
-        </div>
-        <div class="form-row help-text">
-            <small>默认导出到同级目录，命名为「前缀+原名+后缀」。</small>
-        </div>
-    </fieldset>
+                        <!-- V2.3.5：SD inpainting 参数分组 -->
+                        <div class="param-group" style="margin-top: 16px; padding-top: 12px; border-top: 1px dashed var(--color-border);">
+                            <h4 class="param-group-title" style="margin: 0 0 12px; font-size: 14px; color: var(--color-text-secondary);">SD 修复参数（仅 sd_inpainting 后端生效）</h4>
+                            <div class="form-row">
+                                <label for="cfg-sd-num-steps">LCM 推理步数</label>
+                                <input type="number" id="cfg-sd-num-steps" data-field="sd_num_steps"
+                                       step="1" min="2" max="20" value="6" style="min-width: 120px;">
+                                <span class="form-hint">LCM-LoRA 推荐 4-8 步（6 步平衡质量与速度，再多反而变糊）</span>
+                            </div>
+                            <div class="form-row">
+                                <label for="cfg-sd-guidance-scale">CFG 引导强度</label>
+                                <input type="number" id="cfg-sd-guidance-scale" data-field="sd_guidance_scale"
+                                       step="0.1" min="0.5" max="3.0" value="1.5" style="min-width: 120px;">
+                                <span class="form-hint">LCM 推荐 1.0-2.0（1.5 平衡，超过 2.0 可能崩坏）</span>
+                            </div>
+                            <div class="form-row form-row-wide">
+                                <label for="cfg-sd-prompt">修复提示词</label>
+                                <input type="text" id="cfg-sd-prompt" data-field="sd_prompt"
+                                       value="anime background, clean, no text, seamless texture" style="min-width: 400px;">
+                                <span class="form-hint">指导扩散模型生成背景方向（英文效果最佳）</span>
+                            </div>
+                            <div class="form-row form-row-wide">
+                                <label for="cfg-sd-negative-prompt">反向提示词</label>
+                                <input type="text" id="cfg-sd-negative-prompt" data-field="sd_negative_prompt"
+                                       value="text, watermark, signature, logo, blurry, low quality" style="min-width: 400px;">
+                                <span class="form-hint">排除不想要的元素（英文效果最佳）</span>
+                            </div>
+                            <div class="form-row">
+                                <label for="cfg-sd-denoise">SD denoise（0.1-2.0）</label>
+                                <input type="number" id="cfg-sd-denoise" data-field="sd_denoise"
+                                       step="0.05" min="0.1" max="2.0" value="0.8" style="min-width: 120px;">
+                                <span class="form-hint">重绘强度，默认 0.8；&gt;1.0 按完全重绘处理</span>
+                            </div>
+                            <!-- V2.3.8.6：SD 蒙版膨胀系数（推理蒙版与贴回蒙版统一使用） -->
+                            <div class="form-row">
+                                <label for="cfg-sd-mask-dilate-mode">SD 蒙版膨胀系数</label>
+                                <select id="cfg-sd-mask-dilate-mode" data-field="sd_mask_dilate_mode" style="min-width: 200px;">
+                                    <option value="ratio">按图片长边比例</option>
+                                    <option value="fixed">固定像素</option>
+                                </select>
+                                <span class="form-hint">蒙版同时用于 SD 推理与贴回，膨胀覆盖背景边缘给 SD 生成锚点，避免灰块</span>
+                            </div>
+                            <div class="form-row" id="row-sd-mask-dilate-ratio">
+                                <label for="cfg-sd-mask-dilate-ratio">膨胀比例（长边）</label>
+                                <input type="number" id="cfg-sd-mask-dilate-ratio" data-field="sd_mask_dilate_ratio"
+                                       step="0.001" min="0.001" max="0.2" value="0.015" style="min-width: 120px;">
+                                <span class="form-hint">按图片长边比例膨胀，默认 0.015（1920 长边 ≈ 27px）</span>
+                            </div>
+                            <div class="form-row" id="row-sd-mask-dilate-px">
+                                <label for="cfg-sd-mask-dilate-px">膨胀像素</label>
+                                <input type="number" id="cfg-sd-mask-dilate-px" data-field="sd_mask_dilate_px"
+                                       step="1" min="0" max="200" value="27" style="min-width: 120px;">
+                                <span class="form-hint">固定像素膨胀，仅在「固定像素」模式下生效（默认 27px）</span>
+                            </div>
+                            <!-- V2.3.9：SD 色块检测与重修复 -->
+                            <div class="form-row">
+                                <label for="cfg-sd-color-block-detect" style="display: inline-flex; align-items: center; gap: 6px;">
+                                    修复后色块检测重修复
+                                    <input type="checkbox" id="cfg-sd-color-block-detect" data-field="sd_color_block_detect" checked style="width: auto; margin: 0;">
+                                </label>
+                                <span class="form-hint" style="grid-column: 2 / -1;">检测修复区域是否出现纯色/慢渐变色块，有则用 9 组参数（CFG×denoise）重修复，通过即采用</span>
+                            </div>
+                            <div class="form-row">
+                                <label for="cfg-sd-color-block-grad-threshold">色块平滑度阈值</label>
+                                <input type="number" id="cfg-sd-color-block-grad-threshold" data-field="sd_color_block_grad_threshold"
+                                       step="1" min="1" max="50" value="10" style="min-width: 120px;">
+                                <span class="form-hint">区域灰度梯度低于此值视为平滑像素（默认 10）</span>
+                            </div>
+                            <div class="form-row">
+                                <label for="cfg-sd-color-block-area-ratio">平滑像素占比</label>
+                                <input type="number" id="cfg-sd-color-block-area-ratio" data-field="sd_color_block_area_ratio"
+                                       step="0.05" min="0.1" max="1.0" value="0.7" style="min-width: 120px;">
+                                <span class="form-hint">平滑像素占比 ≥ 此值判为色块（默认 0.7）</span>
+                            </div>
+                            <div class="form-row">
+                                <label for="cfg-sd-color-block-min-side">最小检测边长</label>
+                                <input type="number" id="cfg-sd-color-block-min-side" data-field="sd_color_block_min_side"
+                                       step="1" min="8" max="128" value="32" style="min-width: 120px;">
+                                <span class="form-hint">修复区域边长小于此值不检测（默认 32px）</span>
+                            </div>
+                        </div><!-- /SD 修复参数 -->
+                        <div class="test-result" id="font-test-result"></div>
+                    </fieldset>
+                </div>
 
-    <!-- V2.1.4：批量执行配置 -->
-    <fieldset>
-        <legend>批量执行</legend>
-        <div class="form-row">
-            <label for="task-max-workers">项目并发数</label>
-            <input type="number" id="task-max-workers" data-field="task_max_workers" min="1" max="3" step="1" value="1">
-        </div>
-        <div class="form-row help-text">
-            <small>阶段串行+项目并发模型：同一阶段内并发执行多个项目。默认 1（串行），可调 1-3。4070s 12GB 轻量配置支持 2-3 并发，调高会增加 VRAM 占用。<strong>修改后需重启 Web 服务生效。</strong></small>
-        </div>
-    </fieldset>
+            </div><!-- /preset-tabs 右列 -->
+
+        </div><!-- /settings-col 右列 -->
+    </div><!-- /settings-columns -->
 
     <div class="form-actions">
         <button type="button" class="primary-button" onclick="saveSettings()">保存</button>
@@ -712,10 +739,13 @@
  * Ollama 后端显示本地 URL 与模型；其他 API 后端显示 Key / Base URL / 模型。
  */
 function updateBackendConfigVisibility() {
-    const backend = document.getElementById('cfg-translator-backend').value;
-    const isOllama = backend === 'ollama';
-    document.getElementById('ollama-config').style.display = isOllama ? 'block' : 'none';
-    document.getElementById('api-config').style.display = isOllama ? 'none' : 'block';
+    const backend = document.getElementById('cfg-translator-backend');
+    if (!backend) return;
+    const isOllama = backend.value === 'ollama';
+    const ollamaConfig = document.getElementById('ollama-config');
+    const apiConfig = document.getElementById('api-config');
+    if (ollamaConfig) ollamaConfig.style.display = isOllama ? 'block' : 'none';
+    if (apiConfig) apiConfig.style.display = isOllama ? 'none' : 'block';
 }
 
 /**
@@ -787,8 +817,9 @@ function initBackendConfig() {
  * 仅 qwen3_vl_4b / qwen3_vl_8b 后端显示 VL 配置；vl_backend 控制子区域显隐。
  */
 function updateVlBackendConfigVisibility() {
-    const ocrBackend = document.getElementById('cfg-ocr-backend').value;
-    const isVlBackend = ocrBackend === 'qwen3_vl_4b' || ocrBackend === 'qwen3_vl_8b';
+    const ocrBackend = document.getElementById('cfg-ocr-backend');
+    if (!ocrBackend) return;
+    const isVlBackend = ocrBackend.value === 'qwen3_vl_4b' || ocrBackend.value === 'qwen3_vl_8b';
     const vlConfig = document.getElementById('vl-backend-config');
     if (!vlConfig) return;
     vlConfig.style.display = isVlBackend ? 'block' : 'none';
@@ -817,6 +848,7 @@ function updateSdMaskDilateVisibility() {
 
 /**
  * V2.3.0：测试 VL OCR 后端连通性。
+ * V2.3.11：测试成功时只显示「连接成功」，不再列出全部模型名（与翻译后端测试一致）。
  */
 async function testVlBackend() {
     const resultEl = document.getElementById('vl-backend-test-result');
@@ -841,10 +873,9 @@ async function testVlBackend() {
         });
         const data = await resp.json();
         if (data.ok) {
+            // V2.3.11：成功只显示「连接成功」，与翻译后端测试行为一致
             resultEl.className = 'test-result success';
-            resultEl.textContent = backend === 'ollama'
-                ? '连接成功，可用模型: ' + (data.models.join(', ') || '(无)')
-                : '连接成功';
+            resultEl.textContent = '连接成功';
         } else {
             resultEl.className = 'test-result error';
             resultEl.textContent = '连接失败: ' + (data.error || '未知错误');

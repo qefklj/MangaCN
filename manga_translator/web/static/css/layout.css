@@ -229,16 +229,83 @@
     margin: 0;
 }
 
+/* === V2.1.4：批量执行结果状态栏（持久化） === */
+/* 显示各阶段的聚合统计：成功数、回退数、失败数 */
+.batch-result-panel {
+    margin: 8px 0 12px;
+    padding: 12px 16px;
+    background: var(--color-bg);
+    border: 1px solid var(--color-border);
+    border-radius: 4px;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.06);
+}
+.batch-result-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 8px;
+}
+.batch-result-title {
+    font-weight: 600;
+    font-size: 13px;
+    color: var(--color-text);
+    flex: 1;
+}
+.batch-result-clear-btn,
+.batch-result-close-btn {
+    font-size: 12px;
+    padding: 2px 10px;
+}
+.batch-result-close-btn {
+    font-size: 16px;
+    line-height: 1;
+    padding: 2px 8px;
+}
+.batch-result-body {
+    font-size: 13px;
+    line-height: 1.8;
+    color: var(--color-text-secondary, #555);
+}
+.batch-result-line {
+    font-family: monospace;
+    white-space: pre-wrap;
+    word-break: break-all;
+}
+
 /* === 设置页表单 === */
+/* V2.3.11：改用 flex 两列布局（左列固定板块 + 翻页，右列 OCR/翻译/嵌字 翻页） */
 .settings-form {
-    max-width: 700px;
+    max-width: 1800px;
     margin: 16px 0;
+}
+
+/* V2.3.11：两列 flex 容器 */
+.settings-columns {
+    display: flex;
+    gap: 20px;
+    align-items: flex-start;
+}
+
+.settings-col {
+    flex: 1;
+    min-width: 0;
+}
+
+/* V2.3.11：窄屏回退单列 */
+@media (max-width: 1400px) {
+    .settings-columns {
+        flex-direction: column;
+    }
+    .settings-form {
+        max-width: 960px;
+    }
 }
 .settings-form fieldset {
     border: 1px solid var(--color-border);
     border-radius: 4px;
-    margin-bottom: 16px;
+    margin: 0 0 20px;
     padding: 16px;
+    min-width: 0;
 }
 .settings-form legend {
     font-weight: 600;
@@ -251,6 +318,13 @@
     gap: 8px;
     align-items: center;
     margin-bottom: 12px;
+}
+/* V2.0：宽选项行，select 占满剩余空间（去掉末尾 auto 列） */
+.form-row.form-row-wide {
+    grid-template-columns: 180px 1fr;
+}
+.form-row.form-row-wide select {
+    width: 100%;
 }
 .form-row label {
     font-weight: 500;
@@ -272,6 +346,33 @@
     gap: 8px;
     justify-content: flex-end;
 }
+
+/* V2.0.8：设置页标题行 + 顶部保存/重置按钮 */
+.settings-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    margin: 16px 0;
+    flex-wrap: wrap;
+}
+.settings-header h1 { margin: 0; }
+.settings-actions {
+    display: flex;
+    gap: 8px;
+    flex-shrink: 0;
+}
+
+/* V2.0.8：表单提示文字单行截断，悬停 title 显示完整内容
+   （让 select/number 拿到更多空间，选项内容完整可见；完整文字由 JS 注入 title） */
+.settings-form .form-hint {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 240px;
+    font-size: 12px;
+    color: var(--color-text-muted);
+}
 .test-result {
     margin: 8px 0 12px 188px;
     padding: 6px 10px;
@@ -281,6 +382,47 @@
 }
 .test-result.success { background: #e8f5e9; color: #2e7d32; border: 1px solid #a5d6a7; }
 .test-result.error { background: #ffebee; color: #c62828; border: 1px solid #ef9a9a; }
+
+/* V2.3.11：预设选项卡（翻页式切换） */
+.preset-tabs {
+    margin-bottom: 20px;
+}
+.preset-tab-bar {
+    display: flex;
+    gap: 0;
+    border-bottom: 2px solid var(--color-border);
+    margin-bottom: 16px;
+}
+.preset-tab {
+    padding: 8px 16px;
+    border: none;
+    background: none;
+    cursor: pointer;
+    font-size: 14px;
+    font-weight: 500;
+    color: var(--color-text-muted);
+    border-bottom: 2px solid transparent;
+    margin-bottom: -2px;
+    transition: color 0.2s, border-color 0.2s;
+}
+.preset-tab:hover {
+    color: var(--color-primary);
+}
+.preset-tab.active {
+    color: var(--color-primary);
+    border-bottom-color: var(--color-primary);
+}
+.preset-panel {
+    display: none;
+}
+.preset-panel.active {
+    display: block;
+}
+.preset-actions {
+    margin-top: 12px;
+    display: flex;
+    gap: 8px;
+}
 
 /* === Stepper 阶段指示器 === */
 .stepper {
@@ -856,6 +998,16 @@
     font-size: 13px;
 }
 
+/* V2.1.8：页码跳转输入框 */
+.review-thumbnails-toolbar .page-jump-input {
+    width: 60px;
+    padding: 4px 6px;
+    border: 1px solid #ccc;
+    border-radius: 3px;
+    font-size: 13px;
+    margin-left: 8px;
+}
+
 .review-thumbnails-toolbar #review-page-info {
     margin-left: auto;
     color: #666;
@@ -1179,6 +1331,61 @@
 
 .context-menu-item:hover {
     background: var(--color-bg-hover);
+}
+
+/* V2.1.10：颜色显示弹窗 */
+.color-popup {
+    position: fixed;
+    z-index: 1700;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    background: var(--color-bg);
+    border: 1px solid var(--color-border);
+    border-radius: 8px;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2);
+    padding: 16px;
+}
+.color-popup-content {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+}
+.color-popup-swatch {
+    width: 200px;
+    height: 200px;
+    border-radius: 4px;
+    border: 1px solid var(--color-border);
+}
+.color-popup-info {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    font-size: 14px;
+}
+.color-popup-hex {
+    font-family: monospace;
+    font-size: 18px;
+    font-weight: bold;
+}
+.color-popup-rgb {
+    font-family: monospace;
+    font-size: 14px;
+    color: var(--color-text-secondary);
+}
+.color-popup-close {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    border: none;
+    background: none;
+    font-size: 20px;
+    cursor: pointer;
+    color: var(--color-text-secondary);
+    line-height: 1;
+}
+.color-popup-close:hover {
+    color: var(--color-text);
 }
 
 /* === 响应式：移动端缩小缩进，让深目录树仍可读 === */

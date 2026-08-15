@@ -27,6 +27,32 @@ pytest.importorskip("playwright")
 from playwright.sync_api import expect  # noqa: E402
 
 
+def _chromium_launchable() -> bool:
+    """探测 Chromium 是否可启动（浏览器二进制存在且临时目录可写）。
+
+    V2.5.0：仅安装 playwright Python 包不足以运行 E2E——还需 chromium 二进制
+    与可写的临时目录。某些受限环境（如只读挂载的 Windows 临时目录）下
+    ``BrowserType.launch`` 会抛 EROFS，导致整个模块 ERROR。此处探测失败时
+    将整模块标记 skip，保持纯 Python 测试套件稳定通过。
+    """
+    try:
+        from playwright.sync_api import Error as PlaywrightError
+        from playwright.sync_api import sync_playwright
+
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            browser.close()
+        return True
+    except (PlaywrightError, OSError):
+        return False
+
+
+pytestmark = pytest.mark.skipif(
+    not _chromium_launchable(),
+    reason="Playwright Chromium 不可用（未安装浏览器二进制或临时目录不可写）",
+)
+
+
 # ---- live_server fixture ----
 
 
@@ -90,7 +116,7 @@ def _install_extract_mocks(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch 在类级别打补丁，同进程的 uvicorn 线程同样生效。
     """
     from manga_translator.core.detector import Detector, TextRegion
-    from manga_translator.core.ocr import OCR
+    from manga_translator.core.manga_ocr import OCR
     from manga_translator.models.text_block import ORIENTATION_HORIZONTAL
 
     monkeypatch.setattr(
@@ -100,7 +126,7 @@ def _install_extract_mocks(monkeypatch: pytest.MonkeyPatch) -> None:
             TextRegion(bbox=(80, 100, 220, 140), orientation=ORIENTATION_HORIZONTAL)
         ],
     )
-    monkeypatch.setattr(OCR, "recognize", lambda self, img: "こんにちは")
+    monkeypatch.setattr(OCR, "recognize", lambda self, img, mask=None, dilate=0: "こんにちは")
 
 
 def _start_extract_and_wait_review_layout(page, live_server: str) -> None:

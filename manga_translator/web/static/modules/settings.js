@@ -6,7 +6,7 @@
 import { state, STATUS_CN, STAGE_SWITCHES_KEY, PROJECT_STAGES, showToast, formatError, setSaveStatus } from './utils.js';
 // polling.js 的 refreshProject / patchBlock 由 polling.js 提供
 import { refreshProject, patchBlock } from './polling.js';
-// modals.js 的 closeBboxModal / reembedImage 由 modals.js 提供
+// V1.19.0：closeBboxModal 为空操作（bbox-modal 已删除）；reembedImage 由 modals.js 提供
 import { closeBboxModal, reembedImage } from './modals.js';
 
 // 加载全局配置
@@ -27,13 +27,25 @@ export async function loadSettings() {
                 // V1.17.10：checkbox 用 checked 属性，值为布尔
                 el.checked = !!value;
             } else if (el.tagName === 'SELECT') {
-                el.value = value || '';
+                // V1.19.3：用 ?? 替代 ||，避免合法的空字符串被误判
+                el.value = value ?? '';
             } else if (el.type === 'number') {
-                el.value = value || '';
+                // V1.19.3：用 ?? 替代 ||，避免合法的 0 被当作 falsy 清空
+                // （grid_fill_period / fill_expand_ratio 等 min=0 字段填 0 后重进设置会被清空）
+                el.value = value ?? '';
             } else {
-                el.value = value || '';
+                // V1.19.3：用 ?? 替代 ||，避免合法的空字符串被误判
+                el.value = value ?? '';
             }
         });
+        // V2.3.0：回填值后刷新 VL 后端配置区显隐（函数定义在 settings.html 内联脚本中）
+        if (window.updateVlBackendConfigVisibility) {
+            window.updateVlBackendConfigVisibility();
+        }
+        // V2.3.8.6：回填值后刷新 SD 蒙版膨胀系数模式显隐
+        if (window.updateSdMaskDilateVisibility) {
+            window.updateSdMaskDilateVisibility();
+        }
     } catch (err) {
         console.error('加载配置失败:', err);
         showToast('加载配置失败', 'error');
@@ -49,15 +61,44 @@ export async function saveSettings() {
             // V1.17.10：checkbox 直接取 checked 布尔值
             value = el.checked;
         } else if (el.type === 'number') {
-            // V1.17.8：step 含小数点的是浮点字段（如 inpainter_expand_ratio），
-            // 用 parseFloat 避免 parseInt 把 0.03 截成 0
+            // V1.17.8：step 含小数点的是浮点字段（如 fill_expand_ratio），
+            // 用 parseFloat 避免 parseInt 把 0.05 截成 0
+            // V1.19.3：用显式空字符串判断替代 truthiness 检查，
+            // 避免 "0" 被当作 falsy 存为 null（grid_fill_period=0 等场景）
             const isFloat = el.step && el.step.includes('.');
-            value = value ? (isFloat ? parseFloat(value) : parseInt(value, 10)) : null;
-        } else if (value === '' && (field === 'orientation_override' || field === 'font_path' || field === 'models_dir')) {
+            value = value === '' ? null : (isFloat ? parseFloat(value) : parseInt(value, 10));
+        } else if (value === '' && (field === 'orientation_override' || field === 'font_path' || field === 'models_dir' || field === 'optimizer_tools_dir')) {
             value = null;
         }
         payload[field] = value;
     });
+    // V1.19.2：摘要预算参数前端软校验，超限弹 alert 阻止提交
+    // 后端 update_config 也会校验，前端校验提供更快的反馈
+    const ratio = payload.summary_budget_ratio;
+    const sbMin = payload.summary_budget_min;
+    const sbMax = payload.summary_budget_max;
+    if (ratio != null && (ratio < 0.01 || ratio > 0.20)) {
+        alert('摘要预算比例必须在 [0.01, 0.20] 之间');
+        return;
+    }
+    if (sbMin != null && (sbMin < 100 || sbMin > 2000)) {
+        alert('摘要预算下限必须在 [100, 2000] 之间');
+        return;
+    }
+    if (sbMax != null && (sbMax < 200 || sbMax > 4000)) {
+        alert('摘要预算上限必须在 [200, 4000] 之间');
+        return;
+    }
+    if (sbMin != null && sbMax != null && sbMin > sbMax) {
+        alert('摘要预算下限不能大于上限');
+        return;
+    }
+    // V1.19.2：分块策略前端软校验
+    const strategy = payload.chunk_strategy;
+    if (strategy != null && strategy !== 'by_image' && strategy !== 'by_block') {
+        alert('分块策略必须是 "按图切分" 或 "按块切分"');
+        return;
+    }
     try {
         const resp = await fetch('/api/config', {
             method: 'PATCH',
@@ -94,16 +135,9 @@ export async function testOllama() {
         });
         const data = await resp.json();
         if (data.ok) {
+            // V2.3.11：成功只显示「连接成功」，与翻译后端测试行为一致
             result.className = 'test-result success';
-            result.textContent = `连接成功，可用模型: ${data.models.join(', ') || '(无)'}`;
-            // 填充模型下拉提示
-            const datalist = document.getElementById('ollama-models');
-            datalist.innerHTML = '';
-            data.models.forEach(m => {
-                const opt = document.createElement('option');
-                opt.value = m;
-                datalist.appendChild(opt);
-            });
+            result.textContent = '连接成功';
         } else {
             result.className = 'test-result error';
             result.textContent = '连接失败: ' + (data.error || '未知错误');
@@ -551,6 +585,68 @@ export function setReferenceProjectPanelDisabled(disabled) {
     if (clearBtn) clearBtn.disabled = disabled;
 }
 
+// ====================================================================
+// === V2.1.0：LLM / VL 预设选项卡切换与重置 ===
+// ====================================================================
+
+/**
+ * 初始化 LLM / VL 预设选项卡切换。
+ * 绑定 .preset-tab 按钮的 click 事件，切换 .preset-panel 的显示。
+ */
+export function initPresetTabs() {
+    // V2.3.11：支持多个 tab-bar（左列 LLM/VL/图像优化 + 右列 OCR/翻译/嵌字）
+    document.querySelectorAll('.preset-tab-bar').forEach(tabBar => {
+        const container = tabBar.closest('.preset-tabs');
+        if (!container) return;
+        tabBar.addEventListener('click', (e) => {
+            const btn = e.target.closest('.preset-tab');
+            if (!btn) return;
+            const tab = btn.dataset.tab;
+            if (!tab) return;
+
+            // 切换 tab 按钮 active 状态（仅当前 tab-bar 内）
+            tabBar.querySelectorAll('.preset-tab').forEach(t => t.classList.remove('active'));
+            btn.classList.add('active');
+
+            // 切换面板显示（仅当前 .preset-tabs 容器内）
+            container.querySelectorAll('.preset-panel').forEach(p => p.classList.remove('active'));
+            const panel = container.querySelector(`#preset-${tab}`);
+            if (panel) panel.classList.add('active');
+        });
+    });
+}
+
+/**
+ * 重置 LLM 或 VL 预设为出厂默认值。
+ * 从 /api/config/defaults 获取默认值，仅填充当前面板内的 [data-field] 元素。
+ * 不触发保存，用户需手动点击「保存」按钮。
+ */
+export async function resetPresetDefaults(type) {
+    const panel = document.getElementById(`preset-${type}`);
+    if (!panel) return;
+    try {
+        const resp = await fetch('/api/config/defaults');
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const defaults = await resp.json();
+        panel.querySelectorAll('[data-field]').forEach(el => {
+            const field = el.dataset.field;
+            const value = defaults[field];
+            if (value === undefined) return;
+            if (el.type === 'checkbox') {
+                el.checked = !!value;
+            } else if (el.type === 'number') {
+                el.value = value ?? '';
+            } else {
+                el.value = value ?? '';
+            }
+        });
+        showToast(`${type === 'llm' ? 'LLM' : 'VL'} 预设已重置为默认值`, 'success');
+    } catch (err) {
+        console.error('重置预设失败:', err);
+        showToast('重置预设失败: ' + err.message, 'error');
+    }
+}
+
 // 绑定「重新提取此图」与「重新提取所有」按钮
 export function bindReextractButtons() {
     const singleBtn = document.getElementById('reextract-current-image-btn');
@@ -633,71 +729,66 @@ export function bindReextractButtons() {
 }
 
 // ====================================================================
-// === V1.1 Task 24：设置页导出命名配置表单 ===
+// === V2.3.11：配置导出/导入（备份与恢复） ===
 // ====================================================================
 
-export async function initExportConfigForm() {
-    const prefixInput = document.getElementById('export-prefix');
-    const suffixInput = document.getElementById('export-suffix');
-    const saveBtn = document.getElementById('save-export-config-btn');
-    const statusEl = document.getElementById('export-config-status');
-
-    // 非设置页：元素不存在，直接跳过
-    if (!prefixInput || !saveBtn || !statusEl) return;
-
-    // 加载当前配置并回填
+/**
+ * 导出当前配置为 JSON 文件并下载。
+ * 文件名格式：manga-translator-config-YYYY-MM-DD-HH-MM-SS.json
+ */
+export async function exportConfig() {
     try {
-        const resp = await fetch('/api/config/export');
-        if (resp.ok) {
-            const cfg = await resp.json();
-            prefixInput.value = cfg.prefix || '';
-            suffixInput.value = cfg.suffix || '';
-        }
+        const resp = await fetch('/api/config');
+        if (!resp.ok) throw new Error('加载配置失败');
+        const cfg = await resp.json();
+        const json = JSON.stringify(cfg, null, 2);
+        const timestamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+        const filename = `manga-translator-config-${timestamp}.json`;
+        const blob = new Blob([json], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        showToast('配置已导出', 'success');
     } catch (err) {
-        // 网络错误不阻塞表单初始化，用户仍可填写后保存
-        console.error('加载导出配置失败', err);
+        showToast('导出配置失败: ' + err.message, 'error');
     }
+}
 
-    // 保存按钮点击：PUT 新值，根据响应更新状态指示器
-    saveBtn.addEventListener('click', async () => {
-        const payload = {
-            prefix: prefixInput.value,
-            suffix: suffixInput.value,
-        };
-        saveBtn.disabled = true;
-        statusEl.textContent = '保存中...';
-        statusEl.className = 'save-status save-status-saving';
+/**
+ * 导入 JSON 配置文件并应用到后端。
+ * 通过文件选择框读取 JSON，PATCH 到 /api/config 后刷新页面表单。
+ */
+export async function importConfig() {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.json';
+    input.addEventListener('change', async (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
         try {
-            const resp = await fetch('/api/config/export', {
-                method: 'PUT',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify(payload),
+            const text = await file.text();
+            const cfg = JSON.parse(text);
+            const resp = await fetch('/api/config', {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(cfg)
             });
-            if (resp.ok) {
-                // 用后端返回值回填，确保持久化后的真实值显示给用户
-                const cfg = await resp.json();
-                prefixInput.value = cfg.prefix || '';
-                suffixInput.value = cfg.suffix || '';
-                statusEl.textContent = '已保存';
-                statusEl.className = 'save-status save-status-saved';
-                showToast('导出配置已保存', 'success');
-                setTimeout(() => {
-                    statusEl.textContent = '';
-                    statusEl.className = 'save-status';
-                }, 2000);
-            } else {
-                const d = await resp.json();
-                statusEl.textContent = '保存失败: ' + formatError(d.detail);
-                statusEl.className = 'save-status save-status-error';
-                showToast('保存失败: ' + formatError(d.detail), 'error');
+            if (!resp.ok) {
+                const errData = await resp.json();
+                showToast('导入失败: ' + (errData.detail || resp.status), 'error');
+                return;
             }
+            showToast('配置已导入', 'success');
+            // 刷新表单以反映导入的值
+            loadSettings();
         } catch (err) {
-            // fetch 抛错（网络中断等）：显示失败状态
-            statusEl.textContent = '保存失败';
-            statusEl.className = 'save-status save-status-error';
-            showToast('保存失败', 'error');
-        } finally {
-            saveBtn.disabled = false;
+            showToast('导入配置失败: ' + err.message, 'error');
         }
     });
+    input.click();
 }

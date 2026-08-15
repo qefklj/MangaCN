@@ -17,7 +17,7 @@ export const state = {
     lastPollTaskStatus: null,       // V1.16.6：记录上次轮询的 task_status
     currentStage: null,             // V1.17.7：当前 project.stage，用于判断 force_rerun
     _pauseBeepAudioCtx: null,       // V1.16.8：暂停提示音 AudioContext
-    bboxEditor: null,               // bbox 编辑器实例
+    // V1.19.0：BboxEditor 已删除
     ocrReview: null,                // OCR 校对实例
     compareSlider: null,            // 嵌字前后对比滑块
     dbCurrentPath: null,            // 目录浏览器当前路径
@@ -89,6 +89,7 @@ export const STAGE_LABELS = {
     '': '未处理',
     'extracted': '已提取',
     'translated': '已翻译',
+    'corrected': '已校正',  // V2.1.9：AI 校正完成
     'awaiting_review': '待校对',
     'approved': '已校对',
     'embedded': '已嵌字',
@@ -106,13 +107,15 @@ export const STAGE_LABELS = {
 export const PT_COLLAPSED_KEY = 'pt_collapsed';
 
 // V1.17.5: 合并 embed+export 为单一阶段，批量阶段由 4 项减为 3 项
-export const BATCH_STAGES = ['extract', 'translate', 'embed'];
+// V2.1.9: 增加 correct 阶段（翻译后、嵌字前）
+export const BATCH_STAGES = ['extract', 'translate', 'correct', 'embed'];
 
 // localStorage key：批量阶段勾选状态（首页 3 个 .batch-stage-checkbox 的 enabled）
 export const BATCH_STAGE_SWITCHES_KEY = 'batchStageSwitches';
 
 // V1.17.5: 合并 embed+export 为单一阶段，流水线阶段由 4 项减为 3 项
-export const PROJECT_STAGES = ['extract', 'translate', 'embed'];
+// V2.1.9: 增加 correct 阶段（翻译后、嵌字前）
+export const PROJECT_STAGES = ['extract', 'translate', 'correct', 'embed'];
 
 // localStorage key：阶段开关状态（全局，不按项目区分）
 export const STAGE_SWITCHES_KEY = 'stageSwitches';

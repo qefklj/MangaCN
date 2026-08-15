@@ -48,8 +48,8 @@ def test_stepper_pending_class_for_unextracted_project(client):
     resp = client.get("/projects/ch1")
     assert resp.status_code == 200
     html = resp.text
-    # 4 个 step 都含 'step pending' 类（顺序：extract/translate/review/embed）
-    assert html.count('class="step pending"') == 4
+    # 5 个 step 都含 'step pending' 类（顺序：extract/translate/correct/review/embed）
+    assert html.count('class="step pending"') == 5
 
 
 def test_modal_containers_support_backdrop_click(client):
@@ -64,11 +64,10 @@ def test_modal_containers_support_backdrop_click(client):
     assert resp_index.status_code == 200
     assert 'id="directory-browser-modal"' in resp_index.text
 
-    # 项目详情页含 bbox-modal / compare-modal / ocr-review-modal
+    # 项目详情页含 compare-modal / ocr-review-modal
     resp_project = client.get("/projects/ch1")
     assert resp_project.status_code == 200
     project_html = resp_project.text
-    assert 'id="bbox-modal"' in project_html
     assert 'id="compare-modal"' in project_html
     assert 'id="ocr-review-modal"' in project_html
 
@@ -76,7 +75,6 @@ def test_modal_containers_support_backdrop_click(client):
     utils_js = (_MODULES_DIR / "utils.js").read_text(encoding="utf-8")
     assert "function bindModalBackdropClick(modalId, closeFn)" in utils_js
     app_js = (_STATIC_DIR / "app.js").read_text(encoding="utf-8")
-    assert "bindModalBackdropClick('bbox-modal', closeBboxModal)" in app_js
     assert "bindModalBackdropClick('compare-modal', closeCompareModal)" in app_js
     assert "bindModalBackdropClick('ocr-review-modal', closeOcrReview)" in app_js
     assert "bindModalBackdropClick('directory-browser-modal', closeDirectoryBrowser)" in app_js
@@ -158,8 +156,8 @@ def test_review_layout_render_method_exists(client):
     # 定位 class ReviewLayout 起始位置
     class_start = app_js.find('class ReviewLayout')
     assert class_start != -1, 'class ReviewLayout 定义缺失'
-    # 截取 class body 前 2000 字符，覆盖 constructor（含 Task 8/9 状态变量）+ render 方法定义
-    class_block = app_js[class_start:class_start + 2000]
+    # 截取 class body 前 3000 字符，覆盖 constructor（含 Task 8/9 状态变量 + V1.19.0 resize 状态）+ render 方法定义
+    class_block = app_js[class_start:class_start + 3000]
     assert 'render()' in class_block, (
         'ReviewLayout 类内未找到 render() 方法定义'
     )
@@ -306,7 +304,7 @@ def test_create_block_modal_uses_inline_display_none(client, test_root):
 
     根因：modals.css 中 #create-block-modal { display: flex } CSS 优先级高于
     HTML hidden 属性的 UA 默认 display:none，导致 modal 始终显示且关不掉。
-    修复：改用内联 style="display:none;"，与 bbox-modal/compare-modal/ocr-review-modal 一致。
+    修复：改用内联 style="display:none;"，与 compare-modal/ocr-review-modal 一致。
 
     #create-block-modal 在 project.html 的 {% if project %} 块内，未提取项目不会渲染，
     故此处先 save_project 让项目存在再请求详情页，模拟「进入已提取 OCR 的项目」场景。

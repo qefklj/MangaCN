@@ -17,11 +17,40 @@
 .badge-embedded { background-color: #4caf50; }
 .badge-failed { background-color: #f44336; }
 .badge-reviewed { background-color: #8bc34a; }
+.badge-warn { background-color: #ffc107; color: #856404; }
 
 /* 新增阶段徽章 */
 .badge-awaiting_extract_review { background: #ff9800; color: #fff; }
 .badge-awaiting_embed_review { background: #ff9800; color: #fff; }
 .badge-cancelled { background: #9e9e9e; color: #fff; }
+
+/* V2.1.9：AI 校正标记徽章 */
+.badge-review-flag { background: #e91e63; color: #fff; font-size: 10px; margin-left: 4px; }
+
+/* V2.0.4.3：OCR 回退标记（VL/PaddleOCR 空识别回退 manga-ocr） */
+.fallback-badge {
+    display: inline-block;
+    padding: 1px 6px;
+    margin-left: 4px;
+    font-size: 11px;
+    font-weight: 600;
+    color: #856404;
+    background-color: #ffc107;
+    border-radius: 3px;
+    vertical-align: middle;
+}
+
+/* V2.0.4.9：OCR 回退横幅（文字块上方黄色背景提示） */
+.review-block-fallback-banner {
+    background-color: #ffc107;
+    color: #856404;
+    padding: 4px 8px;
+    font-size: 12px;
+    font-weight: 600;
+    border-radius: 4px;
+    margin-bottom: 4px;
+    text-align: center;
+}
 
 /* 进度条 */
 .progress-bar {
@@ -336,4 +365,74 @@
     color: #e65100;
     font-size: 12px;
     line-height: 1.6;
+}
+
+/* V2.0.7：阶段统计状态框 */
+.stage-stats-panel {
+    margin: 12px 0;
+    padding: 12px 16px;
+    background: #f5f7fa;
+    border: 1px solid #e4e7ed;
+    border-radius: 6px;
+}
+.stage-stats-panel h3 {
+    margin: 0 0 8px 0;
+    font-size: 14px;
+    color: #606266;
+}
+.stage-stats-line {
+    margin: 4px 0;
+    font-size: 13px;
+    color: #303133;
+    line-height: 1.6;
+}
+
+/* V2.1.0：LLM / VL 预设选项卡 */
+.preset-tabs {
+    margin: 20px 0;
+    border: 1px solid var(--color-border);
+    border-radius: 8px;
+    overflow: hidden;
+}
+.preset-tab-bar {
+    display: flex;
+    background: #f5f5f5;
+    border-bottom: 1px solid var(--color-border);
+}
+.preset-tab {
+    flex: 1;
+    padding: 10px 16px;
+    border: none;
+    background: transparent;
+    cursor: pointer;
+    font-size: 14px;
+    font-weight: 500;
+    color: #666;
+    transition: background 0.2s, color 0.2s;
+    border-bottom: 2px solid transparent;
+}
+.preset-tab:hover {
+    background: #e8e8e8;
+    color: #333;
+}
+.preset-tab.active {
+    background: #fff;
+    color: var(--color-primary, #1976d2);
+    border-bottom-color: var(--color-primary, #1976d2);
+    font-weight: 600;
+}
+.preset-panel {
+    display: none;
+    padding: 16px;
+}
+.preset-panel.active {
+    display: block;
+}
+.preset-actions {
+    margin-top: 16px;
+    padding-top: 12px;
+    border-top: 1px dashed var(--color-border);
+    display: flex;
+    gap: 8px;
+    justify-content: flex-end;
 }

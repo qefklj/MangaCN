@@ -129,6 +129,7 @@ def project_detail(leaf: str, request: Request, leaf_path: Path = Depends(valida
             "translation": b.translation or "",
             "status": b.status,
             "orientation": b.orientation,
+            "review_flag": b.review_flag,
         } for b in img.blocks]
         images_data.append({
             "path": img.path,

@@ -10,6 +10,8 @@
 - 路径规范化使用 Path.resolve()，对不存在/非目录/无权限分别返回 404/400/403，
   让前端能据状态码给用户清晰提示。
 - 隐藏文件（. 开头）跳过，避免 .git/.venv 等干扰目录选择器。
+- V2.0.1：Windows 开发 + WSL 运行模式下，前端传入的 Windows 路径（e:\\... 或 E:\\...）
+  需自动转换为 WSL 路径（/mnt/e/...），否则 WSL 后端 Path() 解析失败。
 """
 from __future__ import annotations
 
@@ -20,6 +22,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Query
 
 from ..schemas import FsEntry, FsListResponse, FsRootsResponse
+from ._shared import _normalize_path_for_wsl
 
 router = APIRouter(prefix="/api/fs", tags=["fs"])
 
@@ -54,8 +57,11 @@ def list_dir(path: str = Query(..., description="要列出的目录绝对路径"
     - 子项排序：目录在前 + 名称升序
     - 跳过 . 开头的隐藏文件/目录
     - parent 为 path 的父目录（path 为根时为 None）
+    - V2.0.1：自动把 Windows 路径转为 WSL 路径（/mnt/<drive>/...）
     """
-    target = Path(path).resolve()
+    # V2.0.1：Windows 路径自动转 WSL 路径
+    normalized = _normalize_path_for_wsl(path)
+    target = Path(normalized).resolve()
     if not target.exists():
         raise HTTPException(status_code=404, detail="目录不存在")
     if not target.is_dir():

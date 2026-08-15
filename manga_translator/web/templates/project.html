@@ -9,11 +9,19 @@
     <div class="step-line"></div>
     <div class="step pending" data-step="translate">2. 翻译</div>
     <div class="step-line"></div>
+    <div class="step pending" data-step="correct">2.5 AI 校正</div>
+    <div class="step-line"></div>
     <div class="step pending" data-step="review">3. 校对</div>
     <div class="step-line"></div>
     <div class="step pending" data-step="embed">4. 嵌字</div>
 </div>
 <p>状态: <span class="badge badge-{{ (project.stage if project else '') or 'untouched' }}" id="stage-badge">{{ (project.stage if project else '') or '未处理' }}</span></p>
+
+<!-- V2.0.7：流水线阶段统计状态框 -->
+<div id="stage-stats-panel" class="stage-stats-panel" style="display:none;">
+    <h3>阶段运行结果</h3>
+    <div id="stage-stats-content"></div>
+</div>
 
 <!-- V1.1 Task 20：流水线阶段开关面板 -->
 <div class="stage-switches-panel">
@@ -25,6 +33,11 @@
     <div class="stage-switch-row" data-stage="translate">
         <label><input type="checkbox" data-field="enabled" checked> 翻译</label>
         <label><input type="checkbox" data-field="pause_after"> 翻译后暂停校对</label>
+    </div>
+    <!-- V2.1.9: AI 校正阶段（翻译后、嵌字前） -->
+    <div class="stage-switch-row" data-stage="correct">
+        <label><input type="checkbox" data-field="enabled" checked> 自动校正（去除空行、标记可疑内容）</label>
+        <label><input type="checkbox" data-field="pause_after"> 校正后暂停</label>
     </div>
     <!-- V1.17.5: 合并 embed+export 为单一阶段 -->
     <div class="stage-switch-row" data-stage="embed">
@@ -61,6 +74,10 @@
     <button id="refresh-btn" class="ghost-button">刷新</button>
     <button id="open-folder-btn" class="ghost-button" data-leaf="{{ leaf }}">打开项目目录</button>
     <button id="delete-project-btn" class="danger-button" data-leaf="{{ leaf }}">删除记录</button>
+    <!-- V2.4.2：问题块重做按钮移至与「开始/刷新」同一行 -->
+    <span class="action-separator"></span>
+    <button id="rework-extract-btn" type="button" class="ghost-button">问题块重新提取</button>
+    <button id="rework-retranslate-btn" type="button" class="ghost-button">问题块重新翻译</button>
 </div>
 
 {% if errors %}
@@ -86,6 +103,8 @@
             <span id="review-page-info">第 1 / 1 页</span>
             <button id="review-prev-page" type="button">上一页</button>
             <button id="review-next-page" type="button">下一页</button>
+            <input type="number" id="review-page-jump" min="1" placeholder="页码" class="page-jump-input">
+            <button id="review-jump-page" type="button">跳转</button>
         </div>
         <div id="review-thumbnails">
             <!-- 由 JS 渲染缩略图列表 -->
@@ -107,7 +126,10 @@
                     <div class="review-sidebar-actions">
                         <button id="batch-reocr-btn" type="button" class="ghost-button batch-action-btn">全部重新 OCR</button>
                         <button id="batch-retranslate-btn" type="button" class="ghost-button batch-action-btn">全部重新翻译</button>
+                        <button id="rewrite-summary-btn" type="button" class="ghost-button batch-action-btn">重写摘要</button>
+                        <button id="save-all-blocks-btn" type="button" class="ghost-button batch-action-btn">保存</button>
                     </div>
+                    <!-- 问题块重做按钮已移至顶部 action-area（V2.4.2） -->
                 </div>
                 <p class="review-sidebar-tip">提示：在左侧大图右键可新建文字块</p>
             </div>
@@ -142,6 +164,24 @@
     <div class="context-menu-item" id="context-menu-create-block">新建文字块</div>
 </div>
 
+<!-- V2.1.10：块操作右键菜单 -->
+<div id="review-block-context-menu" class="context-menu" style="display:none;">
+    <div class="context-menu-item" id="context-menu-show-color">显示提取字体颜色</div>
+    <div class="context-menu-item" id="context-menu-filter-color">过滤所有该字体颜色的文本框</div>
+</div>
+
+<!-- V2.1.10：颜色显示弹窗 -->
+<div id="color-display-popup" class="color-popup" style="display:none;">
+    <div class="color-popup-content">
+        <div class="color-popup-swatch" id="color-popup-swatch"></div>
+        <div class="color-popup-info">
+            <div class="color-popup-hex" id="color-popup-hex"></div>
+            <div class="color-popup-rgb" id="color-popup-rgb"></div>
+        </div>
+        <button class="color-popup-close" id="color-popup-close">&times;</button>
+    </div>
+</div>
+
 <!-- 缩略图条带单行模板（JS 克隆后填充 data-img-path / img.src / 名称 / 块数） -->
 <template id="review-thumb-template">
     <div class="review-thumb" data-img-path="" data-page-idx="">
@@ -154,9 +194,11 @@
 <!-- 右侧块表单行模板（JS 克隆后填充 block-id / OCR / 译文 / 状态） -->
 <template id="review-block-row-template">
     <div class="review-block-row" data-block-id="">
+        <div class="review-block-fallback-banner" style="display:none;">退回至manga ocr识别</div>
         <div class="review-block-row-header">
             <span class="review-block-id"></span>
             <span class="review-block-status badge"></span>
+            <span class="review-block-flag badge badge-review-flag" style="display:none"></span>
             <button class="block-action-btn reocr-block-btn" type="button" title="对该块重新执行 OCR">OCR</button>
             <button class="block-action-btn retranslate-block-btn" type="button" title="对该块重新执行翻译">翻译</button>
             <button class="delete-block-btn" type="button" title="删除该块">删除</button>
@@ -190,31 +232,10 @@
 <div id="logs-modal" class="modal-overlay" style="display:none;">
     <div id="logs-modal-content" class="modal-content">
         <div class="logs-modal-toolbar">
-            <span class="logs-modal-title">运行日志（最近 200 行）</span>
+            <span class="logs-modal-title">运行日志（实时）</span>
             <button id="logs-modal-close" type="button" class="ghost-button">关闭</button>
         </div>
         <pre id="logs-content"></pre>
-    </div>
-</div>
-
-<div id="bbox-modal" style="display:none;">
-    <div id="bbox-modal-content">
-        <div id="bbox-editor-toolbar">
-            <span id="bbox-editor-label">调整文字区域</span>
-            <button id="bbox-editor-close" onclick="closeBboxModal()">关闭</button>
-        </div>
-        <div id="bbox-editor-canvas-container">
-            <canvas id="bbox-editor-canvas"></canvas>
-        </div>
-        <div id="bbox-editor-info">
-            当前块: <span id="bbox-editor-block-id">-</span>
-            &nbsp;|&nbsp;
-            拖拽角点调整区域，释放鼠标自动保存
-        </div>
-        <!-- V1.1 Task 21：单图重提取按钮 -->
-        <div id="bbox-editor-footer">
-            <button id="reextract-current-image-btn" class="ghost-button">重新提取此图</button>
-        </div>
     </div>
 </div>
 

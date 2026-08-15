@@ -28,6 +28,20 @@
     </div>
 </div>
 
+{# V2.1.4：批量执行结果状态栏（持久化，刷新页面后保留最近一次结果） #}
+{# 显示各阶段的聚合统计：成功数、回退数、失败数。用户分3次批量执行 #}
+{# （先提取、再翻译、再嵌字）时累积显示三个阶段的最新结果。 #}
+<div id="batch-result-panel" class="batch-result-panel" hidden>
+    <div class="batch-result-header">
+        <span class="batch-result-title">批量执行结果</span>
+        <button type="button" class="ghost-button batch-result-clear-btn" id="batch-result-clear">清空</button>
+        <button type="button" class="ghost-button batch-result-close-btn" id="batch-result-close">×</button>
+    </div>
+    <div id="batch-result-body" class="batch-result-body">
+        <!-- 动态渲染各阶段结果 -->
+    </div>
+</div>
+
 {# Task 19: 批量工具栏，选中 ≥1 项时显示 #}
 {# v1.1.4 Bug 1 重构：把 5 个按钮（批量提取/翻译/嵌字/导出/取消选择）改为
    「阶段勾选框 + 执行按钮 + 取消选择」形式，与单个项目内的 stage-switches 面板
@@ -37,11 +51,15 @@
     <div class="batch-stage-switches">
         <label><input type="checkbox" class="batch-stage-checkbox" data-stage="extract" checked> 批量提取</label>
         <label><input type="checkbox" class="batch-stage-checkbox" data-stage="translate" checked> 批量翻译</label>
+        <label><input type="checkbox" class="batch-stage-checkbox" data-stage="correct" checked> 批量自动校正</label>
         <!-- V1.17.5: 合并 embed+export 为单一阶段 -->
         <label><input type="checkbox" class="batch-stage-checkbox" data-stage="embed" checked> 批量嵌字并导出</label>
     </div>
-    <button id="batch-execute-btn" type="button" class="primary-button">执行批量</button>
+    <button id="batch-execute-btn" type="button" class="primary-button">批量执行</button>
     <button type="button" class="ghost-button" id="batch-clear-btn">取消选择</button>
+    <!-- V2.4.1：批量问题块重做（选中项目），异步 + 统一批量进度 -->
+    <button type="button" class="ghost-button" id="batch-rework-extract-btn">问题块重新提取</button>
+    <button type="button" class="ghost-button" id="batch-rework-retranslate-btn">问题块重新翻译</button>
 </div>
 
 {# Task 16/18: 目录树容器 + 顶部检索框 #}

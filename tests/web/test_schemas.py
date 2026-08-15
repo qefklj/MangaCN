@@ -38,26 +38,12 @@ def test_pipeline_config_keeps_keep_clean_image():
     assert dumped["keep_clean_image"] is True
 
 
-def test_pipeline_config_keeps_inpainter_expand_ratio():
-    """V1.17.11：inpainter_expand_ratio=0.05 解析后保留。"""
-    from manga_translator.web.schemas import PipelineConfig
-
-    cfg = PipelineConfig(
-        ollama_url="http://localhost:11434",
-        model="qwen3",
-        inpainter_expand_ratio=0.05,
-    )
-    assert cfg.inpainter_expand_ratio == 0.05
-    assert cfg.model_dump()["inpainter_expand_ratio"] == 0.05
-
-
 def test_pipeline_config_defaults():
     """V1.17.11：未传字段时使用默认值。"""
     from manga_translator.web.schemas import PipelineConfig
 
     cfg = PipelineConfig(ollama_url="http://localhost:11434", model="qwen3")
     assert cfg.keep_clean_image is False
-    assert cfg.inpainter_expand_ratio == 0.03
 
 
 def test_start_request_inherits_new_fields():
@@ -68,7 +54,41 @@ def test_start_request_inherits_new_fields():
         ollama_url="http://localhost:11434",
         model="qwen3",
         keep_clean_image=True,
-        inpainter_expand_ratio=0.08,
     )
     assert req.keep_clean_image is True
-    assert req.inpainter_expand_ratio == 0.08
+
+
+# === V2.0.4.3：BlockResponse ocr_fallback 字段测试 ===
+
+
+def test_block_response_includes_ocr_fallback_field():
+    """BlockResponse 包含 ocr_fallback 字段，默认 False。"""
+    from manga_translator.web.schemas import BlockResponse
+
+    resp = BlockResponse(
+        id="blk_000_000",
+        image_path="page.jpg",
+        bbox=[0, 0, 10, 10],
+        text="",
+        translation=None,
+        status="extracted",
+        orientation="vertical",
+    )
+    assert resp.ocr_fallback is False
+
+
+def test_block_response_ocr_fallback_true():
+    """BlockResponse 可设置 ocr_fallback=True。"""
+    from manga_translator.web.schemas import BlockResponse
+
+    resp = BlockResponse(
+        id="blk_000_000",
+        image_path="page.jpg",
+        bbox=[0, 0, 10, 10],
+        text="",
+        translation=None,
+        status="extracted",
+        orientation="vertical",
+        ocr_fallback=True,
+    )
+    assert resp.ocr_fallback is True

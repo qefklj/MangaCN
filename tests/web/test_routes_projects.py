@@ -95,7 +95,7 @@ def test_api_project_logs_returns_recent_lines(client, test_root):
 
     写入 3 行日志，验证 lines 按写入顺序返回且每行含尾部换行。
     """
-    from manga_translator.storage.project_store import ensure_project_dirs, log_path
+    from manga_translator.storage.paths import ensure_project_dirs, log_path
 
     root = client.app.state.root
     leaf = root / "ch1"
@@ -130,8 +130,20 @@ def test_api_project_logs_returns_content_after_pipeline(client, monkeypatch):
 
     monkeypatch.setattr("manga_translator.web.task_manager.run_full_pipeline", fake_run)
     monkeypatch.setattr(
-        "manga_translator.web.tasks._resolve_font",
+        "manga_translator.web.task_manager.resolve_font",
         lambda fp: Path("/fake/font.ttf"),
+    )
+    monkeypatch.setattr(
+        "manga_translator.web.task_manager.build_optimizer",
+        lambda *args, **kwargs: None,
+    )
+    monkeypatch.setattr(
+        "manga_translator.web.task_manager.ensure_hf_home",
+        lambda *args, **kwargs: None,
+    )
+    monkeypatch.setattr(
+        "manga_translator.web.task_manager.get_engine",
+        lambda *args, **kwargs: None,
     )
 
     cfg = {
@@ -440,16 +452,20 @@ def test_open_project_folder_success(client, monkeypatch, test_root):
     def fake_startfile(path):  # type: ignore[no-untyped-def]
         called["path"] = path
 
-    def fake_popen(args, *a, **kw):  # type: ignore[no-untyped-def]
+    def fake_run(args, *a, **kw):  # type: ignore[no-untyped-def]
         called["popen_args"] = args
-        # 返回一个 mock Popen 对象避免 .pid 等属性访问失败
-        class _FakeProc:
-            pid = 12345
-        return _FakeProc()
+        # 返回类似 subprocess.CompletedProcess，returncode=0 走 WSL 分支
+        return MagicMock(returncode=0, stdout="", stderr="")
 
     # os.startfile 仅 Windows 存在，raising=False 让非 Windows 平台也兼容
     monkeypatch.setattr(os, "startfile", fake_startfile, raising=False)
-    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    # WSL 分支会调用 check_output 和 Popen，一并 mock 避免真实执行
+    monkeypatch.setattr(
+        subprocess, "check_output",
+        lambda *a, **kw: r"E:\MangaCN\ch1",
+    )
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: MagicMock())
 
     resp = client.post("/api/projects/ch1/open-folder")
     assert resp.status_code == 200
@@ -529,13 +545,17 @@ def test_post_reocr_success_updates_block_text(client, test_root, monkeypatch):
 
 
 def test_post_retranslate_success_updates_block_translation(client, test_root, monkeypatch):
-    """POST /retranslate 成功时更新该图片所有有 text 块的 translation 并持久化。"""
+    """POST /retranslate 成功时更新该图片所有有 text 块的 translation 并持久化。
+
+    V1.19.2：返回体新增 previous_summary_used / chunk_index 字段（B6）。
+    """
     from manga_translator.storage.project_store import load_project
 
     ch1 = _save_project_with_block(test_root)
 
     fake_translator = MagicMock()
     fake_translator.translate_batch = MagicMock(return_value={"blk_000_000": "你好"})
+    fake_translator.summarize = MagicMock(return_value="新摘要")
     fake_translator.close = MagicMock()
     # S2-4：create_translator 现在用 with 语法，需配置 __enter__ 返回自身
     fake_translator.__enter__.return_value = fake_translator
@@ -549,7 +569,11 @@ def test_post_retranslate_success_updates_block_translation(client, test_root, m
     )
     assert resp.status_code == 200
     data = resp.json()
-    assert data == {"image_path": "page_001.jpg", "updated": 1}
+    # V1.19.2：返回体新增 previous_summary_used / chunk_index 字段
+    assert data["image_path"] == "page_001.jpg"
+    assert data["updated"] == 1
+    assert data["previous_summary_used"] is False  # 无历史摘要文件
+    assert data["chunk_index"] is None  # 目标图不在任何历史 chunk
 
     proj2 = load_project(ch1)
     block = proj2.images[0].blocks[0]
@@ -578,6 +602,193 @@ def test_post_reocr_returns_422_when_image_path_missing(client):
     """请求体缺少 image_path 时 POST /reocr 返回 422。"""
     resp = client.post("/api/projects/ch1/reocr", json={})
     assert resp.status_code == 422
+
+
+# === V2.0.4.3 Spec 3：reocr 按 ocr_backend 选择引擎 + 回退标记 ===
+
+
+def _patch_reocr_config(monkeypatch, ocr_backend: str, vl_expand_ratio: float = 0.1):
+    """辅助：patch projects_rework.load_config 返回指定后端的 AppConfig。"""
+    from manga_translator.config import AppConfig
+    from manga_translator.web.routes import projects_rework
+
+    cfg = AppConfig(ocr_backend=ocr_backend, vl_expand_ratio=vl_expand_ratio)
+    monkeypatch.setattr(projects_rework, "load_config", lambda: cfg)
+
+
+def test_post_reocr_with_paddleocr_vl_backend_uses_vl_engine(client, test_root, monkeypatch):
+    """paddleocr_vl_manga 后端：整图 reocr 调用 VL 引擎，不回退 manga-ocr。"""
+    from manga_translator.storage.project_store import load_project
+
+    ch1 = _save_project_with_block(test_root)
+
+    fake_manga_ocr = MagicMock()
+    fake_manga_ocr.recognize.return_value = "manga fallback"
+    monkeypatch.setattr(
+        "manga_translator.web.routes.projects_rework.get_detector_and_ocr",
+        lambda: (None, fake_manga_ocr),
+    )
+    _patch_reocr_config(monkeypatch, "paddleocr_vl_manga")
+
+    fake_vl_fn = MagicMock(return_value="VL 整图结果")
+    monkeypatch.setattr(
+        "manga_translator.web.routes.projects_rework._get_recognize_fn",
+        lambda b: fake_vl_fn,
+    )
+
+    resp = client.post(
+        "/api/projects/ch1/reocr", json={"image_path": "page_001.jpg"}
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["image_path"] == "page_001.jpg"
+    assert data["updated"] == 1
+
+    proj2 = load_project(ch1)
+    block = proj2.images[0].blocks[0]
+    assert block.text == "VL 整图结果"
+    assert block.ocr_fallback is False
+    fake_vl_fn.assert_called_once()
+    fake_manga_ocr.recognize.assert_not_called()
+
+
+def test_post_reocr_vl_empty_falls_back_to_manga_ocr(client, test_root, monkeypatch):
+    """VL 返回空时整图 reocr 回退 manga-ocr，block.ocr_fallback=True。"""
+    from manga_translator.storage.project_store import load_project
+
+    ch1 = _save_project_with_block(test_root)
+
+    fake_manga_ocr = MagicMock()
+    fake_manga_ocr.recognize.return_value = "manga 回退"
+    monkeypatch.setattr(
+        "manga_translator.web.routes.projects_rework.get_detector_and_ocr",
+        lambda: (None, fake_manga_ocr),
+    )
+    _patch_reocr_config(monkeypatch, "paddleocr_vl_manga")
+
+    fake_vl_fn = MagicMock(return_value="")
+    monkeypatch.setattr(
+        "manga_translator.web.routes.projects_rework._get_recognize_fn",
+        lambda b: fake_vl_fn,
+    )
+
+    resp = client.post(
+        "/api/projects/ch1/reocr", json={"image_path": "page_001.jpg"}
+    )
+    assert resp.status_code == 200
+    assert resp.json()["updated"] == 1
+
+    proj2 = load_project(ch1)
+    block = proj2.images[0].blocks[0]
+    assert block.text == "manga 回退"
+    assert block.ocr_fallback is True
+    fake_vl_fn.assert_called_once()
+    fake_manga_ocr.recognize.assert_called_once()
+
+
+def test_post_reocr_manga_ocr_backend_does_not_call_vl(client, test_root, monkeypatch):
+    """manga_ocr 后端：整图 reocr 直接用 manga-ocr，不调用 _get_recognize_fn。"""
+    from manga_translator.storage.project_store import load_project
+
+    ch1 = _save_project_with_block(test_root)
+
+    fake_manga_ocr = MagicMock()
+    fake_manga_ocr.recognize.return_value = "manga only"
+    monkeypatch.setattr(
+        "manga_translator.web.routes.projects_rework.get_detector_and_ocr",
+        lambda: (None, fake_manga_ocr),
+    )
+    _patch_reocr_config(monkeypatch, "manga_ocr")
+
+    def _should_not_be_called(_b):
+        raise AssertionError("manga_ocr 后端不应调用 _get_recognize_fn")
+    monkeypatch.setattr(
+        "manga_translator.web.routes.projects_rework._get_recognize_fn",
+        _should_not_be_called,
+    )
+
+    resp = client.post(
+        "/api/projects/ch1/reocr", json={"image_path": "page_001.jpg"}
+    )
+    assert resp.status_code == 200
+    assert resp.json()["updated"] == 1
+
+    proj2 = load_project(ch1)
+    block = proj2.images[0].blocks[0]
+    assert block.text == "manga only"
+    assert block.ocr_fallback is False
+
+
+def test_post_reocr_paddleocr_vl_manga_passes_correct_backend(client, test_root, monkeypatch):
+    """paddleocr_vl_manga 后端：_get_recognize_fn 接收正确的后端名。"""
+    from manga_translator.storage.project_store import load_project
+
+    ch1 = _save_project_with_block(test_root)
+
+    fake_manga_ocr = MagicMock()
+    fake_manga_ocr.recognize.return_value = "fallback"
+    monkeypatch.setattr(
+        "manga_translator.web.routes.projects_rework.get_detector_and_ocr",
+        lambda: (None, fake_manga_ocr),
+    )
+    _patch_reocr_config(monkeypatch, "paddleocr_vl_manga")
+
+    captured = {}
+
+    def fake_get_fn(backend: str):
+        captured["value"] = backend
+        return MagicMock(return_value="漫画 VL 结果")
+
+    monkeypatch.setattr(
+        "manga_translator.web.routes.projects_rework._get_recognize_fn",
+        fake_get_fn,
+    )
+
+    resp = client.post(
+        "/api/projects/ch1/reocr", json={"image_path": "page_001.jpg"}
+    )
+    assert resp.status_code == 200
+    assert captured["value"] == "paddleocr_vl_manga"
+
+    proj2 = load_project(ch1)
+    block = proj2.images[0].blocks[0]
+    assert block.text == "漫画 VL 结果"
+
+
+def test_post_reocr_vl_error_falls_back_to_manga_ocr(client, test_root, monkeypatch):
+    """VL 识别抛 OCRError 时整图 reocr 回退 manga-ocr，ocr_fallback=True。"""
+    from manga_translator.exceptions import OCRError
+    from manga_translator.storage.project_store import load_project
+
+    ch1 = _save_project_with_block(test_root)
+
+    fake_manga_ocr = MagicMock()
+    fake_manga_ocr.recognize.return_value = "manga 回退"
+    monkeypatch.setattr(
+        "manga_translator.web.routes.projects_rework.get_detector_and_ocr",
+        lambda: (None, fake_manga_ocr),
+    )
+    _patch_reocr_config(monkeypatch, "paddleocr_vl_manga")
+
+    def raise_ocr_error(_img):
+        raise OCRError("VL 异常")
+
+    fake_vl_fn = MagicMock(side_effect=raise_ocr_error)
+    monkeypatch.setattr(
+        "manga_translator.web.routes.projects_rework._get_recognize_fn",
+        lambda b: fake_vl_fn,
+    )
+
+    resp = client.post(
+        "/api/projects/ch1/reocr", json={"image_path": "page_001.jpg"}
+    )
+    assert resp.status_code == 200
+    assert resp.json()["updated"] == 1
+
+    proj2 = load_project(ch1)
+    block = proj2.images[0].blocks[0]
+    assert block.text == "manga 回退"
+    assert block.ocr_fallback is True
 
 
 # === V1.17 Task 3：progress 端点返回 error_detail ===
@@ -655,3 +866,346 @@ def test_is_running_check_uses_depends_not_manual():
     # deps.py 应有 ensure_not_running
     from manga_translator.web import deps
     assert hasattr(deps, "ensure_not_running"), "deps.py 应有 ensure_not_running 函数"
+
+
+# === V1.19.2：翻译中断与崩溃检测（B8）===
+
+
+def test_get_project_detects_interrupted_translation(client, test_root):
+    """V1.19.2：get_project 检测到 marker 残留时自动回滚（B8）。
+
+    场景：翻译崩溃后 marker 残留，用户打开项目详情页时自动回滚。
+    """
+    from manga_translator.models.project import ImageRecord, Project
+    from manga_translator.models.text_block import (
+        ORIENTATION_HORIZONTAL, STATUS_EXTRACTED, STATUS_TRANSLATED, TextBlock,
+    )
+    from manga_translator.storage.project_store import save_project
+    from manga_translator.storage.translate_state_store import TranslateStateStore
+
+    ch1 = test_root / "ch1"
+    ch1.mkdir(exist_ok=True)
+
+    # 构造 block：原始状态 extracted
+    block = TextBlock(
+        id="blk_000_000", image_path="page_001.jpg",
+        bbox=(10, 20, 110, 80), text="こんにちは",
+        orientation=ORIENTATION_HORIZONTAL, status=STATUS_EXTRACTED,
+    )
+    img = ImageRecord(path="page_001.jpg", width=200, height=300, blocks=[block])
+    proj = Project(root_path=str(ch1), stage="extracted", images=[img])
+    save_project(proj, ch1)
+
+    # 模拟翻译崩溃：创建 marker + snapshot
+    # snapshot 保存的是 extracted 状态（翻译前）
+    store = TranslateStateStore(ch1)
+    store.mark_start([block])
+
+    # 模拟翻译过程中 block 被修改（但 project.json 未保存，因为 translate.py 只在全部完成后 save）
+    # 实际崩溃场景中 project.json 是旧版本（extracted 状态），block 也是旧版本
+    # 这里直接调用 get_project，应触发回滚
+
+    resp = client.get(f"/api/projects/ch1")
+    assert resp.status_code == 200
+    data = resp.json()
+    # interrupted_at 应非空
+    assert data["interrupted_at"] is not None
+
+    # marker 应被清除（rollback 调用了 clear）
+    assert not (ch1 / ".manga_translator" / "translate_in_progress").exists()
+
+    # V1.19.2：验证 interrupted_at 已持久化到 project.json
+    # 第二次 get_project 时 marker 已清除，不会再触发回滚，
+    # interrupted_at 应从 project.json 读取仍非空
+    resp2 = client.get(f"/api/projects/ch1")
+    assert resp2.status_code == 200
+    data2 = resp2.json()
+    assert data2["interrupted_at"] is not None
+    # 两次返回的时间戳应一致（同一回滚事件）
+    assert data2["interrupted_at"] == data["interrupted_at"]
+
+
+def test_get_project_does_not_detect_when_running(client, test_root, monkeypatch):
+    """V1.19.2：task_status=running 时不检测中断（B8 决策 9）。
+
+    场景：翻译正在进行中，marker 存在是正常的，不应触发回滚。
+    """
+    from manga_translator.models.project import ImageRecord, Project
+    from manga_translator.models.text_block import (
+        ORIENTATION_HORIZONTAL, STATUS_EXTRACTED, TextBlock,
+    )
+    from manga_translator.storage.project_store import save_project
+    from manga_translator.storage.translate_state_store import TranslateStateStore
+    from manga_translator.web.tasks import TaskStatus
+
+    ch1 = test_root / "ch1"
+    ch1.mkdir(exist_ok=True)
+
+    block = TextBlock(
+        id="blk_000_000", image_path="page_001.jpg",
+        bbox=(10, 20, 110, 80), text="こんにちは",
+        orientation=ORIENTATION_HORIZONTAL, status=STATUS_EXTRACTED,
+    )
+    img = ImageRecord(path="page_001.jpg", width=200, height=300, blocks=[block])
+    proj = Project(root_path=str(ch1), stage="extracted", images=[img])
+    save_project(proj, ch1)
+
+    # 创建 marker（模拟翻译正在进行）
+    store = TranslateStateStore(ch1)
+    store.mark_start([block])
+
+    # mock task_manager 返回 running 状态
+    def mock_get_status(self, leaf_path):
+        return TaskStatus(leaf=leaf_path, status="running")
+    # patch 路径指向实际定义模块 task_manager
+    monkeypatch.setattr(
+        "manga_translator.web.task_manager.TaskManager.get_status", mock_get_status
+    )
+
+    resp = client.get(f"/api/projects/ch1")
+    assert resp.status_code == 200
+    data = resp.json()
+    # running 时不检测中断，interrupted_at 应为 None
+    assert data["interrupted_at"] is None
+    # marker 应仍存在（未被清除）
+    assert (ch1 / ".manga_translator" / "translate_in_progress").exists()
+
+
+def test_get_project_no_interrupted_when_no_marker(client, test_root):
+    """V1.19.2：无 marker 时不检测中断，interrupted_at 为 None（B8）。"""
+    from manga_translator.models.project import ImageRecord, Project
+    from manga_translator.models.text_block import (
+        ORIENTATION_HORIZONTAL, STATUS_EXTRACTED, TextBlock,
+    )
+    from manga_translator.storage.project_store import save_project
+
+    ch1 = test_root / "ch1"
+    ch1.mkdir(exist_ok=True)
+
+    block = TextBlock(
+        id="blk_000_000", image_path="page_001.jpg",
+        bbox=(10, 20, 110, 80), text="こんにちは",
+        orientation=ORIENTATION_HORIZONTAL, status=STATUS_EXTRACTED,
+    )
+    img = ImageRecord(path="page_001.jpg", width=200, height=300, blocks=[block])
+    proj = Project(root_path=str(ch1), stage="extracted", images=[img])
+    save_project(proj, ch1)
+
+    resp = client.get(f"/api/projects/ch1")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["interrupted_at"] is None
+
+
+def test_get_project_interrupted_at_none_when_project_missing(client, test_root):
+    """V1.19.2：项目不存在时 interrupted_at 为 None（B8）。"""
+    ch1 = test_root / "ch1"
+    ch1.mkdir(exist_ok=True)
+    # 不创建 project.json
+
+    resp = client.get(f"/api/projects/ch1")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["interrupted_at"] is None
+
+
+def test_get_project_returns_ocr_fallback_field(client, test_root):
+    """V2.0.4.9：项目详情 API 必须返回 ocr_fallback 字段（V2.0.4.9 修复遗漏 bug）。"""
+    from manga_translator.models.project import ImageRecord, Project
+    from manga_translator.models.text_block import (
+        ORIENTATION_HORIZONTAL, STATUS_EXTRACTED, TextBlock,
+    )
+    from manga_translator.storage.project_store import save_project
+
+    ch1 = test_root / "ch1"
+    ch1.mkdir(exist_ok=True)
+
+    # 一个回退块 + 一个正常块
+    block_fallback = TextBlock(
+        id="blk_000_000", image_path="page_001.jpg",
+        bbox=(10, 20, 110, 80), text="manga 回退文本",
+        orientation=ORIENTATION_HORIZONTAL, status=STATUS_EXTRACTED,
+        ocr_fallback=True,
+    )
+    block_normal = TextBlock(
+        id="blk_000_001", image_path="page_001.jpg",
+        bbox=(10, 100, 110, 160), text="VL 识别文本",
+        orientation=ORIENTATION_HORIZONTAL, status=STATUS_EXTRACTED,
+        ocr_fallback=False,
+    )
+    img = ImageRecord(
+        path="page_001.jpg", width=200, height=300,
+        blocks=[block_fallback, block_normal],
+    )
+    proj = Project(root_path=str(ch1), stage="extracted", images=[img])
+    save_project(proj, ch1)
+
+    resp = client.get("/api/projects/ch1")
+    assert resp.status_code == 200
+    blocks = resp.json()["images"][0]["blocks"]
+    assert blocks[0]["ocr_fallback"] is True
+    assert blocks[1]["ocr_fallback"] is False
+
+
+# ==================== V2.1.7：跨项目索引 ====================
+
+
+def _seed_index(client, root: Path, leaves: list[tuple[str, str, int, int, bool]]) -> None:
+    """辅助：向索引写入测试数据。"""
+    from manga_translator.storage.project_index_store import (
+        set_index_db_path,
+        upsert_project_index,
+    )
+
+    # 使用临时索引避免污染
+    import tempfile
+    db_path = Path(tempfile.mkstemp(suffix=".db")[1])
+    set_index_db_path(db_path)
+
+    root_str = str(root).replace("\\", "/")
+    for leaf, stage, img_cnt, blk_cnt, has_err in leaves:
+        upsert_project_index(
+            root_path=root_str, leaf_path=leaf, leaf_name=leaf.split("/")[-1],
+            stage=stage, image_count=img_cnt, block_count=blk_cnt,
+            has_errors=has_err, updated_at="2026-01-01T00:00:00",
+        )
+
+    yield  # 让测试使用此索引
+
+    set_index_db_path(None)
+    try:
+        db_path.unlink()
+    except OSError:
+        pass
+
+
+def test_list_projects_uses_index_when_available(client, test_root, monkeypatch):
+    """V2.1.7：索引有数据时 list_projects 使用索引而非 discover_leaf_folders。"""
+    import tempfile
+    from manga_translator.storage import project_index_store
+
+    # 替换为临时索引，注入数据
+    db_path = Path(tempfile.mkstemp(suffix=".db")[1])
+    project_index_store.set_index_db_path(db_path)
+
+    root_str = str(test_root).replace("\\", "/")
+    project_index_store.upsert_project_index(
+        root_path=root_str, leaf_path="ch1", leaf_name="ch1",
+        stage="extracted", image_count=10, block_count=85,
+        has_errors=False, updated_at="2026-01-01T00:00:00",
+    )
+
+    # 标记 discover_leaf_folders 被调用
+    call_count = [0]
+    original = project_index_store.discover_leaf_folders if hasattr(project_index_store, 'discover_leaf_folders') else None
+
+    from manga_translator.pipeline import utils as pipeline_utils
+    original_discover = pipeline_utils.discover_leaf_folders
+
+    def _track_call(*args, **kwargs):
+        call_count[0] += 1
+        return original_discover(*args, **kwargs)
+
+    monkeypatch.setattr(pipeline_utils, "discover_leaf_folders", _track_call)
+
+    resp = client.get("/api/projects")
+    data = resp.json()
+
+    # 索引有数据，不应调用 discover_leaf_folders
+    assert call_count[0] == 0
+    assert data["total"] == 1
+    assert data["projects"][0]["leaf"] == "ch1"
+    assert data["projects"][0]["stage"] == "extracted"
+
+    project_index_store.set_index_db_path(None)
+    try:
+        db_path.unlink()
+    except OSError:
+        pass
+
+
+def test_list_projects_fallback_when_index_empty(client, test_root):
+    """V2.1.7：索引为空时回退到磁盘扫描。"""
+    from manga_translator.storage.project_index_store import (
+        set_index_db_path,
+        query_project_index,
+    )
+
+    # 创建一个空索引（表存在但无数据）
+    import tempfile
+    db_path = Path(tempfile.mkstemp(suffix=".db")[1])
+    set_index_db_path(db_path)
+
+    root_str = str(test_root).replace("\\", "/")
+    rows = query_project_index(root_str)
+    assert rows == []  # 确认索引为空
+
+    resp = client.get("/api/projects")
+    data = resp.json()
+
+    # 回退到磁盘扫描，应返回 test_root 下的 2 个叶子
+    assert data["total"] == 2
+    leaves = {p["leaf"] for p in data["projects"]}
+    assert leaves == {"ch1", "ch2"}
+
+    set_index_db_path(None)
+    try:
+        db_path.unlink()
+    except OSError:
+        pass
+
+
+def test_list_projects_tree_and_projects_consistent(client, test_root):
+    """V2.1.7：tree 叶子数 == projects 数组长度。"""
+    resp = client.get("/api/projects")
+    data = resp.json()
+
+    # 收集 tree 中所有叶子
+    def _collect_leaves(node):
+        leaves = []
+        if node.get("leaf_info") is not None:
+            leaves.append(node["name"])
+        for child in node.get("children", []):
+            leaves.extend(_collect_leaves(child))
+        return leaves
+
+    tree_leaves = _collect_leaves(data["tree"])
+    assert len(tree_leaves) == data["total"]
+    assert len(tree_leaves) == len(data["projects"])
+
+
+def test_delete_project_clears_index(client, test_root):
+    """V2.1.7：DELETE 后索引中该行被删除。"""
+    import tempfile
+    from manga_translator.storage import project_index_store
+
+    db_path = Path(tempfile.mkstemp(suffix=".db")[1])
+    project_index_store.set_index_db_path(db_path)
+
+    root_str = str(test_root).replace("\\", "/")
+    # 先向索引写入数据
+    project_index_store.upsert_project_index(
+        root_path=root_str, leaf_path="ch1", leaf_name="ch1",
+        stage="extracted", image_count=10, block_count=85,
+        has_errors=False, updated_at="2026-01-01T00:00:00",
+    )
+    project_index_store.upsert_project_index(
+        root_path=root_str, leaf_path="ch2", leaf_name="ch2",
+        stage="extracted", image_count=5, block_count=20,
+        has_errors=False, updated_at="2026-01-01T00:00:00",
+    )
+
+    # 删除 ch1 项目
+    resp = client.delete("/api/projects/ch1")
+    assert resp.status_code == 200
+
+    # 验证索引中 ch1 被删除，ch2 仍存在
+    rows = project_index_store.query_project_index(root_str)
+    assert len(rows) == 1
+    assert rows[0]["leaf_path"] == "ch2"
+
+    project_index_store.set_index_db_path(None)
+    try:
+        db_path.unlink()
+    except OSError:
+        pass

@@ -29,12 +29,14 @@ import {
     initStageSwitchesPanel,
     bindReextractButtons,
     initReferenceProjectPanel,
-    initExportConfigForm,
+    exportConfig,
+    importConfig,
+    initPresetTabs,
+    resetPresetDefaults,
 } from './modules/settings.js';
 import { initHomePageTree } from './modules/project-tree.js';
 import {
     openBboxModal,
-    openBboxEditor,
     closeBboxModal,
     openLogsModal,
     closeLogsModal,
@@ -77,7 +79,7 @@ Object.defineProperty(window, 'pollTimer', {
 
 // window 导出：供 HTML inline onclick / E2E 测试访问
 window.openBboxModal = openBboxModal;
-window.openBboxEditor = openBboxEditor;
+
 window.closeBboxModal = closeBboxModal;
 window.openDirectoryBrowser = openDirectoryBrowser;
 window.closeDirectoryBrowser = closeDirectoryBrowser;
@@ -109,6 +111,10 @@ window.openDeleteRootModal = openDeleteRootModal;
 window.closeDeleteRootModal = closeDeleteRootModal;
 window.executeDeleteRoot = executeDeleteRoot;
 window.playPauseBeep = playPauseBeep;
+window.resetPresetDefaults = resetPresetDefaults;
+window.initPresetTabs = initPresetTabs;
+window.exportConfig = exportConfig;
+window.importConfig = importConfig;
 
 // 初始化绑定
 document.addEventListener('DOMContentLoaded', () => {
@@ -250,10 +256,6 @@ document.addEventListener('DOMContentLoaded', () => {
     // V1.16：无字版项目嵌字面板初始化
     initReferenceProjectPanel();
 
-    // V1.1 Task 24：设置页导出命名配置表单初始化
-    // 函数内部用元素存在性守卫，非设置页直接 return
-    initExportConfigForm();
-
     // V1.1.3 Task 6：ReviewLayout 初始化（仅详情页含 #review-layout 时）
     // project.html 通过 Jinja2 注入 window.projectImages；currentLeaf 由 start-btn.dataset.leaf
     // 在上文已设置。reviewLayout 实例挂到 window 供 pollProgress / Task 7+ 访问。
@@ -284,8 +286,9 @@ document.addEventListener('DOMContentLoaded', () => {
     //   a) paused 态主动 refreshProject + 提示音（用户离开期间任务可能刚暂停）
     //   b) 重新订阅 SSE，重连后服务端先推一次快照补齐离线期间变化
     // 用 dataset 防止 DOMContentLoaded 多次触发时重复绑定。
-    if (!document.dataset.v1_16_8_visibility_bound) {
-        document.dataset.v1_16_8_visibility_bound = '1';
+    // 注意：Document 对象没有 dataset 属性，必须用 documentElement（<html>）。
+    if (!document.documentElement.dataset.v1_16_8_visibility_bound) {
+        document.documentElement.dataset.v1_16_8_visibility_bound = '1';
         document.addEventListener('visibilitychange', () => {
             if (!state.currentLeaf) return;
             if (document.visibilityState === 'hidden') {
@@ -305,7 +308,7 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    // ESC 关闭 bbox modal 与目录浏览器与 OCR 校对模式
+    // ESC 关闭目录浏览器与 OCR 校对模式（V1.19.0：bbox-modal 已删除，closeBboxModal 为空操作）
     document.addEventListener('keydown', (e) => {
         if (e.key === 'Escape') {
             closeBboxModal();
@@ -315,12 +318,13 @@ document.addEventListener('DOMContentLoaded', () => {
             closeDeleteRootModal();
             // v1.1.5：ESC 关闭日志弹窗
             closeLogsModal();
+            // V1.19.1：ESC 关闭错误弹窗
+            closeErrorModal();
         }
     });
 
     // V1.1.2 Task 11：点击外侧背景关闭 modal
     // 与 ESC 键互补，覆盖 5 个 modal：bbox / compare / ocr-review / directory-browser / roots-manager。
-    bindModalBackdropClick('bbox-modal', closeBboxModal);
     bindModalBackdropClick('compare-modal', closeCompareModal);
     bindModalBackdropClick('ocr-review-modal', closeOcrReview);
     bindModalBackdropClick('directory-browser-modal', closeDirectoryBrowser);

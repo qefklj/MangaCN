@@ -4,270 +4,77 @@ import { state, showToast, formatError } from './utils.js';
 import { refreshProject } from './polling.js';
 import { reloadTree } from './project-tree.js';
 
-// === bbox modal ===
+// === bbox modal（V1.19.0：BboxEditor 已移除，openBboxModal 为空操作） ===
 export function openBboxModal(leaf, imgPath) {
-    openBboxEditor(leaf, imgPath);
+    // 此前调用 openBboxEditor，BboxEditor 已删除，此处留空避免调用处报错
 }
 
 export function closeBboxModal() {
-    document.getElementById('bbox-modal').style.display = 'none';
+    // V1.19.0：bbox-modal 已删除，留空避免调用处报错
 }
 
-// v1.1.5：日志弹窗打开
+// V2.1.7.2：日志弹窗打开 — SSE 实时流
+let _logEventSource = null;
+
 export function openLogsModal() {
     const modal = document.getElementById('logs-modal');
     const content = document.getElementById('logs-content');
     if (!modal || !content) return;
-    // 先清空 + 显示加载态，避免用户看到上一次日志残留
+    if (!state.currentLeaf) {
+        showToast('未选定项目，无法查看日志', 'error');
+        return;
+    }
+    // 先清空 + 显示加载态
     content.textContent = '加载中...';
     modal.style.display = 'flex';
-    fetch(`/api/projects/${state.currentLeaf}/logs`)
-        .then(resp => {
-            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-            return resp.json();
-        })
-        .then(data => {
-            // lines 为字符串数组（每行含尾部换行），join 后保留原始换行结构
-            const lines = Array.isArray(data.lines) ? data.lines : [];
-            content.textContent = lines.length ? lines.join('') : '（暂无日志）';
-        })
-        .catch(err => {
+
+    // 关闭旧的 SSE 连接
+    if (_logEventSource) {
+        _logEventSource.close();
+        _logEventSource = null;
+    }
+
+    // V2.1.7.2：通过 SSE 实时推送日志
+    const url = `/api/projects/${state.currentLeaf}/logs/stream`;
+    _logEventSource = new EventSource(url);
+    let firstChunk = true;
+
+    _logEventSource.onmessage = function(event) {
+        if (firstChunk) {
             content.textContent = '';
-            modal.style.display = 'none';
-            showToast('加载日志失败: ' + err.message, 'error');
-        });
+            firstChunk = false;
+        }
+        try {
+            const line = JSON.parse(event.data);
+            content.textContent += line;
+            // 自动滚动到底部
+            content.scrollTop = content.scrollHeight;
+        } catch (e) {
+            // 忽略解析错误
+        }
+    };
+
+    _logEventSource.onerror = function() {
+        if (firstChunk) {
+            content.textContent = '（日志连接失败，请检查项目是否在运行）';
+        }
+        _logEventSource.close();
+        _logEventSource = null;
+    };
 }
 
 // v1.1.5：日志弹窗关闭
 export function closeLogsModal() {
     const modal = document.getElementById('logs-modal');
     if (modal) modal.style.display = 'none';
-}
-
-// === bbox 可视化编辑器 ===
-export function openBboxEditor(leaf, imgPath) {
-    state.currentLeaf = leaf;
-    state.currentImagePath = imgPath;
-    fetch(`/api/projects/${leaf}`)
-        .then(resp => resp.json())
-        .then(data => {
-            const imgData = data.images.find(i => i.path === imgPath);
-            if (!imgData) {
-                showToast('图片数据不存在', 'error');
-                return;
-            }
-            state.bboxEditor = new BboxEditor(leaf, imgPath, imgData);
-            state.bboxEditor.open();
-        })
-        .catch(err => {
-            console.error('加载图片数据失败:', err);
-            showToast('加载失败', 'error');
-        });
-}
-
-class BboxEditor {
-    constructor(leaf, imgPath, imgData) {
-        this.leaf = leaf;
-        this.imgPath = imgPath;
-        this.imgData = imgData;
-        this.canvas = document.getElementById('bbox-editor-canvas');
-        this.ctx = this.canvas.getContext('2d');
-        this.blocks = imgData.blocks || [];
-        this.img = new Image();
-        this.scale = 1;
-        this.dragging = null;
-        this.dragStart = null;
-        this.originalBbox = null;
-    }
-
-    open() {
-        const modal = document.getElementById('bbox-modal');
-        modal.style.display = 'flex';
-        this.img.onload = () => this._resizeAndDraw();
-        this.img.src = `/api/projects/${this.leaf}/images/${this.imgPath}/preview?show_bbox=false`;
-        this._bindEvents();
-    }
-
-    _resizeAndDraw() {
-        const maxW = Math.min(window.innerWidth * 0.85, 1200);
-        const maxH = window.innerHeight * 0.8;
-        this.scale = Math.min(maxW / this.img.width, maxH / this.img.height, 1);
-        this.canvas.width = this.img.width * this.scale;
-        this.canvas.height = this.img.height * this.scale;
-        this._draw();
-    }
-
-    _draw() {
-        const ctx = this.ctx;
-        ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
-        ctx.drawImage(this.img, 0, 0, this.canvas.width, this.canvas.height);
-
-        this.blocks.forEach(block => {
-            const [x1, y1, x2, y2] = block.bbox;
-            const sx1 = x1 * this.scale, sy1 = y1 * this.scale;
-            const sx2 = x2 * this.scale, sy2 = y2 * this.scale;
-
-            ctx.strokeStyle = '#ff0000';
-            ctx.lineWidth = 2;
-            ctx.strokeRect(sx1, sy1, sx2 - sx1, sy2 - sy1);
-
-            // 4 角 + 4 边中点 共 8 个 handle
-            const mx = (sx1 + sx2) / 2, my = (sy1 + sy2) / 2;
-            const handles = [
-                { x: sx1, y: sy1, cursor: 'nw-resize' },
-                { x: sx2, y: sy1, cursor: 'ne-resize' },
-                { x: sx1, y: sy2, cursor: 'sw-resize' },
-                { x: sx2, y: sy2, cursor: 'se-resize' },
-                { x: mx, y: sy1, cursor: 'n-resize' },
-                { x: mx, y: sy2, cursor: 's-resize' },
-                { x: sx1, y: my, cursor: 'w-resize' },
-                { x: sx2, y: my, cursor: 'e-resize' },
-            ];
-            handles.forEach(h => {
-                ctx.fillStyle = '#ff0000';
-                ctx.fillRect(h.x - 4, h.y - 4, 8, 8);
-            });
-
-            ctx.fillStyle = '#ff0000';
-            ctx.font = '12px monospace';
-            const label = block.id.slice(-4);
-            ctx.fillText(label, sx1 + 2, sy1 > 18 ? sy1 - 4 : sy1 + 14);
-        });
-    }
-
-    _bindEvents() {
-        this.canvas.onmousedown = (e) => this._onMouseDown(e);
-        this.canvas.onmousemove = (e) => this._onMouseMove(e);
-        this.canvas.onmouseup = (e) => this._onMouseUp(e);
-        this.canvas.onmouseleave = (e) => this._onMouseUp(e);
-    }
-
-    _findHandle(mx, my) {
-        const threshold = 8;
-        for (const block of this.blocks) {
-            const [x1, y1, x2, y2] = block.bbox;
-            const sx1 = x1 * this.scale, sy1 = y1 * this.scale;
-            const sx2 = x2 * this.scale, sy2 = y2 * this.scale;
-            const cx = (sx1 + sx2) / 2, cy = (sy1 + sy2) / 2;
-
-            // 优先匹配 4 角，再匹配 4 边中点（角更精确，先判定避免与边重叠时误触）
-            const handles = [
-                { name: 'tl', hx: sx1, hy: sy1 },
-                { name: 'tr', hx: sx2, hy: sy1 },
-                { name: 'bl', hx: sx1, hy: sy2 },
-                { name: 'br', hx: sx2, hy: sy2 },
-                { name: 't',  hx: cx,  hy: sy1 },
-                { name: 'b',  hx: cx,  hy: sy2 },
-                { name: 'l',  hx: sx1, hy: cy  },
-                { name: 'r',  hx: sx2, hy: cy  },
-            ];
-            for (const h of handles) {
-                if (Math.abs(mx - h.hx) <= threshold && Math.abs(my - h.hy) <= threshold) {
-                    return { block, handle: h.name };
-                }
-            }
-            if (mx >= sx1 && mx <= sx2 && my >= sy1 && my <= sy2) {
-                return { block, handle: 'move' };
-            }
-        }
-        return null;
-    }
-
-    _onMouseDown(e) {
-        const rect = this.canvas.getBoundingClientRect();
-        const mx = e.clientX - rect.left, my = e.clientY - rect.top;
-        const hit = this._findHandle(mx, my);
-        if (hit) {
-            this.dragging = hit;
-            this.dragStart = { mx, my };
-            this.originalBbox = [...hit.block.bbox];
-            document.getElementById('bbox-editor-block-id').textContent = hit.block.id;
-        }
-    }
-
-    _onMouseMove(e) {
-        if (!this.dragging) {
-            const rect = this.canvas.getBoundingClientRect();
-            const mx = e.clientX - rect.left, my = e.clientY - rect.top;
-            const hit = this._findHandle(mx, my);
-            // 边中点用对应方向的 resize 光标，角点用 crosshair，整体用 move
-            const CURSOR_MAP = {
-                t: 'n-resize', b: 's-resize', l: 'w-resize', r: 'e-resize',
-            };
-            if (!hit) {
-                this.canvas.style.cursor = 'default';
-            } else if (hit.handle === 'move') {
-                this.canvas.style.cursor = 'move';
-            } else if (CURSOR_MAP[hit.handle]) {
-                this.canvas.style.cursor = CURSOR_MAP[hit.handle];
-            } else {
-                this.canvas.style.cursor = 'crosshair';
-            }
-            return;
-        }
-
-        const rect = this.canvas.getBoundingClientRect();
-        const mx = e.clientX - rect.left, my = e.clientY - rect.top;
-        const dx = (mx - this.dragStart.mx) / this.scale;
-        const dy = (my - this.dragStart.my) / this.scale;
-        const [ox1, oy1, ox2, oy2] = this.originalBbox;
-
-        let nx1 = ox1, ny1 = oy1, nx2 = ox2, ny2 = oy2;
-        switch (this.dragging.handle) {
-            case 'tl': nx1 = ox1 + dx; ny1 = oy1 + dy; break;
-            case 'tr': nx2 = ox2 + dx; ny1 = oy1 + dy; break;
-            case 'bl': nx1 = ox1 + dx; ny2 = oy2 + dy; break;
-            case 'br': nx2 = ox2 + dx; ny2 = oy2 + dy; break;
-            // 4 边中点：仅修改对应方向上的两条边
-            case 't':  ny1 = oy1 + dy; break;
-            case 'b':  ny2 = oy2 + dy; break;
-            case 'l':  nx1 = ox1 + dx; break;
-            case 'r':  nx2 = ox2 + dx; break;
-            case 'move':
-                nx1 = ox1 + dx; ny1 = oy1 + dy;
-                nx2 = ox2 + dx; ny2 = oy2 + dy;
-                break;
-        }
-
-        nx1 = Math.max(0, Math.min(nx1, this.img.width - 10));
-        ny1 = Math.max(0, Math.min(ny1, this.img.height - 10));
-        nx2 = Math.max(nx1 + 10, Math.min(nx2, this.img.width));
-        ny2 = Math.max(ny1 + 10, Math.min(ny2, this.img.height));
-
-        this.dragging.block.bbox = [Math.round(nx1), Math.round(ny1), Math.round(nx2), Math.round(ny2)];
-        this._draw();
-    }
-
-    _onMouseUp(e) {
-        if (!this.dragging) return;
-        const block = this.dragging.block;
-        const oldBbox = this.originalBbox;
-        const newBbox = block.bbox;
-
-        this.dragging = null;
-        this.dragStart = null;
-        this.originalBbox = null;
-
-        if (oldBbox[0] !== newBbox[0] || oldBbox[1] !== newBbox[1] ||
-            oldBbox[2] !== newBbox[2] || oldBbox[3] !== newBbox[3]) {
-            fetch(`/api/projects/${this.leaf}/blocks/${block.id}`, {
-                method: 'PATCH',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({ bbox: newBbox })
-            })
-            .then(resp => {
-                if (resp.ok) {
-                    showToast('bbox 已保存', 'success');
-                } else {
-                    resp.json().then(d => showToast('保存失败: ' + formatError(d.detail), 'error'));
-                }
-            })
-            .catch(err => showToast('保存失败', 'error'));
-        }
+    // V2.1.7.2：断开 SSE 连接
+    if (_logEventSource) {
+        _logEventSource.close();
+        _logEventSource = null;
     }
 }
 
-export { BboxEditor };
+
 
 // === OCR 校对模式 ===
 class OcrReview {
@@ -512,16 +319,26 @@ export async function deleteProject() {
         showToast('未选定项目', 'error');
         return;
     }
-    // 任务运行中禁止删除，避免与后台线程竞争 .manga_translator/ 目录
-    if (state.pollTimer) {
-        showToast('任务运行中，请先中止再删除', 'error');
-        return;
-    }
     if (!confirm(`确认删除「${state.currentLeaf}」的提取记录？\n\n将删除 .manga_translator/ 元数据目录（含 project.json、run.log），原图与嵌字图保留。\n删除后可重新开始流程。`)) {
         return;
     }
     try {
         const resp = await fetch(`/api/projects/${state.currentLeaf}`, { method: 'DELETE' });
+        if (resp.status === 409) {
+            // V2.3.2：任务卡在 running/paused 时提示强制删除
+            if (confirm('任务仍在运行或暂停中，无法常规删除。\n\n是否强制删除记录？\n（强制删除会清理任务状态，可能中断正在运行的后台任务）')) {
+                const forceResp = await fetch(`/api/projects/${state.currentLeaf}?force=true`, { method: 'DELETE' });
+                if (!forceResp.ok) {
+                    const d = await forceResp.json().catch(() => ({}));
+                    showToast('强制删除失败: ' + formatError(d.detail), 'error');
+                    return;
+                }
+                showToast('记录已强制删除，即将刷新', 'success');
+                setTimeout(() => location.reload(), 600);
+                return;
+            }
+            return;
+        }
         if (!resp.ok) {
             const data = await resp.json().catch(() => ({}));
             showToast('删除失败: ' + formatError(data.detail), 'error');

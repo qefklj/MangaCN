@@ -11,22 +11,15 @@ from pathlib import Path
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from PIL import Image
 
-import numpy as np
-
 from ...config import load_config
-from ...core.chunker import Chunk
-from ...core.text_renderer import TextRenderer
-from ...core.translator import create_translator
+from ...core.text_renderer import TextRenderer, match_blocks_by_color as match_blocks_by_color_core
 from ...exceptions import ConfigError, MangaTranslatorError, OCRError, TranslationError
 from ...models.text_block import (
     STATUS_EXTRACTED,
     STATUS_FAILED,
     STATUS_REVIEWED,
-    STATUS_TRANSLATED,
     TextBlock,
 )
-from ...pipeline.embed import embed_block
-from ...pipeline.runner import _load_reference_project
 from ...storage.mask_store import load_mask
 from ...storage.project_store import load_project, save_project
 from ..deps import ensure_not_running, get_task_manager, validate_leaf
@@ -38,7 +31,8 @@ from ..schemas import (
     ReembedRequest,
     ReocrRequest,
 )
-from ..tasks import TaskManager, _resolve_font, _resolve_stroke_params, get_detector_and_ocr
+from ..services.embed_service import reembed_single_block
+from ..tasks import TaskManager, get_detector_and_ocr
 
 logger = logging.getLogger(__name__)
 
@@ -329,29 +323,17 @@ def retranslate_block(
     if not block.text:
         raise HTTPException(status_code=422, detail="块无原文，无法翻译")
 
+    from ..services.translation_service import translate_single_block
+
     try:
-        config = load_config()
+        result = translate_single_block(proj, block_id, leaf_path, request=request)
     except ConfigError as e:
         raise HTTPException(status_code=400, detail=f"配置错误: {e}") from e
+    except TranslationError as e:
+        raise HTTPException(status_code=500, detail=f"翻译失败: {e}") from e
 
-    # S2-4：统一 with 语法，自动调用 __exit__ → close()，无需 finally
-    with create_translator(config) as translator:
-        try:
-            chunk = Chunk(index=0, blocks=[block])
-            # V1.19.0：单块重翻译恒定关闭思考模式，使用 2 分钟超时
-            translations = translator.translate_batch(chunk, think_mode=False)
-        except TranslationError as e:
-            raise HTTPException(status_code=500, detail=f"翻译失败: {e}") from e
-
-    if block.id not in translations:
+    if not result.success:
         raise HTTPException(status_code=500, detail="翻译后端未返回该块译文")
-
-    proj.update_block(
-        block_id,
-        translation=translations[block.id],
-        status=STATUS_TRANSLATED,
-    )
-    save_project(proj, leaf_path, root_path=getattr(request.app.state, "root", None) if request else None)
 
     return _to_response(proj.block_by_id(block_id))
 
@@ -387,70 +369,14 @@ def reembed_block(
     if not block.translation:
         raise HTTPException(status_code=422, detail="块无译文，无法嵌字")
 
-    # 块级覆盖参数持久化：spec Task 23.2 要求「拖拽译文块到新位置，保存到
-    # block.embed_bbox」，重嵌字时同样需要持久化，保证下次不传参数也能复用。
-    # 仅在显式传入新值时覆盖，避免误清空已保存的块级配置。
-    if payload.font_path is not None:
-        block.font_path = payload.font_path
-    if payload.embed_bbox is not None:
-        block.embed_bbox = payload.embed_bbox
-        block.mask_dirty = True  # V2.0.4.4：embed_bbox 变更需重生成 mask
-    # 上述块级字段更新后立即落盘，避免后续 embed_block 内部异常导致配置丢失
-    save_project(proj, leaf_path, root_path=getattr(request.app.state, "root", None) if request else None)
-
     try:
-        font_path = _resolve_font(None)
-        # V1.16：解析描边参数与无字版项目，与 _run_embed 保持一致
-        stroke_width, stroke_color = _resolve_stroke_params(None)
-        reference_project = _load_reference_project(proj)
-        # V1.17.8：从配置读取 bbox 扩边比例
-        app_cfg = load_config()
-        out_path = embed_block(
-            proj,
-            block_id,
-            font_path=str(font_path),
-            # 显式透传块级覆盖参数，保持调用清晰；
-            # embed_block 内部回退链：函数参数 > TextBlock 字段 > 全局 font_path / bbox
-            block_font_path=block.font_path,
-            block_embed_bbox=block.embed_bbox,
-            reference_project=reference_project,
-            stroke_width=stroke_width,
-            stroke_color=stroke_color,
-            # V1.18.2：透传 LaMa 大图分块修复阈值
-            large_image_threshold=app_cfg.lama_large_image_threshold,
-            bbox_side_threshold=app_cfg.lama_bbox_side_threshold,
-            bbox_merge_threshold=app_cfg.lama_bbox_merge_threshold,
-            bbox_sum_threshold=app_cfg.lama_bbox_sum_threshold,
-            topaz_exe_path=app_cfg.topaz_exe_path,
-            # V1.18.6：透传 grid_fill 后端配置（fill_expand_ratio 仅 fill_many 生效，块级重嵌字不透传）
-            grid_fill_period=app_cfg.grid_fill_period,
-            grid_fill_interval_ratio=app_cfg.grid_fill_interval_ratio,
-            # V2.3.5：透传 SD inpainting 后端配置
-            sd_num_steps=app_cfg.sd_num_steps,
-            sd_guidance_scale=app_cfg.sd_guidance_scale,
-            sd_prompt=app_cfg.sd_prompt,
-            # V2.3.6：透传文字类型双后端路由 + SD denoise
-            dialogue_inpainter=app_cfg.dialogue_inpainter,
-            sfx_inpainter=app_cfg.sfx_inpainter,
-            text_type_override=app_cfg.text_type_override,
-            sd_denoise=app_cfg.sd_denoise,
-            # V2.3.8.6：SD 蒙版膨胀系数
-            sd_mask_dilate_mode=app_cfg.sd_mask_dilate_mode,
-            sd_mask_dilate_ratio=app_cfg.sd_mask_dilate_ratio,
-            sd_mask_dilate_px=app_cfg.sd_mask_dilate_px,
-            # V2.3.9：SD 色块检测与重修复
-            sd_color_block_detect=app_cfg.sd_color_block_detect,
-            sd_color_block_guidances=app_cfg.sd_color_block_guidances,
-            sd_color_block_denoises=app_cfg.sd_color_block_denoises,
-            sd_color_block_grad_threshold=app_cfg.sd_color_block_grad_threshold,
-            sd_color_block_area_ratio=app_cfg.sd_color_block_area_ratio,
-            sd_color_block_min_side=app_cfg.sd_color_block_min_side,
-            # V2.3.8.3：透传"Mask 膨胀像素"，膨胀统一由设置页控制
-            mask_dilate_px=app_cfg.ocr_mask_dilate,
-            )
-        block.status = STATUS_REVIEWED  # 标记为已嵌字
-        save_project(proj, leaf_path, root_path=getattr(request.app.state, "root", None) if request else None)
-        return {"output_path": str(out_path), "block_id": block_id}
+        result = reembed_single_block(
+            proj, block_id, leaf_path,
+            font_path_override=payload.font_path,
+            embed_bbox_override=tuple(payload.embed_bbox) if payload.embed_bbox else None,
+            request=request,
+        )
+        return result
     except (MangaTranslatorError, OSError, ValueError, RuntimeError) as e:
         raise HTTPException(status_code=500, detail=f"嵌字失败: {e}")
 
@@ -572,7 +498,7 @@ def get_block_color(
     if block.mask_path:
         mask = load_mask(leaf_path, block.mask_path)
 
-    color = TextRenderer._extract_text_color(image, block.bbox, mask=mask)
+    color = TextRenderer.extract_text_color(image, block.bbox, mask=mask)
     color_list = [int(color[0]), int(color[1]), int(color[2])]
     color_hex = "#{:02X}{:02X}{:02X}".format(*color_list)
 
@@ -610,49 +536,7 @@ def match_blocks_by_color(
     if block is None:
         raise HTTPException(status_code=404, detail="块不存在")
 
-    # 提取基准块颜色
-    img_path = leaf_path / block.image_path
-    if not img_path.exists():
-        raise HTTPException(status_code=404, detail=f"图片不存在: {block.image_path}")
-
-    base_image = Image.open(img_path).convert("RGB")
-    base_mask = load_mask(leaf_path, block.mask_path) if block.mask_path else None
-    base_color = TextRenderer._extract_text_color(base_image, block.bbox, mask=base_mask)
-    base_color_arr = np.array(base_color, dtype=np.float32)
-
-    # 按图片分组遍历所有块
-    matching_ids: list[str] = []
-    image_cache: dict[str, Image.Image] = {}
-
-    for img_info in proj.images:
-        img_rel = img_info.path
-        if img_rel not in image_cache:
-            full_path = leaf_path / img_rel
-            if not full_path.exists():
-                continue
-            image_cache[img_rel] = Image.open(full_path).convert("RGB")
-
-        image = image_cache[img_rel]
-
-        for b in img_info.blocks:
-            mask = load_mask(leaf_path, b.mask_path) if b.mask_path else None
-            color = TextRenderer._extract_text_color(image, b.bbox, mask=mask)
-            color_arr = np.array(color, dtype=np.float32)
-
-            # RGB 欧氏距离
-            distance = np.sqrt(np.sum((color_arr - base_color_arr) ** 2))
-            if distance <= req.tolerance:
-                matching_ids.append(b.id)
-
-    color_list = [int(base_color[0]), int(base_color[1]), int(base_color[2])]
-    color_hex = "#{:02X}{:02X}{:02X}".format(*color_list)
-
-    return {
-        "matching_block_ids": matching_ids,
-        "color": color_list,
-        "color_hex": color_hex,
-        "count": len(matching_ids),
-    }
+    return match_blocks_by_color_core(proj, req.block_id, req.tolerance, leaf_path)
 
 
 @router.post("/{leaf:path}/blocks:batch-delete")
