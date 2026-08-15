@@ -39,31 +39,41 @@ _torch_cuda_dlls_added = False
 
 
 def _ensure_torch_cuda_dlls() -> None:
-    """Windows 下把 PyTorch 自带的 CUDA/cuDNN DLL 目录加入搜索路径。
+    """确保 onnxruntime-gpu 能加载 CUDA 共享库。
 
-    背景：onnxruntime-gpu 需要 cudart64_12.dll / cudnn64_9.dll 等，但用户
-    未安装系统级 CUDA Toolkit 时会报 error 126 并回退 CPU。PyTorch 2.6+cu124
-    的 torch/lib 下自带这些 DLL，此函数自动发现并 os.add_dll_directory，
-    让 onnxruntime 能复用，免装系统级 CUDA。
+    Windows：把 PyTorch 自带的 CUDA/cuDNN DLL 目录加入搜索路径，
+    免装系统级 CUDA Toolkit。
+    Linux/WSL2：初始化 PyTorch CUDA 上下文，让 onnxruntime 能通过
+    cudaSetDevice 找到 GPU 设备（WSL2 GPU-PV 驱动需要预热 CUDA 上下文）。
 
-    只在 Windows + 有 torch 时生效；找不到则静默跳过（onnxruntime 会回退 CPU）。
     进程内只执行一次（_torch_cuda_dlls_added 标志位）。
     """
     global _torch_cuda_dlls_added
-    if _torch_cuda_dlls_added or sys.platform != "win32":
+    if _torch_cuda_dlls_added:
         return
     _torch_cuda_dlls_added = True
     try:
         import torch  # type: ignore[import]
+    except ImportError:
+        # 未安装 torch，跳过（onnxruntime 会回退 CPU）
+        return
+
+    if sys.platform == "win32":
         torch_lib = Path(torch.__file__).parent / "lib"
         if torch_lib.is_dir():
             os.add_dll_directory(str(torch_lib))
             logger.info("已将 torch/lib 加入 DLL 搜索路径: %s", torch_lib)
-    except ImportError:
-        # 未安装 torch，跳过（onnxruntime 会回退 CPU）
-        pass
-    except (OSError, ValueError) as e:
-        logger.debug("添加 torch/lib DLL 路径失败: %s", e)
+    else:
+        # Linux/WSL2：初始化 CUDA 上下文，让 onnxruntime 能通过
+        # cudaSetDevice 找到 GPU 设备（WSL2 GPU-PV 需要预热）
+        if torch.cuda.is_available():
+            torch.cuda.init()
+            logger.info(
+                "已初始化 PyTorch CUDA 上下文 (device_count=%d)",
+                torch.cuda.device_count(),
+            )
+        else:
+            logger.debug("CUDA 不可用，跳过上下文初始化")
 
 
 @dataclass

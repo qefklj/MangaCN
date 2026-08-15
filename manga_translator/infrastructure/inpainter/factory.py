@@ -235,7 +235,8 @@ def _create_sd_inpainting(
     num_inference_steps: int = 6,
     guidance_scale: float = 1.5,
     prompt: str = "anime background, clean, no text, seamless texture",
-    denoise: float = 0.6,
+    negative_prompt: str = "text, watermark, signature, logo, blurry, low quality",
+    denoise: float = 0.8,
     use_lcm_lora: bool = True,
     # V2.3.8.6：SD 蒙版膨胀系数（推理蒙版与贴回蒙版统一使用）
     mask_dilate_mode: str = "ratio",
@@ -274,6 +275,7 @@ def _create_sd_inpainting(
         num_inference_steps=num_inference_steps,
         guidance_scale=guidance_scale,
         prompt=prompt,
+        negative_prompt=negative_prompt,
         denoise=denoise,
         use_lcm_lora=use_lcm_lora,
         mask_dilate_mode=mask_dilate_mode,

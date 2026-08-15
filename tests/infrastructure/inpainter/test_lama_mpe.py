@@ -17,8 +17,8 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from manga_translator.core.inpainter._lama_base import _OnnxLaMaInpainter
-from manga_translator.core.inpainter.lama_mpe import LaMaMpeInpainter
+from manga_translator.infrastructure.inpainter._lama_base import _OnnxLaMaInpainter
+from manga_translator.infrastructure.inpainter.lama_mpe import LaMaMpeInpainter
 
 
 # ---------- 辅助函数 ----------
@@ -71,7 +71,7 @@ def test_lama_mpe_ensure_model_skips_existing(tmp_path: Path):
 
     inpainter = LaMaMpeInpainter(models_dir=models_dir)
 
-    with patch("manga_translator.core.inpainter._lama_base.download_weight") as mock_dl:
+    with patch("manga_translator.infrastructure.inpainter._lama_base.download_weight") as mock_dl:
         result = inpainter._ensure_model()
         mock_dl.assert_not_called()
 
@@ -90,7 +90,7 @@ def test_lama_mpe_ensure_model_downloads_when_missing(tmp_path: Path):
         dest.write_bytes(b"fake-onnx-bytes")
         return dest
 
-    with patch("manga_translator.core.inpainter._lama_base.download_weight", side_effect=_fake_download) as mock_dl:
+    with patch("manga_translator.infrastructure.inpainter._lama_base.download_weight", side_effect=_fake_download) as mock_dl:
         result = inpainter._ensure_model()
 
     mock_dl.assert_called_once()
@@ -224,8 +224,8 @@ def test_lama_mpe_device_passed_to_pick_providers(tmp_path: Path):
     weight.parent.mkdir(parents=True, exist_ok=True)
     weight.write_bytes(b"fake")
 
-    with patch("manga_translator.core.inpainter._lama_base.pick_onnx_providers") as mock_pick:
-        with patch("manga_translator.core.inpainter._lama_base.create_onnx_session") as mock_create:
+    with patch("manga_translator.infrastructure.inpainter._lama_base.pick_onnx_providers") as mock_pick:
+        with patch("manga_translator.infrastructure.inpainter._lama_base.create_onnx_session") as mock_create:
             mock_pick.return_value = ["CUDAExecutionProvider"]
             mock_create.return_value = _make_mock_session()
             inpainter._get_session()

@@ -247,15 +247,35 @@ class TextDetBase(nn.Module):
         return blks[0], mask, lines
 
 class TextDetBaseDNN:
-    def __init__(self, input_size, model_path):
+    """ONNX 推理后端（V2.2.2.2：改用 onnxruntime 替代 cv2.dnn，支持 GPU）。
+
+    cv2.dnn 的 CUDA 后端需要 OpenCV 编译时启用 CUDA 支持（pip 安装的
+    opencv-python 默认不带 CUDA），因此原实现只能 CPU 推理（~1s/张）。
+    改用 onnxruntime-gpu 后，CUDAExecutionProvider 可用，GPU 推理 ~0.025s/张。
+
+    输出顺序按 ONNX 模型定义：[blk, seg(1ch), det(2ch)]，
+    与 cv2.dnn 某些版本反转 seg/det 的行为不同，inference.py 中
+    `if self.backend == 'opencv'` 的顺序修正分支不再触发。
+    """
+
+    def __init__(self, input_size, model_path, device='cpu'):
+        import onnxruntime as ort
         self.input_size = input_size
-        self.model = cv2.dnn.readNetFromONNX(model_path)
-        self.uoln = self.model.getUnconnectedOutLayersNames()
-    
+        # device 映射：cuda → CUDAExecutionProvider，cpu → CPUExecutionProvider
+        if device == 'cuda':
+            providers = ['CUDAExecutionProvider', 'CPUExecutionProvider']
+        else:
+            providers = ['CPUExecutionProvider']
+        self.session = ort.InferenceSession(model_path, providers=providers)
+        self.input_name = self.session.get_inputs()[0].name
+        self.device = device
+
     def __call__(self, im_in):
-        blob = cv2.dnn.blobFromImage(im_in, scalefactor=1 / 255.0, size=(self.input_size, self.input_size))
-        self.model.setInput(blob)
-        blks, mask, lines_map  = self.model.forward(self.uoln)
+        # im_in 已由 preprocess_img 完成 BGR→RGB、letterbox、CHW、/255
+        # 直接传入 onnxruntime（无需 blobFromImage 重复处理）
+        outs = self.session.run(None, {self.input_name: im_in})
+        # ONNX 模型输出顺序固定：blk, seg(1ch, mask), det(2ch, lines_map)
+        blks, mask, lines_map = outs
         return blks, mask, lines_map
 
 if __name__ == '__main__':

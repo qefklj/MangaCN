@@ -28,9 +28,9 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from PIL import Image
+from PIL import Image, ImageChops, ImageDraw
 
-from ._large_image import (
+from ._large_image_ops import (
     BBoxGroup,
     InferenceRegion,
     compute_inference_region,
@@ -45,7 +45,14 @@ from ._onnx_utils import (
 )
 from ._topaz_upscale import is_available as topaz_available
 from ._topaz_upscale import upscale_image as topaz_upscale
-from .base import BBox, clamp_bbox, expand_bbox, mask_to_fill_bbox
+from .base import (
+    BBox,
+    clamp_bbox,
+    compute_total_dilate_px,
+    expand_bbox,
+    load_and_dilate_mask,
+    mask_to_fill_bbox,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +65,7 @@ class LargeImageMixin:
         - 小图（总像素 ≤ large_image_threshold）：整图单次推理
         - 大图：bbox 为单位的分块修复，避免整图缩放导致的信息损失
 
-    像素保持约束在 _large_image.compute_inference_region 中保证。
+    像素保持约束在 _large_image_ops.compute_inference_region 中保证。
     """
 
     # 子类必须覆盖以下类属性
@@ -79,7 +86,7 @@ class LargeImageMixin:
         """clamp 多个 bbox，返回限制到图像边界后的列表。"""
         return [clamp_bbox(bbox, w, h) for bbox in bboxes]
 
-    def fill(self, image: Image.Image, bbox: BBox) -> Image.Image:
+    def fill(self, image: Image.Image, bbox: BBox, mask=None) -> Image.Image:
         """对 image 中 bbox 区域执行修复，返回新图像。
 
         单 bbox 走整图推理流程（不触发分块，分块仅用于 fill_many 大图多 bbox）。
@@ -108,6 +115,7 @@ class LargeImageMixin:
         bboxes: list[BBox],
         fill_expand_ratio: float = 0.0,
         mask_paths: list[str | None] | None = None,
+        mask_dilate_px: int = 0,
     ) -> Image.Image:
         """V1.18.2：按原图总像素切换整图/分块修复。
 
@@ -123,14 +131,22 @@ class LargeImageMixin:
         V1.19.0 新增 mask_paths：每 bbox 对应的精确文字像素 mask 文件路径。
         mask_paths[i] 非 None 时，贴回阶段使用 mask 区域
         （+ fill_expand_ratio 膨胀）而非完整 bbox，避免擦除非文字区域。
+
+        V2.1.0.4 新增 mask_dilate_px：mask 形态学膨胀像素数。
+        mask 有效时按膨胀后 mask 形状贴回（非矩形），三者叠加。
+        mask 缺失时回退 bbox + fill_expand_ratio 矩形贴回。
         """
         img = image.convert("RGB").copy()
         if not bboxes:
             return img
         w, h = img.size
         if w * h <= self._large_image_threshold:
-            return self._fill_full_image(img, bboxes, fill_expand_ratio, mask_paths)
-        return self._fill_tiled(img, bboxes, fill_expand_ratio, mask_paths)
+            return self._fill_full_image(
+                img, bboxes, fill_expand_ratio, mask_paths, mask_dilate_px,
+            )
+        return self._fill_tiled(
+            img, bboxes, fill_expand_ratio, mask_paths, mask_dilate_px,
+        )
 
     def _fill_full_image(
         self,
@@ -138,6 +154,7 @@ class LargeImageMixin:
         bboxes: list[BBox],
         fill_expand_ratio: float = 0.0,
         mask_paths: list[str | None] | None = None,
+        mask_dilate_px: int = 0,
     ) -> Image.Image:
         """V1.17.10 整图单次推理：合并所有 bbox 为单 mask，单次推理。
 
@@ -145,6 +162,9 @@ class LargeImageMixin:
         V1.18.6：fill_expand_ratio > 0 时贴回范围在原 bbox 基础上扩，
         消除 bbox 边缘残留文字点。推理 mask 仍用原 bbox（不影响推理）。
         V1.19.0：mask_paths 非 None 时，贴回使用 mask 区域（+ fill_expand_ratio 膨胀）。
+        V2.1.0.4：mask 有效时按膨胀后 mask 形状贴回（非矩形），三者叠加。
+        合并所有 block 的膨胀 mask 为单个 alpha mask，一次 paste restored。
+        mask 缺失的 block 用 bbox + fill_expand_ratio 矩形加入合并 mask。
         """
         w, h = img.size
         clamped_list = self._clamp_bboxes(bboxes, w, h)
@@ -158,19 +178,42 @@ class LargeImageMixin:
         inpainted = Image.fromarray(result_arr, "RGB")
         restored = restore_from_pad(inpainted, pad_info)
 
-        # V1.18.6：贴回时按 fill_expand_ratio 在原 bbox 基础上扩
-        # V1.19.0：mask_paths 非 None 时用 mask 区域代替 bbox
-        result_img = img
+        # V2.1.0.4：按 mask 形状（膨胀+扩边）贴回，mask 缺失时回退矩形
+        # 合并所有 block 的 alpha mask 为单个 mask，一次 paste restored
+        combined_mask = Image.new("L", (w, h), 0)
+        has_any = False
+        draw = ImageDraw.Draw(combined_mask)
         for i, clamped in enumerate(clamped_list):
-            if mask_paths and i < len(mask_paths) and mask_paths[i] is not None:
-                paste_bbox = self._mask_path_to_paste_bbox(
-                    mask_paths[i], clamped, fill_expand_ratio, w, h,
-                )
-            elif fill_expand_ratio > 0:
-                paste_bbox = expand_bbox(clamped, fill_expand_ratio, w, h)
+            mask_path = mask_paths[i] if mask_paths and i < len(mask_paths) else None
+            # 计算总膨胀像素 = mask_dilate_px + fill_expand_ratio 转换的像素
+            total_dilate = compute_total_dilate_px(
+                mask_dilate_px, fill_expand_ratio, clamped,
+            )
+            block_mask = load_and_dilate_mask(mask_path, total_dilate, w, h)
+            if block_mask is not None:
+                # 合并膨胀 mask（取并集）
+                combined_mask = ImageChops.lighter(combined_mask, block_mask)
+                has_any = True
             else:
-                paste_bbox = clamped
-            result_img = composite_inpaint(result_img, restored, paste_bbox)
+                # mask 缺失：用 bbox + fill_expand_ratio 矩形加入合并 mask
+                if mask_path is not None:
+                    paste_bbox = self._mask_path_to_paste_bbox(
+                        mask_path, clamped, fill_expand_ratio, w, h,
+                    )
+                elif fill_expand_ratio > 0:
+                    paste_bbox = expand_bbox(clamped, fill_expand_ratio, w, h)
+                else:
+                    paste_bbox = clamped
+                x1, y1, x2, y2 = paste_bbox
+                if x2 > x1 and y2 > y1:
+                    draw.rectangle([x1, y1, x2 - 1, y2 - 1], fill=255)
+                has_any = True
+
+        if has_any:
+            result_img = img.copy()
+            result_img.paste(restored, (0, 0), combined_mask)
+        else:
+            result_img = img
         return result_img
 
     def _fill_tiled(
@@ -179,6 +222,7 @@ class LargeImageMixin:
         bboxes: list[BBox],
         fill_expand_ratio: float = 0.0,
         mask_paths: list[str | None] | None = None,
+        mask_dilate_px: int = 0,
     ) -> Image.Image:
         """V1.18.2 大图分块修复：小 bbox 合并 + 3 档分级 + 贴回。
 
@@ -194,6 +238,7 @@ class LargeImageMixin:
         保留参数签名是为了与 fill_many 接口一致，便于未来扩展。
 
         V1.19.0：mask_paths 非 None 时，贴回使用 mask 区域（+ fill_expand_ratio 膨胀）。
+        V2.1.0.4：mask_dilate_px 透传给 _paste_back，mask 有效时按膨胀形状贴回。
         """
         w, h = img.size
         groups = merge_small_bboxes(
@@ -214,7 +259,10 @@ class LargeImageMixin:
                 sum_threshold=self._bbox_sum_threshold,
             )
             restored = self._infer_region(img, region)
-            self._paste_back(img, restored, group, region, bbox_to_mask, fill_expand_ratio)
+            self._paste_back(
+                img, restored, group, region,
+                bbox_to_mask, fill_expand_ratio, mask_dilate_px,
+            )
         return img
 
     def _infer_region(self, img: Image.Image, region: InferenceRegion) -> Image.Image:
@@ -263,6 +311,7 @@ class LargeImageMixin:
         region: InferenceRegion,
         bbox_to_mask: dict[BBox, str] | None = None,
         fill_expand_ratio: float = 0.0,
+        mask_dilate_px: int = 0,
     ) -> None:
         """把推理结果贴回原图：每个 original bbox 独立 crop + 超分（档3）+ paste。
 
@@ -273,16 +322,26 @@ class LargeImageMixin:
         (orig_w // k, orig_h // k)，Topaz 超分用 --width/--height 精确指定原尺寸。
 
         V1.19.0：bbox_to_mask 非 None 时，贴回使用 mask 区域（+ fill_expand_ratio 膨胀）。
+        V2.1.0.4：mask 有效时按膨胀后 mask 形状贴回（非矩形），三者叠加。
+        mask 缺失时回退矩形贴回。needs_upscale 场景 mask 也同步缩放。
         """
         cx1, cy1 = region.crop_bbox[0], region.crop_bbox[1]
         k = region.scale_factor
         img_w, img_h = img.size
         for orig in group.originals:
+            mask_path = bbox_to_mask.get(orig) if bbox_to_mask else None
+            # V2.1.0.4：计算总膨胀像素，加载并膨胀 mask
+            total_dilate = compute_total_dilate_px(
+                mask_dilate_px, fill_expand_ratio, orig,
+            )
+            block_mask = load_and_dilate_mask(mask_path, total_dilate, img_w, img_h)
             # V1.19.0：确定贴回 bbox（mask 优先，否则原 bbox + fill_expand_ratio）
-            if bbox_to_mask and orig in bbox_to_mask:
+            if mask_path is not None:
                 paste_bbox = self._mask_path_to_paste_bbox(
-                    bbox_to_mask[orig], orig, fill_expand_ratio, img_w, img_h,
+                    mask_path, orig, fill_expand_ratio, img_w, img_h,
                 )
+            elif fill_expand_ratio > 0:
+                paste_bbox = expand_bbox(orig, fill_expand_ratio, img_w, img_h)
             else:
                 paste_bbox = orig
             # paste_bbox 在 restored（缩放后 crop 坐标系）的位置
@@ -304,7 +363,16 @@ class LargeImageMixin:
                 target_w = paste_bbox[2] - paste_bbox[0]
                 target_h = paste_bbox[3] - paste_bbox[1]
                 cropped = self._upscale(cropped, target_w, target_h)
-            img.paste(cropped, (paste_bbox[0], paste_bbox[1]))
+            # V2.1.0.4：mask 有效时按 mask alpha 贴回，否则矩形贴回
+            if block_mask is not None:
+                # mask 是原图坐标系，crop 到 paste_bbox 区域
+                mask_crop = block_mask.crop(paste_bbox)
+                if region.needs_upscale:
+                    # mask 也缩放到 cropped 尺寸（与 restored crop 同步）
+                    mask_crop = mask_crop.resize(cropped.size, Image.LANCZOS)
+                img.paste(cropped, (paste_bbox[0], paste_bbox[1]), mask_crop)
+            else:
+                img.paste(cropped, (paste_bbox[0], paste_bbox[1]))
 
     def _upscale(self, image: Image.Image, target_w: int, target_h: int) -> Image.Image:
         """Topaz 超分；不可用时用 LANCZOS 兜底（仅档 3，保证尺寸精确）。

@@ -58,6 +58,84 @@ def test_run_inference_defaults(sd_inp):
 
 
 # ---------------------------------------------------------------------------
+# V2.3.9.2：双级别 mask（核心区挖空，避免原图文字 latent 参考）
+# ---------------------------------------------------------------------------
+
+
+def test_run_inference_hollow_mask_blanks_core_region(sd_inp):
+    """传 hollow_mask 时，传给 diffusers 的 image 中核心区被替换为背景色（非原图）。"""
+    fake_pipe = MagicMock()
+    fake_pipe.return_value.images = [Image.new("RGB", (64, 64))]
+    sd_inp._pipe = fake_pipe
+    # 原图：左侧白色、右侧黑色，形成高对比
+    arr = np.full((64, 64, 3), 255, dtype=np.uint8)
+    arr[:, 32:] = 0  # 右侧全黑
+    img = Image.fromarray(arr, "RGB")
+    # 推理 mask：整图（重绘范围）
+    mask = Image.new("L", (64, 64), 255)
+    # hollow_mask：仅覆盖右侧（原图黑色区域）
+    hollow = Image.new("L", (64, 64), 0)
+    hollow_arr = np.zeros((64, 64), dtype=np.uint8)
+    hollow_arr[:, 32:] = 255
+    hollow = Image.fromarray(hollow_arr, "L")
+
+    sd_inp._run_inference(img, mask, hollow_mask=hollow)
+    _, kwargs = fake_pipe.call_args
+    sent_img = kwargs["image"]
+    sent_arr = np.array(sent_img.convert("RGB"))
+    # 核心区（右侧）应被背景色填充，不再是纯黑
+    right_region = sent_arr[:, 32:]
+    assert right_region.min() > 0, "核心区应被挖空填背景色，不应保留原图黑色"
+    # 左侧（非核心区）保持原图白色
+    left_region = sent_arr[:, :32]
+    assert left_region.mean() > 250, "非核心区应保留原图"
+
+
+def test_run_inference_hollow_mask_none_keeps_image(sd_inp):
+    """不传 hollow_mask 时，image 原样传给 diffusers（行为不变）。"""
+    fake_pipe = MagicMock()
+    fake_pipe.return_value.images = [Image.new("RGB", (64, 64))]
+    sd_inp._pipe = fake_pipe
+    arr = np.full((64, 64, 3), 0, dtype=np.uint8)
+    arr[:, :32] = 255
+    img = Image.fromarray(arr, "RGB")
+    sd_inp._run_inference(img, Image.new("L", (64, 64), 255))
+    _, kwargs = fake_pipe.call_args
+    sent = np.array(kwargs["image"].convert("RGB"))
+    assert np.array_equal(sent, arr), "hollow_mask=None 时 image 不应被修改"
+
+
+def test_run_inference_hollow_mask_whole_mask_blanks_all(sd_inp):
+    """hollow_mask 与 mask 完全一致（整个重绘区挖空）时，重绘区全部填背景色。
+
+    V2.3.9.2 双级别 mask 的实际调用形态：fill()/整图/group 路径均以
+    hollow_mask = 推理 mask（挖空整个重绘区，避免 VAE 感受野渗入文字）。
+    白色块状 mask 区域外保留原图作为上下文。
+    """
+    fake_pipe = MagicMock()
+    fake_pipe.return_value.images = [Image.new("RGB", (64, 64))]
+    sd_inp._pipe = fake_pipe
+    # 原图：左上 32×32 文字区为纯黑（高对比），其余为白
+    arr = np.full((64, 64, 3), 255, dtype=np.uint8)
+    arr[:32, :32] = 0
+    img = Image.fromarray(arr, "RGB")
+    # mask 与 hollow 一致：仅覆盖左上 32×32（文字区）
+    region = np.zeros((64, 64), dtype=np.uint8)
+    region[:32, :32] = 255
+    mask = hollow = Image.fromarray(region, "L")
+
+    sd_inp._run_inference(img, mask, hollow_mask=hollow)
+    _, kwargs = fake_pipe.call_args
+    sent = np.array(kwargs["image"].convert("RGB"))
+    # 挖空区（左上）不再含原图纯黑——已填背景色
+    assert sent[:32, :32].mean() > 50, "挖空区不应保留原图黑色"
+    # 挖空区应有内容（不是全黑），且与纯黑原图可区分
+    assert sent[:32, :32].std() < 80, "挖空区应为平滑填充而非噪声"
+    # 非挖空区（右下）保留原图白色
+    assert sent[32:, 32:].mean() > 250, "非挖空区应保留原图"
+
+
+# ---------------------------------------------------------------------------
 # Task 5：_repair_with_retry 重修复闭环
 # ---------------------------------------------------------------------------
 
@@ -82,7 +160,7 @@ def test_repair_with_retry_first_pass(sd_inp):
 
 
 def test_repair_with_retry_hits_kth(sd_inp):
-    """首次 (1.5,0.6) 检出含色块；循环第 5 组 (1.5,0.8) 未检出含色块 → 采用该次结果。"""
+    """首次 (1.5,0.8) 检出含色块；循环第 5 组 (1.5,0.8) 未检出含色块 → 采用该次结果。"""
     calls = []
 
     def infer(g, d):
@@ -95,7 +173,7 @@ def test_repair_with_retry_hits_kth(sd_inp):
     _, passed = sd_inp._repair_with_retry(infer, detect, None, None)
     assert passed is True
     assert calls == [
-        (1.5, 0.6),   # 首次：用户默认（检出含色块 → 进入重修复）
+        (1.5, 0.8),   # 首次：用户默认（self._guidance_scale=1.5, self._denoise=0.8，检出含色块 → 进入重修复）
         (1.1, 0.6), (1.1, 0.8), (1.1, 1.0), (1.5, 0.6), (1.5, 0.8),
     ]
     assert len(calls) == 6

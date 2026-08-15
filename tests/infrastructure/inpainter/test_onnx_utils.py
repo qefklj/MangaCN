@@ -12,7 +12,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from PIL import Image
 
-from manga_translator.core.inpainter._onnx_utils import (
+from manga_translator.infrastructure.inpainter._onnx_utils import (
     DEFAULT_INPUT_SIZE,
     PadInfo,
     build_mask,
@@ -77,7 +77,7 @@ def test_download_weight_skips_existing(tmp_path: Path):
     dest = tmp_path / "model.onnx"
     dest.write_bytes(b"existing")
 
-    with patch("manga_translator.core.inpainter._onnx_utils.urlopen") as mock_url:
+    with patch("manga_translator.infrastructure.inpainter._onnx_utils.urlopen") as mock_url:
         result = download_weight("http://example.com/model.onnx", dest)
         mock_url.assert_not_called()
     assert result == dest
@@ -94,7 +94,7 @@ def test_download_weight_success(tmp_path: Path):
     mock_resp.__enter__ = MagicMock(return_value=mock_resp)
     mock_resp.__exit__ = MagicMock(return_value=False)
 
-    with patch("manga_translator.core.inpainter._onnx_utils.urlopen", return_value=mock_resp):
+    with patch("manga_translator.infrastructure.inpainter._onnx_utils.urlopen", return_value=mock_resp):
         result = download_weight("http://example.com/model.onnx", dest)
 
     assert result == dest
@@ -114,7 +114,7 @@ def test_download_weight_sha256_mismatch(tmp_path: Path):
     mock_resp.__exit__ = MagicMock(return_value=False)
 
     expected_sha = "0" * 64  # 错误的 sha256
-    with patch("manga_translator.core.inpainter._onnx_utils.urlopen", return_value=mock_resp):
+    with patch("manga_translator.infrastructure.inpainter._onnx_utils.urlopen", return_value=mock_resp):
         with pytest.raises(ModelDownloadError, match="SHA256"):
             download_weight("http://example.com/model.onnx", dest, sha256=expected_sha)
 
@@ -133,7 +133,7 @@ def test_download_weight_sha256_match(tmp_path: Path):
     mock_resp.__enter__ = MagicMock(return_value=mock_resp)
     mock_resp.__exit__ = MagicMock(return_value=False)
 
-    with patch("manga_translator.core.inpainter._onnx_utils.urlopen", return_value=mock_resp):
+    with patch("manga_translator.infrastructure.inpainter._onnx_utils.urlopen", return_value=mock_resp):
         result = download_weight("http://example.com/model.onnx", dest, sha256=expected_sha)
 
     assert result == dest
@@ -144,7 +144,7 @@ def test_download_weight_network_error(tmp_path: Path):
     """网络错误 → 抛 ModelDownloadError + 清理 .part。"""
     dest = tmp_path / "model.onnx"
 
-    with patch("manga_translator.core.inpainter._onnx_utils.urlopen") as mock_url:
+    with patch("manga_translator.infrastructure.inpainter._onnx_utils.urlopen") as mock_url:
         mock_url.side_effect = OSError("network down")
         with pytest.raises(ModelDownloadError, match="下载失败"):
             download_weight("http://example.com/model.onnx", dest)

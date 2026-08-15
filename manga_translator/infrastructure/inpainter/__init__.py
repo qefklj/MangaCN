@@ -8,6 +8,8 @@
     - lama_mpe：LaMa fp32 ONNX，漫画文字擦除（需 onnxruntime）
     - lama_large：LaMa large ONNX，复杂背景兜底（需 onnxruntime）
     - big_lama_manga：漫画特化 LaMa TorchScript，漫画线稿/网点还原（需 torch）
+    - lama_manga：漫画特化 LaMa ONNX（512×512），漫画线稿/网点还原（需 onnxruntime）
+    - lama_manga_dynamic：漫画特化 LaMa ONNX（动态输入），原图分辨率直接推理（需 onnxruntime）
 
 V1.18.1：white 后端重命名为 solid_fill（避角采样优化），新增 dominant_fill 后端。
 V1.18.6：新增 grid_fill 后端（网格背景填充，保留 screentone 周期）。
@@ -19,10 +21,15 @@ from .factory import (
     NAME_DOMINANT_FILL,
     NAME_GRID_FILL,
     NAME_LAMA_LARGE,
+    NAME_LAMA_MANGA,
+    NAME_LAMA_MANGA_DYNAMIC,
     NAME_LAMA_MPE,
+    NAME_SD_INPAINTING,
     NAME_SOLID_FILL,
     available_backends,
+    clear_inpainter_cache,
     create_inpainter,
+    get_inpainter,
     is_supported,
 )
 from .grid_fill import GridFillInpainter
@@ -37,6 +44,8 @@ __all__ = [
     "DominantFillInpainter",
     "GridFillInpainter",
     "create_inpainter",
+    "get_inpainter",
+    "clear_inpainter_cache",
     "available_backends",
     "is_supported",
     "NAME_SOLID_FILL",
@@ -45,4 +54,7 @@ __all__ = [
     "NAME_LAMA_MPE",
     "NAME_LAMA_LARGE",
     "NAME_BIG_LAMA_MANGA",
+    "NAME_LAMA_MANGA",
+    "NAME_LAMA_MANGA_DYNAMIC",
+    "NAME_SD_INPAINTING",
 ]

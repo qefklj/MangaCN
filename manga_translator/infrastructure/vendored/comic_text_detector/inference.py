@@ -72,13 +72,14 @@ def preprocess_img(img, input_size=(1024, 1024), device='cpu', bgr2rgb=True, hal
     if bgr2rgb:
         img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
     img_in, ratio, (dw, dh) = letterbox(img, new_shape=input_size, auto=False, stride=64)
+    # V2.2.2.2：CHW 转换 + /255 归一化总是执行（torch 和 onnxruntime 均需要）
+    # to_tensor 仅控制是否转为 torch tensor
+    img_in = img_in.transpose((2, 0, 1))[::-1]  # HWC to CHW, RGB to BGR
+    img_in = np.array([np.ascontiguousarray(img_in)]).astype(np.float32) / 255
     if to_tensor:
-        img_in = img_in.transpose((2, 0, 1))[::-1]  # HWC to CHW, BGR to RGB
-        img_in = np.array([np.ascontiguousarray(img_in)]).astype(np.float32) / 255
-        if to_tensor:
-            img_in = torch.from_numpy(img_in).to(device)
-            if half:
-                img_in = img_in.half()
+        img_in = torch.from_numpy(img_in).to(device)
+        if half:
+            img_in = img_in.half()
     return img_in, ratio, int(dw), int(dh)
 
 def postprocess_mask(img: Union[torch.Tensor, np.ndarray], thresh=None):
@@ -97,8 +98,9 @@ def postprocess_mask(img: Union[torch.Tensor, np.ndarray], thresh=None):
 
     return img.astype(np.uint8)
 
-def postprocess_yolo(det, conf_thresh, nms_thresh, resize_ratio, sort_func=None):
-    det = non_max_suppression(det, conf_thresh, nms_thresh)[0]
+def postprocess_yolo(det, conf_thresh, nms_thresh, resize_ratio, sort_func=None, agnostic=True):
+    # V2.2.2.3：agnostic=True 跨 class NMS，合并不同语言的重叠框（如 ja/eng 混检场景）
+    det = non_max_suppression(det, conf_thresh, nms_thresh, agnostic=agnostic)[0]
     # bbox = det[..., 0:4]
     if det.device != 'cpu':
         det = det.detach_().cpu().numpy()
@@ -116,18 +118,19 @@ class TextDetector:
     lang_list = ['eng', 'ja', 'unknown']
     langcls2idx = {'eng': 0, 'ja': 1, 'unknown': 2}
 
-    def __init__(self, model_path, input_size=1024, device='cpu', half=False, nms_thresh=0.35, conf_thresh=0.4, mask_thresh=0.3, act='leaky'):
+    def __init__(self, model_path, input_size=1024, device='cpu', half=False, nms_thresh=0.35, conf_thresh=0.4, mask_thresh=0.3, act='leaky', nms_agnostic=True):
         super(TextDetector, self).__init__()
         cuda = device == 'cuda'
 
         if Path(model_path).suffix == '.onnx':
-            self.model = cv2.dnn.readNetFromONNX(model_path)
-            self.net = TextDetBaseDNN(input_size, model_path)
-            self.backend = 'opencv'
+            # V2.2.2.2：改用 onnxruntime 替代 cv2.dnn，支持 GPU 加速
+            # backend='onnxruntime'：inference.py 中 opencv 顺序反转分支不再触发
+            self.net = TextDetBaseDNN(input_size, model_path, device=device)
+            self.backend = 'onnxruntime'
         else:
             self.net = TextDetBase(model_path, device=device, act=act)
             self.backend = 'torch'
-        
+
         if isinstance(input_size, int):
             input_size = (input_size, input_size)
         self.input_size = input_size
@@ -135,6 +138,8 @@ class TextDetector:
         self.half = half
         self.conf_thresh = conf_thresh
         self.nms_thresh = nms_thresh
+        # V2.2.2.3：跨 class NMS，合并不同语言的重叠框（默认开启）
+        self.nms_agnostic = nms_agnostic
         self.seg_rep = SegDetectorRepresenter(thresh=0.3)
 
     @torch.no_grad()
@@ -145,7 +150,7 @@ class TextDetector:
         blks, mask, lines_map = self.net(img_in)
 
         resize_ratio = (im_w / (self.input_size[0] - dw), im_h / (self.input_size[1] - dh))
-        blks = postprocess_yolo(blks, self.conf_thresh, self.nms_thresh, resize_ratio)
+        blks = postprocess_yolo(blks, self.conf_thresh, self.nms_thresh, resize_ratio, agnostic=self.nms_agnostic)
 
         if self.backend == 'opencv':
             if mask.shape[1] == 2:     # some version of opencv spit out reversed result

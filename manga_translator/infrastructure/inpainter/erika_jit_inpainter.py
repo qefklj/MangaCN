@@ -108,7 +108,7 @@ class MangaInpainter:
             self._model = torch.jit.load(str(model_path), map_location=device).eval()
         return self._model
 
-    def fill(self, image: Image.Image, bbox: BBox) -> Image.Image:
+    def fill(self, image: Image.Image, bbox: BBox, mask=None) -> Image.Image:
         """对 image 中 bbox 区域执行 manga_inpaintor 修复，返回新图像。"""
         # 1. RGB 转换 + 复制（避免修改原图）
         img = image.convert("RGB").copy()

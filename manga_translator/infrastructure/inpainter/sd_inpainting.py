@@ -60,6 +60,8 @@ _LCM_LORA_SUBDIR = "lcm-lora-sdv1.5"
 _DEFAULT_NUM_STEPS = 6
 _DEFAULT_GUIDANCE_SCALE = 1.5
 _DEFAULT_PROMPT = "anime background, clean, no text, seamless texture"
+# V2.3.11.1：SD 反向提示词默认值
+_DEFAULT_NEGATIVE_PROMPT = "text, watermark, signature, logo, blurry, low quality"
 
 # 大图/小图切换阈值（默认 1048576 = 1024×1024）
 _DEFAULT_LARGE_IMAGE_THRESHOLD = 1048576
@@ -102,7 +104,8 @@ class SDInpaintingInpainter(InpainterMixin):
         num_inference_steps: int = _DEFAULT_NUM_STEPS,
         guidance_scale: float = _DEFAULT_GUIDANCE_SCALE,
         prompt: str = _DEFAULT_PROMPT,
-        denoise: float = 0.6,
+        negative_prompt: str = _DEFAULT_NEGATIVE_PROMPT,
+        denoise: float = 0.8,
         use_lcm_lora: bool = True,
         # V2.3.8.6：SD 蒙版膨胀系数（推理蒙版与贴回蒙版统一使用）
         mask_dilate_mode: str = "ratio",
@@ -156,6 +159,7 @@ class SDInpaintingInpainter(InpainterMixin):
         self._num_inference_steps = num_inference_steps
         self._guidance_scale = guidance_scale
         self._prompt = prompt
+        self._negative_prompt = negative_prompt
         self._denoise = max(0.1, min(2.0, denoise))
         self._use_lcm_lora = use_lcm_lora
         # V2.3.8.6：SD 蒙版膨胀系数
@@ -181,6 +185,20 @@ class SDInpaintingInpainter(InpainterMixin):
             return max(0, int(self._mask_dilate_px))
         long_side = max(img_w, img_h)
         return max(1, int(long_side * self._mask_dilate_ratio))
+
+    @staticmethod
+    def _pad_mask_to_input(mask_np: np.ndarray) -> Image.Image:
+        """原始尺寸 mask → 512×512 padded L 图（LANCZOS 缩放后重新二值化）。
+
+        V2.3.8.3：LANCZOS 缩放产生灰度边缘，diffusers 按 0.5 阈值二值化，
+        边缘灰值被误判为"保留"导致文字轮廓残留，缩放后重新二值化。
+        """
+        mask_img = Image.fromarray(mask_np, "L").convert("RGB")
+        padded, _ = resize_with_pad(mask_img, _SD_INPUT_SIZE)
+        padded = padded.convert("L")
+        arr = np.array(padded)
+        arr = (arr > 127).astype(np.uint8) * 255
+        return Image.fromarray(arr, "L")
 
     # ------------------------------------------------------------------
     # 单 bbox 修复（fill）
@@ -241,10 +259,18 @@ class SDInpaintingInpainter(InpainterMixin):
         mask_padded_arr = (mask_padded_arr > 127).astype(np.uint8) * 255
         mask_padded = Image.fromarray(mask_padded_arr, "L")
 
+        # V2.3.9.2：核心挖空区 = 整个 SD 蒙版膨胀区域（推理 mask）。
+        # 实测仅挖"原始 mask + 恒定小膨胀"无效：VAE 感受野约 8 latent 像素，
+        # mask 环带内的文字边缘仍会渗入 latent。挖空整个重绘区域最可靠。
+        hollow_padded = mask_padded
+
         # V2.3.9：色块检测 + 重修复闭环（仅 SD 后端启用检测时）
         if self._color_block_detect:
             def _infer(g: float, d: float) -> Image.Image:
-                arr = self._run_inference(img_padded, mask_padded, strength=d, guidance_scale=g)
+                arr = self._run_inference(
+                    img_padded, mask_padded, strength=d, guidance_scale=g,
+                    hollow_mask=hollow_padded,
+                )
                 return restore_from_pad(Image.fromarray(arr, "RGB"), pad_info)
 
             def _detect(restored_img: Image.Image) -> bool:
@@ -260,7 +286,9 @@ class SDInpaintingInpainter(InpainterMixin):
                 _infer, _detect, color_block_report, report_id,
             )
         else:
-            result_arr = self._run_inference(img_padded, mask_padded)
+            result_arr = self._run_inference(
+                img_padded, mask_padded, hollow_mask=hollow_padded,
+            )
             inpainted = Image.fromarray(result_arr, "RGB")
             restored = restore_from_pad(inpainted, pad_info)
 
@@ -394,16 +422,11 @@ class SDInpaintingInpainter(InpainterMixin):
 
         # 缩放到 512×512 推理
         img_padded, pad_info = resize_with_pad(img, self.INPUT_SIZE)
-        infer_mask_img = Image.fromarray(infer_mask_np, "L")
-        infer_mask_padded, _ = resize_with_pad(
-            infer_mask_img.convert("RGB"), self.INPUT_SIZE,
-        )
-        infer_mask_padded = infer_mask_padded.convert("L")
-        # V2.3.8.3：LANCZOS 缩放产生灰度边缘，diffusers 按 0.5 阈值二值化，
-        # 边缘灰值被误判为"保留"导致文字轮廓残留，缩放后重新二值化
-        mask_padded_arr = np.array(infer_mask_padded)
-        mask_padded_arr = (mask_padded_arr > 127).astype(np.uint8) * 255
-        infer_mask_padded = Image.fromarray(mask_padded_arr, "L")
+        infer_mask_padded = self._pad_mask_to_input(infer_mask_np)
+
+        # V2.3.9.2：核心挖空区 = 整个 SD 蒙版膨胀区域（推理 mask），
+        # 避免 VAE 感受野导致文字边缘渗入 latent（灰白规则色带根因）
+        hollow_padded = infer_mask_padded
 
         # V2.3.9：色块检测 + 重修复闭环（小图整图路径）
         restored = None  # type: Image.Image | None
@@ -411,6 +434,7 @@ class SDInpaintingInpainter(InpainterMixin):
             def _infer(g: float, d: float) -> Image.Image:
                 arr = self._run_inference(
                     img_padded, infer_mask_padded, strength=d, guidance_scale=g,
+                    hollow_mask=hollow_padded,
                 )
                 return restore_from_pad(Image.fromarray(arr, "RGB"), pad_info)
 
@@ -427,7 +451,9 @@ class SDInpaintingInpainter(InpainterMixin):
                 _infer, _detect, color_block_report, _group_report_id,
             )
         if restored is None:
-            result_arr = self._run_inference(img_padded, infer_mask_padded)
+            result_arr = self._run_inference(
+                img_padded, infer_mask_padded, hollow_mask=hollow_padded,
+            )
             inpainted = Image.fromarray(result_arr, "RGB")
             restored = restore_from_pad(inpainted, pad_info)
 
@@ -520,6 +546,11 @@ class SDInpaintingInpainter(InpainterMixin):
                     mask_dilate_px=sd_dilate,
                 )
 
+            # V2.3.9.2：核心挖空区 = 整个 SD 蒙版膨胀区域（推理 mask）。
+            # 实测仅挖"原始 mask + 恒定小膨胀"无效：VAE 感受野约 8 latent 像素，
+            # mask 环带内的文字边缘仍会渗入 latent。挖空整个重绘区域最可靠。
+            hollow_mask = sd_mask
+
             # V2.3.9：group 色块归因到组内首个 bbox 的 report_id
             # （originals[0] 即该 bbox 在 bboxes 中的原对象，值相等可 index 定位）
             _group_report_id = None
@@ -542,10 +573,12 @@ class SDInpaintingInpainter(InpainterMixin):
                         _canvas_w: int = canvas.canvas_w,
                         _canvas_h: int = canvas.canvas_h,
                         _sd_mask: np.ndarray | None = sd_mask,
+                        _hollow: np.ndarray | None = hollow_mask,
                     ) -> Image.Image:
                         return self._infer_tiled(
                             _canvas_img, _canvas_w, _canvas_h,
-                            _sd_mask, guidance_scale=g, strength=d,
+                            _sd_mask, hollow_mask=_hollow,
+                            guidance_scale=g, strength=d,
                         )
                 else:
                     def _infer(
@@ -556,11 +589,13 @@ class SDInpaintingInpainter(InpainterMixin):
                         _canvas_w: int = canvas.canvas_w,
                         _canvas_h: int = canvas.canvas_h,
                         _sd_mask: np.ndarray | None = sd_mask,
+                        _hollow: np.ndarray | None = hollow_mask,
                     ) -> Image.Image:
                         return self._infer_canvas(
                             _canvas_img, _target_w, _target_h,
                             _canvas_w, _canvas_h,
-                            _sd_mask, guidance_scale=g, strength=d,
+                            _sd_mask, hollow_mask=_hollow,
+                            guidance_scale=g, strength=d,
                         )
 
                 def _detect(
@@ -581,13 +616,15 @@ class SDInpaintingInpainter(InpainterMixin):
                 if needs_split:
                     # 分块流程
                     restored_canvas = self._infer_tiled(
-                        canvas_img, canvas.canvas_w, canvas.canvas_h, sd_mask,
+                        canvas_img, canvas.canvas_w, canvas.canvas_h,
+                        sd_mask, hollow_mask=hollow_mask,
                     )
                 else:
                     # 非分块：缩放 canvas → 推理 → 恢复 canvas 尺寸
                     restored_canvas = self._infer_canvas(
                         canvas_img, target_w, target_h,
                         canvas.canvas_w, canvas.canvas_h, sd_mask,
+                        hollow_mask=hollow_mask,
                     )
 
             # 黑色填充区域不贴回
@@ -663,6 +700,7 @@ class SDInpaintingInpainter(InpainterMixin):
         canvas_w: int,
         canvas_h: int,
         sd_mask: np.ndarray | None = None,
+        hollow_mask: np.ndarray | None = None,  # V2.3.9.2
         guidance_scale: float | None = None,  # V2.3.9
         strength: float | None = None,         # V2.3.9
     ) -> Image.Image:
@@ -674,6 +712,8 @@ class SDInpaintingInpainter(InpainterMixin):
             canvas_w, canvas_h: canvas 原始尺寸
             sd_mask: 文字区域 mask（target_w × target_h，0/255）。
                 为 None 时回退为全白（整 canvas 重绘，仅用于兼容）。
+            hollow_mask: V2.3.9.2 核心挖空 mask（与 sd_mask 同尺寸，0/255），
+                推理前把该区域挖空，避免原图文字 latent 混入；None 不挖空。
             guidance_scale / strength: V2.3.9 色块重修复覆盖参数，
                 为 None 时用 self._guidance_scale / self._denoise。
 
@@ -689,9 +729,16 @@ class SDInpaintingInpainter(InpainterMixin):
         else:
             infer_mask = Image.fromarray(sd_mask, "L")
 
+        # V2.3.9.2：hollow_mask 已是 SD 输入尺寸（build_group_masks 缩放），
+        # 转为 Image 传入 _run_inference
+        hollow_img = None
+        if hollow_mask is not None:
+            hollow_img = Image.fromarray(hollow_mask, "L")
+
         # SD 推理
         result_arr = self._run_inference(
             sd_input, infer_mask, strength=strength, guidance_scale=guidance_scale,
+            hollow_mask=hollow_img,
         )
 
         # 恢复回 canvas 尺寸
@@ -706,6 +753,7 @@ class SDInpaintingInpainter(InpainterMixin):
         canvas_w: int,
         canvas_h: int,
         sd_mask: np.ndarray | None = None,
+        hollow_mask: np.ndarray | None = None,  # V2.3.9.2
         guidance_scale: float | None = None,  # V2.3.9
         strength: float | None = None,         # V2.3.9
     ) -> Image.Image:
@@ -716,6 +764,8 @@ class SDInpaintingInpainter(InpainterMixin):
             canvas_w, canvas_h: canvas 尺寸
             sd_mask: 文字区域 mask（canvas_h × canvas_w，0/255）。
                 为 None 时回退为全白（整 canvas 重绘，仅用于兼容）。
+            hollow_mask: V2.3.9.2 核心挖空 mask（canvas_h × canvas_w，0/255），
+                逐 tile 裁剪后推理前挖空；None 不挖空。
             guidance_scale / strength: V2.3.9 色块重修复覆盖参数，
                 为 None 时用 self._guidance_scale / self._denoise。
 
@@ -742,9 +792,17 @@ class SDInpaintingInpainter(InpainterMixin):
                 tile_mask_np[: ty2 - ty1, : tx2 - tx1] = sd_mask[ty1:ty2, tx1:tx2]
                 tile_mask = Image.fromarray(tile_mask_np, "L")
 
+            # V2.3.9.2：hollow tile mask（canvas 尺寸 → tile 裁剪）
+            tile_hollow = None
+            if hollow_mask is not None:
+                hollow_tile_np = np.zeros(_SD_INPUT_SIZE, dtype=np.uint8)
+                hollow_tile_np[: ty2 - ty1, : tx2 - tx1] = hollow_mask[ty1:ty2, tx1:tx2]
+                tile_hollow = Image.fromarray(hollow_tile_np, "L")
+
             # 推理
             tile_result = self._run_inference(
                 tile_padded, tile_mask, strength=strength, guidance_scale=guidance_scale,
+                hollow_mask=tile_hollow,
             )
 
             # 裁剪回 tile 尺寸
@@ -977,6 +1035,7 @@ class SDInpaintingInpainter(InpainterMixin):
         mask_padded: Image.Image,
         strength: float | None = None,
         guidance_scale: float | None = None,
+        hollow_mask: Image.Image | None = None,
     ) -> np.ndarray:
         """SD 推理：输入 image + mask（512×512），返回 uint8 ndarray (H,W,3)。
 
@@ -986,12 +1045,20 @@ class SDInpaintingInpainter(InpainterMixin):
         V2.3.9：guidance_scale 覆盖支持（色块重修复闭环使用）。
         默认 guidance_scale=self._guidance_scale；显式传入时用调用方值。
 
+        V2.3.9.2：hollow_mask 支持（双级别 mask）。
+        strength<1 时 diffusers 初始 latent = 完整原图 latent + 噪声（L734），
+        mask 区域内的原图文字会混入生成起点，造成灰白规则色带残留。
+        传 hollow_mask（与 img_padded 同尺寸，白色=核心挖空区）时，
+        推理前把核心区挖空（telea 边缘填充），使初始 latent 不含文字。
+
         Args:
             img_padded: SD 输入图像
             mask_padded: SD 推理 mask
             strength: denoise 强度（0-1，1 完全重绘）。为 None 时使用 self._denoise。
                 配置层允许上限 2.0，但 diffusers strength 语义上限为 1.0，此处 clamp 到 1.0。
             guidance_scale: CFG 引导强度。为 None 时使用 self._guidance_scale。
+            hollow_mask: V2.3.9.2 核心挖空 mask（L 模式，与 img_padded 同尺寸），
+                白色区域推理前填周围背景色（不参考原图）；None 时 image 原样传入。
         """
         pipe = self._get_pipe()
 
@@ -1005,9 +1072,24 @@ class SDInpaintingInpainter(InpainterMixin):
             math.ceil(self._num_inference_steps / s),
         )
 
+        # V2.3.9.2：核心区挖空——初始 latent 用完整原图（含文字），
+        # 挖空后文字信息不再混入生成起点（strength<1 时的灰白规则色带根因）
+        infer_img = img_padded.convert("RGB")
+        if hollow_mask is not None:
+            hm = np.array(hollow_mask.convert("L")) > 127
+            if hm.any():
+                import cv2
+
+                img_arr = np.array(infer_img, dtype=np.uint8)
+                filled = cv2.inpaint(
+                    img_arr, hm.astype(np.uint8) * 255, 3, cv2.INPAINT_TELEA,
+                )
+                infer_img = Image.fromarray(filled, "RGB")
+
         kwargs: dict[str, Any] = {
             "prompt": self._prompt,
-            "image": img_padded.convert("RGB"),
+            "negative_prompt": self._negative_prompt,
+            "image": infer_img,
             "mask_image": mask_padded.convert("RGB"),
             "num_inference_steps": effective_steps,
             "guidance_scale": g,

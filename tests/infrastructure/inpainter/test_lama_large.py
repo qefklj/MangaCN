@@ -11,8 +11,8 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 from PIL import Image
 
-from manga_translator.core.inpainter._lama_base import _OnnxLaMaInpainter
-from manga_translator.core.inpainter.lama_large import LaMaLargeInpainter
+from manga_translator.infrastructure.inpainter._lama_base import _OnnxLaMaInpainter
+from manga_translator.infrastructure.inpainter.lama_large import LaMaLargeInpainter
 
 
 def _make_mock_session(output_shape=(1, 3, 1024, 1024)):
@@ -65,7 +65,7 @@ def test_lama_large_ensure_model_uses_correct_filename(tmp_path: Path):
 
     inpainter = LaMaLargeInpainter(models_dir=models_dir)
 
-    with patch("manga_translator.core.inpainter._lama_base.download_weight", side_effect=_fake_download) as mock_dl:
+    with patch("manga_translator.infrastructure.inpainter._lama_base.download_weight", side_effect=_fake_download) as mock_dl:
         result = inpainter._ensure_model()
 
     mock_dl.assert_called_once()

@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw
 
-from manga_translator.core.inpainter.solid_fill import SolidFillInpainter
+from manga_translator.infrastructure.inpainter.solid_fill import SolidFillInpainter
 
 # bbox 内部颜色（红色）与外部颜色（蓝色）不同：
 # 采样区为 bbox 外部四条边 → 采样得到蓝色 → 填充后蓝色区域=被填充，红色区域=未被填充

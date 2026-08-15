@@ -19,7 +19,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from manga_translator.core.inpainter.manga import MangaInpainter
+from manga_translator.infrastructure.inpainter.erika_jit_inpainter import MangaInpainter
 from manga_translator.exceptions import ConfigError
 
 
@@ -87,7 +87,7 @@ def test_manga_torch_missing_in_get_model_raises_config_error(tmp_path: Path):
     inpainter = MangaInpainter(models_dir=tmp_path)
 
     with patch.dict(sys.modules, {"torch": None}):
-        with patch("manga_translator.core.inpainter.manga.download_weight") as mock_dl:
+        with patch("manga_translator.infrastructure.inpainter.erika_jit_inpainter.download_weight") as mock_dl:
             with pytest.raises(ConfigError, match="manga-translator\\[manga\\]"):
                 inpainter._get_model()
             mock_dl.assert_not_called()
@@ -105,7 +105,7 @@ def test_manga_ensure_model_skips_existing(tmp_path: Path):
 
     inpainter = MangaInpainter(models_dir=models_dir)
 
-    with patch("manga_translator.core.inpainter.manga.download_weight") as mock_dl:
+    with patch("manga_translator.infrastructure.inpainter.erika_jit_inpainter.download_weight") as mock_dl:
         result = inpainter._ensure_model()
         mock_dl.assert_not_called()
 
@@ -123,7 +123,7 @@ def test_manga_ensure_model_downloads_when_missing(tmp_path: Path):
         dest.write_bytes(b"fake-jit-bytes")
         return dest
 
-    with patch("manga_translator.core.inpainter.manga.download_weight", side_effect=_fake_download) as mock_dl:
+    with patch("manga_translator.infrastructure.inpainter.erika_jit_inpainter.download_weight", side_effect=_fake_download) as mock_dl:
         result = inpainter._ensure_model()
 
     mock_dl.assert_called_once()

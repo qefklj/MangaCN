@@ -20,7 +20,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from manga_translator.core.inpainter.grid_fill import GridFillInpainter
+from manga_translator.infrastructure.inpainter.grid_fill import GridFillInpainter
 
 # 红色 = 未填充区域；蓝色 = 拷贝源 / 填充后颜色
 _RED = (255, 0, 0)

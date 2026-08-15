@@ -1,6 +1,6 @@
-"""测试修复后端：white 实现 + 工厂 + 懒导入。
+"""测试修复后端：solid_fill 实现 + 工厂 + 懒导入。
 
-已注册三个后端：white / lama_mpe / lama_large。
+已注册三个后端：solid_fill / lama_mpe / lama_large。
 工厂使用函数注册表 + 懒导入，未安装 onnxruntime 时 import 工厂不报错。
 """
 from __future__ import annotations
@@ -12,12 +12,17 @@ from unittest.mock import MagicMock, patch
 import pytest
 from PIL import Image
 
-from manga_translator.core.inpainter import (
+from manga_translator.infrastructure.inpainter import (
     NAME_BIG_LAMA_MANGA,
+    NAME_DOMINANT_FILL,
+    NAME_GRID_FILL,
     NAME_LAMA_LARGE,
+    NAME_LAMA_MANGA,
+    NAME_LAMA_MANGA_DYNAMIC,
     NAME_LAMA_MPE,
-    NAME_WHITE,
-    WhiteFillInpainter,
+    NAME_SD_INPAINTING,
+    NAME_SOLID_FILL,
+    SolidFillInpainter,
     available_backends,
     clamp_bbox,
     create_inpainter,
@@ -25,6 +30,15 @@ from manga_translator.core.inpainter import (
     is_supported,
 )
 from manga_translator.exceptions import ConfigError
+
+# LaMa 系列后端工厂函数的默认额外参数
+_COMMON_KWARGS = dict(
+    large_image_threshold=1048576,
+    bbox_side_threshold=683,
+    bbox_merge_threshold=720,
+    bbox_sum_threshold=1400,
+    topaz_exe_path="",
+)
 
 
 def test_clamp_bbox():
@@ -52,8 +66,8 @@ def test_expand_bbox_clamp_to_boundary():
 def test_white_fill_basic():
     """V1.17.9：填充色应与 bbox 外围背景色一致（黑色背景→黑色填充）。"""
     img = Image.new("RGB", (100, 100), (0, 0, 0))
-    inpainter = WhiteFillInpainter()
-    assert inpainter.name == "white"
+    inpainter = SolidFillInpainter()
+    assert inpainter.name == NAME_SOLID_FILL
 
     result = inpainter.fill(img, (20, 30, 80, 70))
     center_pixel = result.getpixel((50, 50))
@@ -67,7 +81,7 @@ def test_white_fill_detects_gray_background():
     """V1.17.9：灰色背景应填充灰色（适配漫画灰底）。"""
     gray = (224, 224, 224)
     img = Image.new("RGB", (100, 100), gray)
-    inpainter = WhiteFillInpainter()
+    inpainter = SolidFillInpainter()
     result = inpainter.fill(img, (20, 30, 80, 70))
     assert result.getpixel((50, 50)) == gray
 
@@ -75,7 +89,7 @@ def test_white_fill_detects_gray_background():
 def test_white_fill_detects_white_background():
     """V1.17.9：白色背景应填充白色。"""
     img = Image.new("RGB", (100, 100), (255, 255, 255))
-    inpainter = WhiteFillInpainter()
+    inpainter = SolidFillInpainter()
     result = inpainter.fill(img, (20, 30, 80, 70))
     assert result.getpixel((50, 50)) == (255, 255, 255)
 
@@ -84,7 +98,7 @@ def test_white_fill_does_not_modify_original():
     """fill 不应修改原图。"""
     img = Image.new("RGB", (100, 100), (0, 0, 0))
     original_pixel = img.getpixel((50, 50))
-    inpainter = WhiteFillInpainter()
+    inpainter = SolidFillInpainter()
     inpainter.fill(img, (20, 30, 80, 70))
     assert img.getpixel((50, 50)) == original_pixel
 
@@ -92,7 +106,7 @@ def test_white_fill_does_not_modify_original():
 def test_white_fill_clamp_out_of_bounds():
     """bbox 越界覆盖整图时无外围像素，回退到白色。"""
     img = Image.new("RGB", (100, 100), (0, 0, 0))
-    inpainter = WhiteFillInpainter()
+    inpainter = SolidFillInpainter()
     result = inpainter.fill(img, (-10, -10, 200, 200))
     # bbox 覆盖整图，无外围环带像素，回退到白色
     assert result.getpixel((50, 50)) == (255, 255, 255)
@@ -101,7 +115,7 @@ def test_white_fill_clamp_out_of_bounds():
 def test_white_fill_handles_rgba():
     """RGBA 模式应转为 RGB 后处理，填充色与背景一致。"""
     img = Image.new("RGBA", (100, 100), (0, 0, 0, 255))
-    inpainter = WhiteFillInpainter()
+    inpainter = SolidFillInpainter()
     result = inpainter.fill(img, (20, 20, 80, 80))
     assert result.mode == "RGB"
     # 背景为黑色，填充色应为黑色
@@ -111,8 +125,8 @@ def test_white_fill_handles_rgba():
 # ---------- 工厂：基础 ----------
 
 def test_create_inpainter_white():
-    inpainter = create_inpainter(NAME_WHITE)
-    assert inpainter.name == NAME_WHITE
+    inpainter = create_inpainter(NAME_SOLID_FILL)
+    assert inpainter.name == NAME_SOLID_FILL
 
 
 def test_create_inpainter_white_ignores_kwargs():
@@ -122,11 +136,11 @@ def test_create_inpainter_white_ignores_kwargs():
     white 后端无构造参数，工厂内 _create_white 需吞掉 kwargs 保持调用统一。
     """
     inpainter = create_inpainter(
-        NAME_WHITE,
+        NAME_SOLID_FILL,
         models_dir=Path("/tmp/models"),
         device="cpu",
     )
-    assert inpainter.name == NAME_WHITE
+    assert inpainter.name == NAME_SOLID_FILL
 
 
 def test_create_inpainter_unknown():
@@ -135,17 +149,22 @@ def test_create_inpainter_unknown():
 
 
 def test_available_backends_phase2():
-    """四个后端全部可用。"""
+    """九个后端全部可用。"""
     backends = available_backends()
-    assert NAME_WHITE in backends
+    assert NAME_SOLID_FILL in backends
+    assert NAME_DOMINANT_FILL in backends
+    assert NAME_GRID_FILL in backends
     assert NAME_LAMA_MPE in backends
     assert NAME_LAMA_LARGE in backends
     assert NAME_BIG_LAMA_MANGA in backends
-    assert len(backends) == 4
+    assert NAME_LAMA_MANGA in backends
+    assert NAME_LAMA_MANGA_DYNAMIC in backends
+    assert NAME_SD_INPAINTING in backends
+    assert len(backends) == 9
 
 
 def test_is_supported():
-    assert is_supported(NAME_WHITE)
+    assert is_supported(NAME_SOLID_FILL)
     assert is_supported(NAME_LAMA_MPE)
     assert is_supported(NAME_LAMA_LARGE)
     assert is_supported(NAME_BIG_LAMA_MANGA)
@@ -160,7 +179,7 @@ def test_backends_registry_uses_lazy_factory_functions():
     设计原因：注册函数而非类，使得 import factory 时不触发子模块加载，
     未安装 onnxruntime / torch 的用户 import 工厂不会报错。
     """
-    from manga_translator.core.inpainter import factory as factory_mod
+    from manga_translator.infrastructure.inpainter import factory as factory_mod
 
     for name, factory_fn in factory_mod._BACKENDS.items():
         assert callable(factory_fn)
@@ -179,11 +198,11 @@ def test_import_factory_does_not_load_optional_submodules():
 
     code = (
         "import sys; "
-        "from manga_translator.core.inpainter.factory import create_inpainter, _BACKENDS; "
+        "from manga_translator.infrastructure.inpainter.factory import create_inpainter, _BACKENDS; "
         "submodules = ["
-        "'manga_translator.core.inpainter.lama_mpe', "
-        "'manga_translator.core.inpainter.lama_large', "
-        "'manga_translator.core.inpainter.big_lama_manga', "
+        "'manga_translator.infrastructure.inpainter.lama_mpe', "
+        "'manga_translator.infrastructure.inpainter.lama_large', "
+        "'manga_translator.infrastructure.inpainter.big_lama_manga', "
         "]; "
         "missing = [m for m in submodules if m in sys.modules]; "
         "assert not missing, f'不应加载的子模块: {missing}'; "
@@ -204,16 +223,18 @@ def test_import_factory_does_not_load_optional_submodules():
 def test_create_inpainter_passes_kwargs_to_lama_mpe():
     """create_inpainter 应将 kwargs 透传给 LaMaMpeInpainter 构造函数。"""
     fake_instance = object()
-    with patch("manga_translator.core.inpainter.lama_mpe.LaMaMpeInpainter") as mock_cls:
+    with patch("manga_translator.infrastructure.inpainter.lama_mpe.LaMaMpeInpainter") as mock_cls:
         mock_cls.return_value = fake_instance
         result = create_inpainter(
             NAME_LAMA_MPE,
             models_dir=Path("/tmp/models"),
             device="cpu",
         )
-    mock_cls.assert_called_once_with(models_dir=Path("/tmp/models"), device="cpu")
-    # V1.16：非 white 后端被 _InpainterWithFallback 包装，验证内部 wrapped 是预期实例
-    from manga_translator.core.inpainter.factory import _InpainterWithFallback
+    mock_cls.assert_called_once_with(
+        models_dir=Path("/tmp/models"), device="cpu", **_COMMON_KWARGS,
+    )
+    # V1.16：非 solid_fill 后端被 _InpainterWithFallback 包装，验证内部 wrapped 是预期实例
+    from manga_translator.infrastructure.inpainter.factory import _InpainterWithFallback
     assert isinstance(result, _InpainterWithFallback)
     assert result._wrapped is fake_instance
 
@@ -221,15 +242,17 @@ def test_create_inpainter_passes_kwargs_to_lama_mpe():
 def test_create_inpainter_passes_kwargs_to_lama_large():
     """create_inpainter 应将 kwargs 透传给 LaMaLargeInpainter 构造函数。"""
     fake_instance = object()
-    with patch("manga_translator.core.inpainter.lama_large.LaMaLargeInpainter") as mock_cls:
+    with patch("manga_translator.infrastructure.inpainter.lama_large.LaMaLargeInpainter") as mock_cls:
         mock_cls.return_value = fake_instance
         result = create_inpainter(
             NAME_LAMA_LARGE,
             models_dir=Path("/tmp/models"),
             device="cuda",
         )
-    mock_cls.assert_called_once_with(models_dir=Path("/tmp/models"), device="cuda")
-    from manga_translator.core.inpainter.factory import _InpainterWithFallback
+    mock_cls.assert_called_once_with(
+        models_dir=Path("/tmp/models"), device="cuda", **_COMMON_KWARGS,
+    )
+    from manga_translator.infrastructure.inpainter.factory import _InpainterWithFallback
     assert isinstance(result, _InpainterWithFallback)
     assert result._wrapped is fake_instance
 
@@ -237,15 +260,17 @@ def test_create_inpainter_passes_kwargs_to_lama_large():
 def test_create_inpainter_passes_kwargs_to_big_lama_manga():
     """create_inpainter 应将 kwargs 透传给 BigLamaMangaInpainter 构造函数。"""
     fake_instance = object()
-    with patch("manga_translator.core.inpainter.big_lama_manga.BigLamaMangaInpainter") as mock_cls:
+    with patch("manga_translator.infrastructure.inpainter.big_lama_manga.BigLamaMangaInpainter") as mock_cls:
         mock_cls.return_value = fake_instance
         result = create_inpainter(
             NAME_BIG_LAMA_MANGA,
             models_dir=Path("/tmp/models"),
             device="cpu",
         )
-    mock_cls.assert_called_once_with(models_dir=Path("/tmp/models"), device="cpu")
-    from manga_translator.core.inpainter.factory import _InpainterWithFallback
+    mock_cls.assert_called_once_with(
+        models_dir=Path("/tmp/models"), device="cpu", **_COMMON_KWARGS,
+    )
+    from manga_translator.infrastructure.inpainter.factory import _InpainterWithFallback
     assert isinstance(result, _InpainterWithFallback)
     assert result._wrapped is fake_instance
 
@@ -255,7 +280,7 @@ def test_create_inpainter_passes_kwargs_to_big_lama_manga():
 
 def test_fallback_fill_many_delegates_to_wrapped():
     """_InpainterWithFallback.fill_many 应委托给被包装后端的 fill_many。"""
-    from manga_translator.core.inpainter.factory import _InpainterWithFallback
+    from manga_translator.infrastructure.inpainter.factory import _InpainterWithFallback
 
     mock_wrapped = MagicMock()
     expected = Image.new("RGB", (10, 10))
@@ -266,13 +291,13 @@ def test_fallback_fill_many_delegates_to_wrapped():
     bboxes = [(1, 1, 5, 5)]
     result = wrapper.fill_many(img, bboxes)
 
-    mock_wrapped.fill_many.assert_called_once_with(img, bboxes)
+    mock_wrapped.fill_many.assert_called_once_with(img, bboxes, 0.0, None, 0)
     assert result is expected
 
 
 def test_fallback_fill_many_falls_back_to_white_on_model_download_error():
     """_InpainterWithFallback.fill_many 模型下载失败时应回退到 white。"""
-    from manga_translator.core.inpainter.factory import _InpainterWithFallback
+    from manga_translator.infrastructure.inpainter.factory import _InpainterWithFallback
     from manga_translator.exceptions import ModelDownloadError
 
     mock_wrapped = MagicMock()
