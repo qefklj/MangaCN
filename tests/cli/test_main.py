@@ -118,7 +118,7 @@ def test_embed_constructs_optimizer_when_mode_not_off():
         )
         with patch("manga_translator.cli.main.resolve_font_path", return_value=Path("/tmp/font.ttf")):
             with patch("manga_translator.cli.main.load_project", return_value=None):
-                with patch("manga_translator.cli.main.ImageOptimizer") as mock_opt_cls:
+                with patch("manga_translator.core.image_optimizer.ImageOptimizer") as mock_opt_cls:
                     runner.invoke(app, [
                         "embed", "/nonexistent",
                         "--inpainter", "solid_fill",
@@ -232,7 +232,7 @@ def test_extract_cli_passes_bbox_contain_threshold_to_extract_stage(tmp_path):
 
     fake_cfg = MagicMock()
     fake_cfg.ocr_backend = "manga_ocr"
-    fake_cfg.bbox_contain_threshold = 0.8
+    fake_cfg.bbox_contain_threshold = 0.5
 
     with patch("manga_translator.cli.main.load_config", return_value=fake_cfg), \
          patch("manga_translator.cli.main.extract_stage",

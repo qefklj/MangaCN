@@ -9,4 +9,4 @@
     - web/        FastAPI Web 界面（Phase 2）
 """
 
-__version__ = "0.1.0"
+__version__ = "2.3.1"
