@@ -144,6 +144,40 @@ def test_reextract_image_raises_when_image_file_missing(
         )
 
 
+def test_reextract_image_clears_mask_dirty(
+    project_with_two_images: Project, tmp_path: Path
+):
+    """V2.0.4.4：reextract 重新生成 blocks，新 blocks 的 mask_dirty 默认 False。"""
+    from manga_translator.pipeline.extract import reextract_image
+
+    # 旧块标记 mask_dirty=True（模拟用户曾修改 bbox）
+    project_with_two_images.images[0].blocks[0].mask_dirty = True
+    save_project(project_with_two_images, tmp_path)
+
+    # mock 新 blocks（默认 mask_dirty=False）
+    new_blocks = [
+        TextBlock(
+            id="blk_000_000",
+            image_path="page_001.jpg",
+            bbox=(5, 10, 50, 60),
+            text="新OCR结果",
+            orientation=ORIENTATION_HORIZONTAL,
+            status=STATUS_EXTRACTED,
+            mask_dirty=False,
+        ),
+    ]
+    with patch.object(_extract_module, "_extract_image", return_value=new_blocks):
+        result = reextract_image(
+            project_with_two_images,
+            "page_001.jpg",
+            MagicMock(),
+            MagicMock(),
+        )
+
+    # 新 blocks 的 mask_dirty 为 False
+    assert result.images[0].blocks[0].mask_dirty is False
+
+
 def test_reextract_image_persists_after_reextract(
     project_with_two_images: Project, tmp_path: Path
 ):
@@ -217,7 +251,7 @@ def test_reextract_all_images_replaces_all_images_blocks(
     from manga_translator.pipeline.extract import reextract_all_images
 
     # mock _extract_image，根据 image_path 返回不同新 blocks
-    def fake_extract(img_path, image_idx, rel_path, detector, ocr, orientation_override):
+    def fake_extract(img_path, image_idx, rel_path, detector, ocr, orientation_override, ppocr_det=None, enable_skew_detection=False, skew_angle_threshold=5.0, corner_trim_ratio=0.2):
         return [
             TextBlock(
                 id=f"blk_{image_idx:03d}_000",
@@ -252,7 +286,7 @@ def test_reextract_all_images_isolates_single_image_failure(
     from manga_translator.pipeline.extract import reextract_all_images
 
     # mock _extract_image：page_001 抛异常，page_002 正常返回
-    def fake_extract(img_path, image_idx, rel_path, detector, ocr, orientation_override):
+    def fake_extract(img_path, image_idx, rel_path, detector, ocr, orientation_override, ppocr_det=None, enable_skew_detection=False, skew_angle_threshold=5.0, corner_trim_ratio=0.2):
         if "page_001" in str(img_path):
             raise MangaTranslatorError("模拟 OCR 失败")
         return [
@@ -280,3 +314,126 @@ def test_reextract_all_images_isolates_single_image_failure(
     # page_001 仍是旧 blocks（重提失败被捕获），page_002 已替换为新 blocks
     assert result.images[0].blocks[0].text == "原图1文字"
     assert result.images[1].blocks[0].text == "新结果_page_002.jpg"
+
+
+# === V2.0.4.3：paddleocr/paddleocr_vl_manga 混合提取适配测试 ===
+# V2.0.4.5：paddleocr_vl 已移除（与 paddleocr_vl_manga 重复），测试统一使用 manga 变体
+
+
+def test_reextract_image_paddleocr_vl_manga_calls_hybrid(project_with_two_images):
+    """reextract_image 对 VL 后端调用 _extract_image_hybrid。"""
+    fake_detector = MagicMock()
+    fake_ocr = MagicMock()
+    fake_vl_engine = MagicMock()
+    fake_vl_engine.recognize = MagicMock(return_value="VL新结果")
+
+    new_blocks = [
+        TextBlock(
+            id="blk_000_000", image_path="page_001.jpg", bbox=(5, 10, 50, 60),
+            text="VL新结果",
+        ),
+    ]
+
+    with patch.object(
+        _extract_module, "_extract_image_hybrid", return_value=new_blocks,
+    ) as mock_hybrid:
+        result = _extract_module.reextract_image(
+            project_with_two_images,
+            "page_001.jpg",
+            detector=fake_detector,
+            ocr=fake_ocr,
+            ocr_backend="paddleocr_vl_manga",
+            paddle_vl_engine=fake_vl_engine,
+            vl_expand_ratio=0.1,
+        )
+
+    mock_hybrid.assert_called_once()
+    _, kwargs = mock_hybrid.call_args
+    assert kwargs["detector"] is fake_detector
+    assert result.images[0].blocks[0].text == "VL新结果"
+    assert result.images[1].blocks[0].text == "原图2文字"
+
+
+def test_reextract_image_paddleocr_backend_calls_hybrid(project_with_two_images):
+    """reextract_image 对 paddleocr 后端调用 _extract_image_hybrid。"""
+    fake_detector = MagicMock()
+    fake_ocr = MagicMock()
+    fake_paddle_engine = MagicMock()
+    fake_paddle_engine.recognize = MagicMock(return_value="Paddle新结果")
+
+    new_blocks = [
+        TextBlock(
+            id="blk_000_000", image_path="page_001.jpg", bbox=(5, 10, 50, 60),
+            text="Paddle新结果",
+        ),
+    ]
+
+    with patch.object(
+        _extract_module, "_extract_image_hybrid", return_value=new_blocks,
+    ) as mock_hybrid:
+        result = _extract_module.reextract_image(
+            project_with_two_images,
+            "page_001.jpg",
+            detector=fake_detector,
+            ocr=fake_ocr,
+            ocr_backend="paddleocr",
+            paddle_engine=fake_paddle_engine,
+            vl_expand_ratio=0.1,
+        )
+
+    mock_hybrid.assert_called_once()
+    _, kwargs = mock_hybrid.call_args
+    assert kwargs["backend_name"] == "paddleocr"
+    assert result.images[0].blocks[0].text == "Paddle新结果"
+
+
+def test_reextract_image_manga_ocr_backend_calls_extract_image(project_with_two_images):
+    """reextract_image 对 manga_ocr 后端仍调用 _extract_image（原有路径）。"""
+    fake_detector = MagicMock()
+    fake_ocr = MagicMock()
+
+    new_blocks = [
+        TextBlock(
+            id="blk_000_000", image_path="page_001.jpg", bbox=(5, 10, 50, 60),
+            text="manga-ocr结果",
+        ),
+    ]
+
+    with patch.object(
+        _extract_module, "_extract_image", return_value=new_blocks,
+    ) as mock_extract_image, \
+         patch.object(_extract_module, "_extract_image_hybrid") as mock_hybrid:
+        result = _extract_module.reextract_image(
+            project_with_two_images,
+            "page_001.jpg",
+            detector=fake_detector,
+            ocr=fake_ocr,
+            ocr_backend="manga_ocr",
+        )
+
+    mock_extract_image.assert_called_once()
+    mock_hybrid.assert_not_called()
+    assert result.images[0].blocks[0].text == "manga-ocr结果"
+
+
+def test_reextract_image_vl_passes_vl_expand_ratio(project_with_two_images):
+    """reextract_image 透传 vl_expand_ratio。"""
+    fake_detector = MagicMock()
+    fake_ocr = MagicMock()
+    fake_vl_engine = MagicMock()
+
+    with patch.object(
+        _extract_module, "_extract_image_hybrid", return_value=[],
+    ) as mock_hybrid:
+        _extract_module.reextract_image(
+            project_with_two_images,
+            "page_001.jpg",
+            detector=fake_detector,
+            ocr=fake_ocr,
+            ocr_backend="paddleocr_vl_manga",
+            paddle_vl_engine=fake_vl_engine,
+            vl_expand_ratio=0.3,
+        )
+
+    _, kwargs = mock_hybrid.call_args
+    assert kwargs["expand_ratio"] == 0.3

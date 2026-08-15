@@ -16,7 +16,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 from PIL import Image, ImageDraw
 
-from manga_translator.pipeline.embed import _embed_image, embed, save_image
+from manga_translator.models.options import EmbedOptions
+from manga_translator.pipeline.embed import _embed_image, embed, embed_block, save_image
 
 # 通过 importlib 获取 embed 模块对象。
 # pipeline/__init__.py 的 `from .embed import embed` 会让
@@ -146,16 +147,17 @@ def test_embed_passes_models_dir_to_inpainter(tmp_path: Path):
     mock_renderer = MagicMock()
     mock_renderer.render.side_effect = lambda image, *args, **kwargs: image
 
-    with patch.object(
-        _embed_module,
-        "get_inpainter",
+    with patch(
+        "manga_translator.pipeline.embed.orchestrator.get_inpainter",
         return_value=mock_inpainter,
     ) as mock_create:
         embed(
             project,
-            font_path="dummy.ttf",
-            inpainter_models_dir=Path("/tmp/models"),
-            inpainter_device="cpu",
+            EmbedOptions(
+                font_path="dummy.ttf",
+                inpainter_models_dir=Path("/tmp/models"),
+                inpainter_device="cpu",
+            ),
             renderer=mock_renderer,
         )
 
@@ -187,8 +189,8 @@ def test_embed_passes_models_dir_to_inpainter(tmp_path: Path):
         "mask_dilate_px": 27,
         # V2.3.9：SD 修复色块检测与重修复（透传给 inpainter 构造）
         "color_block_detect": True,
-        "color_block_guidances": None,
-        "color_block_denoises": None,
+        "color_block_guidances": [1.1, 1.5, 1.9],
+        "color_block_denoises": [0.6, 0.8, 1.0],
         "color_block_grad_threshold": 10.0,
         "color_block_area_ratio": 0.7,
         "color_block_min_side": 32,
@@ -251,7 +253,7 @@ def test_embed_only_reviewed_preserves_translated_blocks(
     )
     save_project(project, tmp_path)
 
-    result = embed(project, font_path=available_font_path, only_reviewed=True)
+    result = embed(project, EmbedOptions(font_path=available_font_path, only_reviewed=True))
 
     # reviewed 块应 embedded，translated 块保持原状态
     blk1 = result.block_by_id("blk_000_001")
@@ -300,7 +302,7 @@ def test_embed_only_reviewed_copies_image_when_no_reviewed_blocks(
     )
     save_project(project, tmp_path)
 
-    result = embed(project, font_path=available_font_path, only_reviewed=True)
+    result = embed(project, EmbedOptions(font_path=available_font_path, only_reviewed=True))
 
     # translated 块未被嵌字，状态不变
     blk = result.block_by_id("blk_000_000")
@@ -333,7 +335,7 @@ def test_embed_only_reviewed_skips_when_no_relevant_blocks(tmp_path: Path):
         images=[img_record],
     )
 
-    result = embed(project, font_path="dummy.ttf", only_reviewed=True)
+    result = embed(project, EmbedOptions(font_path="dummy.ttf", only_reviewed=True))
 
     assert result.stage == "embedded"
 
@@ -370,12 +372,11 @@ def test_embed_marks_blocks_failed_on_inpainter_error(tmp_path: Path):
     mock_renderer = MagicMock()
     mock_renderer.render.side_effect = lambda image, *args, **kwargs: image
 
-    with patch.object(
-        _embed_module,
-        "get_inpainter",
+    with patch(
+        "manga_translator.pipeline.embed.orchestrator.get_inpainter",
         return_value=mock_inpainter,
     ):
-        result = embed(project, font_path="dummy.ttf", renderer=mock_renderer)
+        result = embed(project, EmbedOptions(font_path="dummy.ttf"), renderer=mock_renderer)
 
     # 块被标记为 failed
     blk = result.block_by_id("blk_000_000")
@@ -454,12 +455,11 @@ def test_embed_partial_failure_keeps_embedded_stage(tmp_path: Path):
     mock_renderer = MagicMock()
     mock_renderer.render.side_effect = lambda image, *args, **kwargs: image
 
-    with patch.object(
-        _embed_module,
-        "get_inpainter",
+    with patch(
+        "manga_translator.pipeline.embed.orchestrator.get_inpainter",
         return_value=mock_inpainter,
     ):
-        result = embed(project, font_path="dummy.ttf", renderer=mock_renderer)
+        result = embed(project, EmbedOptions(font_path="dummy.ttf"), renderer=mock_renderer)
 
     # 成功块 embedded，失败块 failed
     assert result.block_by_id("blk_000_000").status == STATUS_EMBEDDED
@@ -522,8 +522,8 @@ def test_embed_force_rerun_re_embeds_already_embedded_blocks(
     mock_renderer = MagicMock()
     mock_renderer.render.side_effect = lambda image, *args, **kwargs: image
 
-    with patch.object(_embed_module, "get_inpainter", return_value=mock_inpainter):
-        result = embed(project, font_path=available_font_path, force=True)
+    with patch("manga_translator.pipeline.embed.orchestrator.get_inpainter", return_value=mock_inpainter):
+        result = embed(project, EmbedOptions(font_path=available_font_path, force=True))
 
     # 块重新嵌字成功
     assert result.block_by_id("blk_000_000").status == STATUS_EMBEDDED
@@ -616,7 +616,7 @@ def test_embed_image_extracts_text_color_and_passes_to_render(tmp_path: Path):
     out_dir = tmp_path
     _embed_image(
         img_path, [block], mock_inpainter, mock_renderer,
-        out_dir, 100, None, "keep",
+        out_dir, 100, EmbedOptions(),
     )
 
     mock_renderer._extract_text_color.assert_called_once()
@@ -788,17 +788,18 @@ def test_embed_reference_mode_skips_inpaint_and_uses_black_text(
     ref_project = Project(root_path=str(ref_dir), stage="", images=[])
 
     # mock get_inpainter 验证无字版模式下不被调用
-    with patch.object(
-        _embed_module,
-        "get_inpainter",
+    with patch(
+        "manga_translator.pipeline.embed.orchestrator.get_inpainter",
         side_effect=AssertionError("无字版模式不应调用 get_inpainter"),
     ):
         result = embed(
             project,
-            font_path=available_font_path,
-            only_reviewed=True,
-            reference_project=ref_project,
-            stroke_width=2,
+            EmbedOptions(
+                font_path=available_font_path,
+                only_reviewed=True,
+                reference_project=ref_project,
+                stroke_width=2,
+            ),
         )
 
     # 块应被标记为 embedded
@@ -862,11 +863,13 @@ def test_embed_reference_mode_uses_stroke_params(tmp_path: Path, available_font_
 
     result = embed(
         project,
-        font_path=available_font_path,
-        only_reviewed=True,
-        reference_project=ref_project,
-        stroke_width=3,
-        stroke_color=(255, 255, 255),
+        EmbedOptions(
+            font_path=available_font_path,
+            only_reviewed=True,
+            reference_project=ref_project,
+            stroke_width=3,
+            stroke_color=(255, 255, 255),
+        ),
     )
 
     blk = result.block_by_id("blk_000_000")
@@ -928,15 +931,16 @@ def test_embed_skip_inpaint_param_alone_skips_inpainter_creation(
     project = Project(root_path=str(tmp_path), stage="translated", images=[img_record])
     save_project(project, tmp_path)
 
-    with patch.object(
-        _embed_module,
-        "get_inpainter",
+    with patch(
+        "manga_translator.pipeline.embed.orchestrator.get_inpainter",
         side_effect=AssertionError("skip_inpaint=True 时不应调用 get_inpainter"),
     ):
         result = embed(
             project,
-            font_path=available_font_path,
-            skip_inpaint=True,
+            EmbedOptions(
+                font_path=available_font_path,
+                skip_inpaint=True,
+            ),
         )
 
     blk = result.block_by_id("blk_000_000")
@@ -1000,15 +1004,18 @@ def test_reference_mode_extracts_color_from_original_image(tmp_path: Path, monke
     mock_renderer._stroke_color = (255, 255, 255)
 
     # mock save_image / save_project 避免实际写文件
-    monkeypatch.setattr(_embed_module, "save_image", lambda *a, **kw: tmp_path / "out.jpg")
-    monkeypatch.setattr(_embed_module, "save_project", lambda *a, **kw: None)
+    _embed_orch = importlib.import_module("manga_translator.pipeline.embed.orchestrator")
+    monkeypatch.setattr(_embed_orch, "save_image", lambda *a, **kw: tmp_path / "out.jpg")
+    monkeypatch.setattr(_embed_orch, "save_project", lambda *a, **kw: None)
 
-    _embed_module.embed(
+    embed(
         project,
-        font_path="dummy.ttf",
+        EmbedOptions(
+            font_path="dummy.ttf",
+            reference_project=ref_project,
+            only_reviewed=True,
+        ),
         renderer=mock_renderer,
-        reference_project=ref_project,
-        only_reviewed=True,
     )
 
     # reference_mode 应调用 _extract_text_color（当前实现强制黑色会跳过）
@@ -1071,15 +1078,15 @@ def test_reference_mode_embed_block_extracts_color_from_original(
     mock_renderer._extract_text_color.return_value = (255, 192, 203)
     mock_renderer.render.side_effect = lambda image, *a, **kw: image
 
-    monkeypatch.setattr(_embed_module, "save_image", lambda *a, **kw: tmp_path / "out.jpg")
+    _embed_orch = importlib.import_module("manga_translator.pipeline.embed.orchestrator")
+    monkeypatch.setattr(_embed_orch, "save_image", lambda *a, **kw: tmp_path / "out.jpg")
 
-    _embed_module.embed_block(
+    embed_block(
         project,
         block_id="blk_000_000",
-        font_path="dummy.ttf",
+        options=EmbedOptions(font_path="dummy.ttf", reference_project=ref_project),
         inpainter=mock_inpainter,
         renderer=mock_renderer,
-        reference_project=ref_project,
     )
 
     assert mock_renderer._extract_text_color.called, \
@@ -1153,10 +1160,9 @@ def test_embed_image_routes_by_text_type(tmp_path: Path):
     out_dir.mkdir()
     _embed_image(
         img_path, blocks, mock_dialogue, mock_renderer, out_dir,
-        100, None, "keep",
+        100, EmbedOptions(text_type_override="auto"),
         dialogue_inpainter=mock_dialogue,
         sfx_inpainter=mock_sfx,
-        text_type_override="auto",
     )
 
     # dialogue 组只含 dialogue bbox
@@ -1200,10 +1206,9 @@ def test_embed_image_pure_dialogue_only_calls_dialogue(tmp_path: Path):
     out_dir.mkdir()
     _embed_image(
         img_path, [block], mock_dialogue, mock_renderer, out_dir,
-        100, None, "keep",
+        100, EmbedOptions(text_type_override="auto"),
         dialogue_inpainter=mock_dialogue,
         sfx_inpainter=mock_sfx,
-        text_type_override="auto",
     )
 
     assert mock_dialogue.fill_many.call_count == 1
@@ -1243,10 +1248,9 @@ def test_embed_image_none_text_type_goes_to_sfx(tmp_path: Path):
     out_dir.mkdir()
     _embed_image(
         img_path, [block], mock_sfx, mock_renderer, out_dir,
-        100, None, "keep",
+        100, EmbedOptions(text_type_override="auto"),
         dialogue_inpainter=mock_dialogue,
         sfx_inpainter=mock_sfx,
-        text_type_override="auto",
     )
 
     assert mock_dialogue.fill_many.call_count == 0
@@ -1286,10 +1290,9 @@ def test_embed_image_override_dialogue_forces_all(tmp_path: Path):
     out_dir.mkdir()
     _embed_image(
         img_path, [block], mock_dialogue, mock_renderer, out_dir,
-        100, None, "keep",
+        100, EmbedOptions(text_type_override="dialogue"),
         dialogue_inpainter=mock_dialogue,
         sfx_inpainter=mock_sfx,
-        text_type_override="dialogue",
     )
 
     assert mock_dialogue.fill_many.call_count == 1
@@ -1338,12 +1341,14 @@ def test_embed_collects_color_block_ids(tmp_path: Path):
 
     # 主/dialogue/sfx 全部复用同一 mock（sfx_inpainter="" 沿用主实例），
     # get_inpainter 被 patch 避免真实构造
-    with patch.object(_embed_module, "get_inpainter", return_value=mock_inpainter):
+    with patch("manga_translator.pipeline.embed.orchestrator.get_inpainter", return_value=mock_inpainter):
         result = embed(
             project,
-            font_path="dummy.ttf",
+            EmbedOptions(
+                font_path="dummy.ttf",
+                sd_color_block_detect=True,
+            ),
             renderer=mock_renderer,
-            sd_color_block_detect=True,
         )
 
     # 块 id 去掉 blk_ 前缀后写入 stage_stats['embed']['color_block_ids']
@@ -1364,9 +1369,6 @@ def test_embed_block_signature_has_color_block_params():
     from manga_translator.pipeline.embed import embed_block
 
     params = inspect.signature(embed_block).parameters
-    assert "sd_color_block_detect" in params
-    assert "sd_color_block_guidances" in params
-    assert "sd_color_block_denoises" in params
-    assert "sd_color_block_grad_threshold" in params
-    assert "sd_color_block_area_ratio" in params
-    assert "sd_color_block_min_side" in params
+    assert "options" in params
+    assert "block_font_path" in params
+    assert "block_embed_bbox" in params

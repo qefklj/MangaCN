@@ -14,6 +14,7 @@ import pytest
 from PIL import Image
 
 from manga_translator.exceptions import EmbeddingError, PipelineCancelled
+from manga_translator.models.options import EmbedOptions
 
 
 # === embed_block 单元测试 ===
@@ -64,7 +65,7 @@ def test_embed_block_success(project_with_translated_block, tmp_path: Path):
     result = embed_block(
         project_with_translated_block,
         block_id="blk_000_000",
-        font_path="dummy.ttf",
+        options=EmbedOptions(font_path="dummy.ttf"),
         inpainter=mock_inpainter,
         renderer=mock_renderer,
     )
@@ -83,7 +84,7 @@ def test_embed_block_raises_when_block_missing(project_with_translated_block):
         embed_block(
             project_with_translated_block,
             block_id="blk_999_999",
-            font_path="dummy.ttf",
+            options=EmbedOptions(font_path="dummy.ttf"),
         )
 
 
@@ -112,7 +113,7 @@ def test_embed_block_raises_when_no_translation(tmp_path: Path):
     project = Project(root_path=str(tmp_path), stage="extracted", images=[img_record])
 
     with pytest.raises(EmbeddingError, match="无译文"):
-        embed_block(project, block_id="blk_000_000", font_path="dummy.ttf")
+        embed_block(project, block_id="blk_000_000", options=EmbedOptions(font_path="dummy.ttf"))
 
 
 def test_embed_block_raises_when_image_missing(tmp_path: Path):
@@ -139,7 +140,7 @@ def test_embed_block_raises_when_image_missing(tmp_path: Path):
     # 不创建原图文件
 
     with pytest.raises(EmbeddingError, match="原图不存在"):
-        embed_block(project, block_id="blk_000_000", font_path="dummy.ttf")
+        embed_block(project, block_id="blk_000_000", options=EmbedOptions(font_path="dummy.ttf"))
 
 
 # === run_full_pipeline 取消信号测试 ===
@@ -170,14 +171,18 @@ def test_run_full_pipeline_raises_cancelled_when_event_set_extract(tmp_path: Pat
 
     with patch.object(runner, "extract", side_effect=fake_extract):
         with pytest.raises(PipelineCancelled):
-            runner.run_full_pipeline(
-                tmp_path,
+            from manga_translator.models.options import PipelineOptions
+            options = PipelineOptions(
                 ollama_url="http://x",
                 model="x",
                 context_size=4096,
                 font_path="dummy.ttf",
-                progress=progress,
                 resume=True,
+            )
+            runner.run_full_pipeline(
+                tmp_path,
+                options,
+                progress=progress,
                 cancel_event=cancel_event,
             )
 
@@ -220,14 +225,18 @@ def test_run_full_pipeline_raises_cancelled_in_translate(tmp_path: Path):
 
     with patch.object(runner, "translate", side_effect=fake_translate):
         with pytest.raises(PipelineCancelled):
-            runner.run_full_pipeline(
-                tmp_path,
+            from manga_translator.models.options import PipelineOptions
+            options = PipelineOptions(
                 ollama_url="http://x",
                 model="x",
                 context_size=4096,
                 font_path="dummy.ttf",
-                progress=progress,
                 resume=True,
+            )
+            runner.run_full_pipeline(
+                tmp_path,
+                options,
+                progress=progress,
                 cancel_event=cancel_event,
             )
 
@@ -269,14 +278,18 @@ def test_run_full_pipeline_raises_cancelled_in_embed(tmp_path: Path):
 
     with patch.object(runner, "embed", side_effect=fake_embed):
         with pytest.raises(PipelineCancelled):
-            runner.run_full_pipeline(
-                tmp_path,
+            from manga_translator.models.options import PipelineOptions
+            options = PipelineOptions(
                 ollama_url="http://x",
                 model="x",
                 context_size=4096,
                 font_path="dummy.ttf",
-                progress=progress,
                 resume=True,
+            )
+            runner.run_full_pipeline(
+                tmp_path,
+                options,
+                progress=progress,
                 cancel_event=cancel_event,
             )
 
@@ -313,15 +326,17 @@ def test_run_full_pipeline_extract_checkpoint_returns_awaiting(tmp_path: Path):
     )
 
     with patch.object(runner, "extract", return_value=fake_proj):
-        result = runner.run_full_pipeline(
-            tmp_path,
+        from manga_translator.models.options import PipelineOptions
+        from manga_translator.models.stage import STAGE_KEY_EXTRACT
+        options = PipelineOptions(
             ollama_url="http://x",
             model="x",
             context_size=4096,
             font_path="dummy.ttf",
             resume=False,
-            extract_checkpoint=True,
+            pause_after={STAGE_KEY_EXTRACT: True},
         )
+        result = runner.run_full_pipeline(tmp_path, options)
 
     assert result.stage == "awaiting_extract_review"
 
@@ -351,15 +366,17 @@ def test_run_full_pipeline_review_checkpoint_returns_awaiting_review(tmp_path: P
     save_project(proj, tmp_path)
 
     with patch.object(runner, "translate", return_value=proj):
-        result = runner.run_full_pipeline(
-            tmp_path,
+        from manga_translator.models.options import PipelineOptions
+        from manga_translator.models.stage import STAGE_KEY_TRANSLATE
+        options = PipelineOptions(
             ollama_url="http://x",
             model="x",
             context_size=4096,
             font_path="dummy.ttf",
             resume=True,
-            review_checkpoint=True,
+            pause_after={STAGE_KEY_TRANSLATE: True},
         )
+        result = runner.run_full_pipeline(tmp_path, options)
 
     assert result.stage == "awaiting_review"
 
@@ -389,14 +406,16 @@ def test_run_full_pipeline_embed_checkpoint_returns_awaiting_embed_review(tmp_pa
     save_project(proj, tmp_path)
 
     with patch.object(runner, "embed", return_value=proj):
-        result = runner.run_full_pipeline(
-            tmp_path,
+        from manga_translator.models.options import PipelineOptions
+        from manga_translator.models.stage import STAGE_KEY_EMBED
+        options = PipelineOptions(
             ollama_url="http://x",
             model="x",
             context_size=4096,
             font_path="dummy.ttf",
             resume=True,
-            embed_checkpoint=True,
+            pause_after={STAGE_KEY_EMBED: True},
         )
+        result = runner.run_full_pipeline(tmp_path, options)
 
     assert result.stage == "awaiting_embed_review"

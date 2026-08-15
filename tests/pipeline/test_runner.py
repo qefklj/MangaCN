@@ -85,10 +85,10 @@ def test_runner_force_rerun_calls_embed_with_force_when_stage_embedded(tmp_path:
 
     with patch.object(runner, "embed", mock_embed), \
          patch.object(runner, "extract", MagicMock()), \
-         patch.object(runner, "translate", MagicMock()), \
+         patch.object(runner, "translate", MagicMock(return_value=project)), \
          patch.object(runner, "correct_stage", lambda p, **kw: p):
-        runner.run_full_pipeline(
-            tmp_path,
+        from manga_translator.models.options import PipelineOptions
+        options = PipelineOptions(
             ollama_url="http://localhost:11434",
             model="test",
             context_size=4096,
@@ -97,12 +97,15 @@ def test_runner_force_rerun_calls_embed_with_force_when_stage_embedded(tmp_path:
             stage_switches=stage_switches,
             force_rerun=True,
         )
+        runner.run_full_pipeline(tmp_path, options)
 
     # embed 被调用，且 force=True
     mock_embed.assert_called_once()
-    call_kwargs = mock_embed.call_args
-    assert call_kwargs.kwargs.get("force") is True
-    assert call_kwargs.kwargs.get("rename_on_conflict") is True
+    call_args = mock_embed.call_args
+    # embed(project, options) — force/rename_on_conflict 在 options 内
+    opts = call_args.args[1] if len(call_args.args) > 1 else call_args.kwargs.get("options")
+    assert opts.force is True
+    assert opts.rename_on_conflict is True
 
 
 def test_runner_without_force_rerun_skips_embed_when_stage_embedded(tmp_path: Path):
@@ -145,8 +148,8 @@ def test_runner_without_force_rerun_skips_embed_when_stage_embedded(tmp_path: Pa
          patch.object(runner, "extract", MagicMock()), \
          patch.object(runner, "translate", MagicMock()), \
          patch.object(runner, "correct_stage", lambda p, **kw: p):
-        runner.run_full_pipeline(
-            tmp_path,
+        from manga_translator.models.options import PipelineOptions
+        options = PipelineOptions(
             ollama_url="http://localhost:11434",
             model="test",
             context_size=4096,
@@ -155,6 +158,7 @@ def test_runner_without_force_rerun_skips_embed_when_stage_embedded(tmp_path: Pa
             stage_switches=stage_switches,
             force_rerun=False,
         )
+        runner.run_full_pipeline(tmp_path, options)
 
     # embed 不应被调用（stage=embedded 且无 pending，跳过）
     mock_embed.assert_not_called()
@@ -185,16 +189,17 @@ def test_run_full_pipeline_passes_paddle_engine_and_expand_ratio_to_extract():
 
         # 模拟 load_project 返回 None 触发 extract
         with patch.object(runner_module, "load_project", return_value=None):
-            runner_module.run_full_pipeline(
-                "dummy",
+            from manga_translator.models.options import PipelineOptions
+            options = PipelineOptions(
                 ollama_url="http://x",
                 model="m",
                 context_size=4096,
                 font_path="/tmp/x.ttf",
-                ocr_backend="paddleocr",
-                paddle_engine=fake_paddle_engine,
-                vl_expand_ratio=0.2,
             )
+            options.extract.ocr_backend = "paddleocr"
+            options.extract.paddle_engine = fake_paddle_engine
+            options.extract.vl_expand_ratio = 0.2
+            runner_module.run_full_pipeline("dummy", options)
 
         _, kwargs = mock_extract.call_args
         assert kwargs["paddle_engine"] is fake_paddle_engine
@@ -222,14 +227,15 @@ def test_run_full_pipeline_passes_bbox_contain_threshold_to_extract():
         )
 
         with patch.object(runner_module, "load_project", return_value=None):
-            runner_module.run_full_pipeline(
-                "dummy",
+            from manga_translator.models.options import PipelineOptions
+            options = PipelineOptions(
                 ollama_url="http://x",
                 model="m",
                 context_size=4096,
                 font_path="/tmp/x.ttf",
-                bbox_contain_threshold=0.75,
             )
+            options.extract.bbox_contain_threshold = 0.75
+            runner_module.run_full_pipeline("dummy", options)
 
         _, kwargs = mock_extract.call_args
         assert kwargs["bbox_contain_threshold"] == 0.75
@@ -253,19 +259,20 @@ def test_run_full_pipeline_default_bbox_contain_threshold_0_5():
         )
 
         with patch.object(runner_module, "load_project", return_value=None):
-            runner_module.run_full_pipeline(
-                "dummy",
+            from manga_translator.models.options import PipelineOptions
+            options = PipelineOptions(
                 ollama_url="http://x",
                 model="m",
                 context_size=4096,
                 font_path="/tmp/x.ttf",
             )
+            runner_module.run_full_pipeline("dummy", options)
 
         _, kwargs = mock_extract.call_args
         assert kwargs["bbox_contain_threshold"] == 0.5
 
 
-# === V2.1.1：_load_reference_project 放宽支持未提取无字版项目 ===
+# === V2.1.1：load_reference_project 放宽支持未提取无字版项目 ===
 
 
 def test_load_reference_project_unextracted_returns_minimal_project(tmp_path: Path):
@@ -277,7 +284,7 @@ def test_load_reference_project_unextracted_returns_minimal_project(tmp_path: Pa
     from PIL import Image
 
     from manga_translator.models.project import Project
-    from manga_translator.pipeline.runner import _load_reference_project
+    from manga_translator.pipeline.runner import load_reference_project
 
     # 无字版目录：存在一张图片，但不创建 project.json
     ref_dir = tmp_path / "reference"
@@ -291,7 +298,7 @@ def test_load_reference_project_unextracted_returns_minimal_project(tmp_path: Pa
         reference_project_path=str(ref_dir),
     )
 
-    result = _load_reference_project(project)
+    result = load_reference_project(project)
 
     # 返回非 None 的最小 Project，root_path 指向无字版目录
     assert result is not None
@@ -305,7 +312,7 @@ def test_load_reference_project_nonexistent_dir_returns_none(tmp_path: Path):
     目录不存在的分支保持不变。
     """
     from manga_translator.models.project import Project
-    from manga_translator.pipeline.runner import _load_reference_project
+    from manga_translator.pipeline.runner import load_reference_project
 
     # reference_project_path 指向不存在的目录
     nonexistent_dir = tmp_path / "does_not_exist"
@@ -315,7 +322,7 @@ def test_load_reference_project_nonexistent_dir_returns_none(tmp_path: Path):
         reference_project_path=str(nonexistent_dir),
     )
 
-    result = _load_reference_project(project)
+    result = load_reference_project(project)
 
     assert result is None
 
@@ -324,16 +331,15 @@ def test_load_reference_project_nonexistent_dir_returns_none(tmp_path: Path):
 
 
 def test_run_full_pipeline_signature_has_color_block_params():
-    """V2.3.9：run_full_pipeline / run_batch 签名包含 6 个 sd_color_block_* 参数。
+    """V2.3.9：EmbedOptions 包含 6 个 sd_color_block_* 参数。
 
     防止 runner 透传缺失回归：参数签名必须与 embed() 一致。
     """
-    from manga_translator.pipeline.runner import run_batch, run_full_pipeline
-    for fn in (run_full_pipeline, run_batch):
-        params = inspect.signature(fn).parameters
-        assert "sd_color_block_detect" in params
-        assert "sd_color_block_guidances" in params
-        assert "sd_color_block_denoises" in params
-        assert "sd_color_block_grad_threshold" in params
-        assert "sd_color_block_area_ratio" in params
-        assert "sd_color_block_min_side" in params
+    from manga_translator.models.options import EmbedOptions
+    params = inspect.signature(EmbedOptions).parameters
+    assert "sd_color_block_detect" in params
+    assert "sd_color_block_guidances" in params
+    assert "sd_color_block_denoises" in params
+    assert "sd_color_block_grad_threshold" in params
+    assert "sd_color_block_area_ratio" in params
+    assert "sd_color_block_min_side" in params

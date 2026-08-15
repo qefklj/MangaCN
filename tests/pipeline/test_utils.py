@@ -93,3 +93,55 @@ def test_discover_leaf_folders_no_images(tmp_path: Path):
     root.mkdir()
     (root / "text.txt").write_text("hello")
     assert discover_leaf_folders(root) == []
+
+
+# ==================== V2.1.7：叶子定义统一 ====================
+
+
+def test_discover_leaf_folders_skips_output_dir(tmp_path: Path):
+    """V2.1.7：output/ 子目录含图片时不被当作叶子。"""
+    root = tmp_path / "manga"
+    root.mkdir()
+    leaf = root / "ch1"
+    leaf.mkdir()
+    (leaf / "page_001.jpg").write_bytes(b"fake")
+    # output/ 目录含图片，但不被视为叶子
+    output = root / "output"
+    output.mkdir()
+    (output / "out.png").write_bytes(b"fake")
+
+    leaves = discover_leaf_folders(root)
+    assert len(leaves) == 1
+    assert leaves[0] == leaf
+
+
+def test_discover_leaf_folders_skips_manga_translator_dir(tmp_path: Path):
+    """V2.1.7：.manga_translator/ 不被当作叶子。"""
+    root = tmp_path / "manga"
+    root.mkdir()
+    leaf = root / "ch1"
+    leaf.mkdir()
+    (leaf / "page_001.jpg").write_bytes(b"fake")
+    # .manga_translator/ 目录含图片，但不被视为叶子
+    meta = root / ".manga_translator"
+    meta.mkdir()
+    (meta / "preview.png").write_bytes(b"fake")
+
+    leaves = discover_leaf_folders(root)
+    assert len(leaves) == 1
+    assert leaves[0] == leaf
+
+
+def test_tool_dirs_is_public_constant():
+    """V2.1.7：TOOL_DIRS 可从外部 import。
+    V2.1.12：常量源定义迁至 config.py，pipeline.utils 保留 re-export 兼容。
+    """
+    from manga_translator.pipeline.utils import TOOL_DIRS
+    assert TOOL_DIRS == frozenset({"output", ".manga_translator"})
+
+
+def test_tool_dirs_source_is_config_module():
+    """V2.1.12：TOOL_DIRS 源定义在 config.py，所有调用方都应从 config 导入。"""
+    from manga_translator.config import TOOL_DIRS as cfg_tool_dirs
+    from manga_translator.pipeline.utils import TOOL_DIRS as utils_tool_dirs
+    assert cfg_tool_dirs is utils_tool_dirs  # 同一对象，re-export 验证

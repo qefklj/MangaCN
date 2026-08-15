@@ -11,6 +11,9 @@ from ..models.text_block import SUPPORTED_IMAGE_EXTS
 
 logger = logging.getLogger(__name__)
 
+# V2.1.12：TOOL_DIRS 已迁至 config.py（打破 storage → pipeline 反向依赖）
+from ..config import TOOL_DIRS
+
 # 进度回调类型：(current, total, message) -> None
 ProgressCallback = Callable[[int, int, str], None]
 
@@ -47,7 +50,7 @@ def scan_images(folder: str | Path) -> list[Path]:
 def discover_leaf_folders(root: str | Path) -> list[Path]:
     """递归发现所有叶子文件夹。
 
-    叶子定义：不包含子文件夹，且包含至少 1 张图片。
+    V2.1.7：统一跳过 output/.manga_translator 目录（与 build_project_tree 一致）。
     """
     root = Path(root)
     if not root.is_dir():
@@ -56,9 +59,13 @@ def discover_leaf_folders(root: str | Path) -> list[Path]:
     leaves: list[Path] = []
 
     def visit(folder: Path) -> None:
-        subdirs = [p for p in folder.iterdir() if p.is_dir() and not p.name.startswith(".")]
+        subdirs = [
+            p for p in folder.iterdir()
+            if p.is_dir()
+            and not p.name.startswith(".")
+            and p.name not in TOOL_DIRS
+        ]
         if not subdirs:
-            # 无子目录，检查是否有图片
             if any(p.suffix.lower() in SUPPORTED_IMAGE_EXTS for p in folder.iterdir() if p.is_file()):
                 leaves.append(folder)
         else:
