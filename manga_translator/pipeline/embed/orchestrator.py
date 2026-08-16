@@ -10,6 +10,7 @@ from pathlib import Path
 from PIL import Image
 
 from manga_translator.config import _default_models_dir
+from manga_translator.core.mask_resolver import MaskResolver
 from manga_translator.core.text_renderer import TextRenderer
 from manga_translator.exceptions import EmbeddingError, PipelineCancelled
 from manga_translator.infrastructure.inpainter import InpainterBackend
@@ -17,21 +18,23 @@ from manga_translator.infrastructure.inpainter.factory import get_inpainter
 from manga_translator.models.options import EmbedOptions
 from manga_translator.models.project import Project
 from manga_translator.models.text_block import (
+    STAGE_EMBEDDED,
+    STAGE_FAILED,
     STATUS_EMBEDDED,
     STATUS_FAILED,
     STATUS_REVIEWED,
     STATUS_TRANSLATED,
-    STAGE_EMBEDDED,
-    STAGE_FAILED,
-    TextBlock,
 )
 from manga_translator.storage.mask_store import save_mask, save_mask_to_db
 from manga_translator.storage.project_store import export_dir, save_project
-from manga_translator.core.mask_resolver import MaskResolver
-from ..utils import ProgressTracker
 
 from .mask_prepare import _effective_text_type, _load_block_mask
-from .render import map_images_by_name, save_image, DEFAULT_JPEG_QUALITY
+from .render import (
+    DEFAULT_JPEG_QUALITY,
+    _resolve_output_path,
+    map_images_by_name,
+    save_image,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -222,6 +225,13 @@ def embed(
     else:
         out_dir = Path(project.root_path)
     out_dir.mkdir(parents=True, exist_ok=True)
+    # V2.5.2：先扫描输出目录已有文件名（仅顶层文件；clean/ 等子目录产物不参与跳过判断），
+    # 供后续跳过已导出图片使用。force 模式强制重做，不参与跳过。
+    existing_output_names: set[str] = set()
+    if not options.force:
+        existing_output_names = {
+            p.name for p in out_dir.iterdir() if p.is_file()
+        }
 
     # V1.16：构建无字版图片名映射，用于按文件名 stem 对应原图与无字版图
     ref_image_map: dict[str, Path] = {}
@@ -242,6 +252,34 @@ def embed(
             if options.progress and options.progress.is_cancelled:
                 raise PipelineCancelled("用户中止")
             img_path = Path(project.root_path) / img_record.path
+            # V2.5.2：非 force 且目标输出文件已存在时跳过该图片（断点续做/增量嵌字）。
+            # 目标文件名按 output_format 规则计算（keep 时与源图同名，png/jpeg/webp 时替换扩展名）。
+            # 排除源图自身：legacy 模式（输出目录=原图目录）下源图天然存在，
+            # 不能视为"已导出"；仅当输出文件路径与源图路径不同时才跳过。
+            if not options.force:
+                target_path = _resolve_output_path(
+                    out_dir / img_path.name, options.output_format, img_path.suffix
+                )
+                if (
+                    target_path.name in existing_output_names
+                    and target_path.resolve() != img_path.resolve()
+                ):
+                    target_name = target_path.name
+                    logger.info(
+                        "输出文件 %s 已存在，跳过嵌字 %s（如需重做请使用强制重做）",
+                        target_name, img_record.path,
+                    )
+                    _mark_blocks_embedded(blocks, options.only_reviewed)
+                    if options.only_reviewed:
+                        blocks_to_count = [b for b in blocks if b.status == STATUS_REVIEWED]
+                    else:
+                        blocks_to_count = blocks
+                    total_blocks += len(blocks_to_count)
+                    if options.progress:
+                        options.progress.increment(
+                            f"已跳过 {idx + 1}/{len(images_with_blocks)} 张"
+                        )
+                    continue
             # V1.16：无字版模式下源图路径切换为无字版项目对应图
             source_img_path: Path | None = None
             if options.reference_project is not None:

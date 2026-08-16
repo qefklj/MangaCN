@@ -1372,3 +1372,156 @@ def test_embed_block_signature_has_color_block_params():
     assert "options" in params
     assert "block_font_path" in params
     assert "block_embed_bbox" in params
+
+
+# ==== V2.5.2：输出文件已存在时跳过（断点续做/增量嵌字）====
+
+
+def _make_project_with_subdir_image(
+    tmp_path: Path, image_rel: str = "src/page_001.jpg",
+):
+    """构造源图位于子目录的 Project（输出目录=项目根目录，避免与源图同路径）。"""
+    from manga_translator.models.project import ImageRecord, Project
+    from manga_translator.models.text_block import (
+        ORIENTATION_HORIZONTAL,
+        STATUS_TRANSLATED,
+        TextBlock,
+    )
+
+    src = tmp_path / image_rel
+    src.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (200, 300), (255, 255, 255)).save(src, "JPEG")
+    block = TextBlock(
+        id="blk_000_000",
+        image_path=image_rel,
+        bbox=(20, 30, 120, 90),
+        text="こんにちは",
+        translation="你好",
+        orientation=ORIENTATION_HORIZONTAL,
+        status=STATUS_TRANSLATED,
+    )
+    img_record = ImageRecord(path=image_rel, width=200, height=300, blocks=[block])
+    return Project(root_path=str(tmp_path), stage="translated", images=[img_record])
+
+
+def test_embed_skips_image_when_output_exists(tmp_path: Path):
+    """V2.5.2：输出文件已存在且非强制重做时跳过嵌字，块标记 embedded。"""
+    from manga_translator.models.text_block import STATUS_EMBEDDED
+
+    project = _make_project_with_subdir_image(tmp_path)
+    # 预置"已导出"输出文件（项目根目录 = 默认输出目录）
+    Image.new("RGB", (200, 300), (255, 255, 255)).save(
+        tmp_path / "page_001.jpg", "JPEG"
+    )
+
+    mock_inpainter = MagicMock()
+    mock_inpainter.fill.side_effect = lambda image, bbox: image
+    mock_inpainter.fill_many.side_effect = lambda image, bboxes, **kwargs: image
+    mock_renderer = MagicMock()
+
+    with patch(
+        "manga_translator.pipeline.embed.orchestrator.get_inpainter",
+        return_value=mock_inpainter,
+    ):
+        from manga_translator.pipeline.embed import embed
+
+        embed(
+            project,
+            EmbedOptions(font_path="dummy.ttf"),
+            renderer=mock_renderer,
+        )
+
+    # 输出已存在 → 跳过嵌字：不调用 inpainter/renderer，块标记 embedded
+    assert mock_inpainter.fill.call_count == 0
+    assert mock_inpainter.fill_many.call_count == 0
+    assert mock_renderer.render.call_count == 0
+    assert project.all_blocks()[0].status == STATUS_EMBEDDED
+    assert project.stage == "embedded"
+
+
+def test_embed_force_reembeds_when_output_exists(tmp_path: Path):
+    """V2.5.2：force=True 时即使输出已存在也强制重新嵌字。"""
+    project = _make_project_with_subdir_image(tmp_path)
+    Image.new("RGB", (200, 300), (255, 255, 255)).save(
+        tmp_path / "page_001.jpg", "JPEG"
+    )
+
+    mock_inpainter = MagicMock()
+    mock_inpainter.fill.side_effect = lambda image, bbox: image
+    mock_inpainter.fill_many.side_effect = lambda image, bboxes, **kwargs: image
+    mock_renderer = MagicMock()
+    mock_renderer.render.side_effect = lambda image, *args, **kwargs: image
+
+    with patch(
+        "manga_translator.pipeline.embed.orchestrator.get_inpainter",
+        return_value=mock_inpainter,
+    ):
+        from manga_translator.pipeline.embed import embed
+
+        embed(
+            project,
+            EmbedOptions(font_path="dummy.ttf", force=True),
+            renderer=mock_renderer,
+        )
+
+    # force 强制重做：inpainter 被调用
+    assert mock_inpainter.fill_many.call_count == 1
+
+
+def test_embed_output_format_png_skips_existing_png(tmp_path: Path):
+    """V2.5.2：output_format=png 时按替换后的扩展名判断跳过。"""
+    from manga_translator.models.text_block import STATUS_EMBEDDED
+
+    project = _make_project_with_subdir_image(tmp_path)
+    # 预置 png 输出（output_format=png 的目标文件）
+    Image.new("RGB", (200, 300), (255, 255, 255)).save(
+        tmp_path / "page_001.png", "PNG"
+    )
+
+    mock_inpainter = MagicMock()
+    mock_inpainter.fill.side_effect = lambda image, bbox: image
+    mock_inpainter.fill_many.side_effect = lambda image, bboxes, **kwargs: image
+    mock_renderer = MagicMock()
+
+    with patch(
+        "manga_translator.pipeline.embed.orchestrator.get_inpainter",
+        return_value=mock_inpainter,
+    ):
+        from manga_translator.pipeline.embed import embed
+
+        embed(
+            project,
+            EmbedOptions(font_path="dummy.ttf", output_format="png"),
+            renderer=mock_renderer,
+        )
+
+    # png 输出已存在 → 跳过
+    assert mock_inpainter.fill_many.call_count == 0
+    assert project.all_blocks()[0].status == STATUS_EMBEDDED
+
+
+def test_embed_does_not_skip_source_image_in_legacy_mode(tmp_path: Path):
+    """V2.5.2：legacy 模式（输出目录=源目录）下源图自身不算已导出，正常嵌字。"""
+    # 源图直接位于项目根目录（输出目录=根目录）
+    project = _make_project_with_subdir_image(tmp_path, image_rel="page_001.jpg")
+
+    mock_inpainter = MagicMock()
+    mock_inpainter.fill.side_effect = lambda image, bbox: image
+    mock_inpainter.fill_many.side_effect = lambda image, bboxes, **kwargs: image
+    mock_renderer = MagicMock()
+    mock_renderer.render.side_effect = lambda image, *args, **kwargs: image
+
+    with patch(
+        "manga_translator.pipeline.embed.orchestrator.get_inpainter",
+        return_value=mock_inpainter,
+    ):
+        from manga_translator.pipeline.embed import embed
+
+        embed(
+            project,
+            EmbedOptions(font_path="dummy.ttf"),
+            renderer=mock_renderer,
+        )
+
+    # 源图与输出同路径：不跳过，正常嵌字
+    assert mock_inpainter.fill_many.call_count == 1
