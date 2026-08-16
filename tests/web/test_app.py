@@ -404,6 +404,52 @@ def test_open_folder_btn_event_bound_in_app_js(client):
     assert '/open-folder' in app_js, 'app.js 必须含 /open-folder 端点调用'
 
 
+def test_open_output_folder_button_exists_in_project_page(client):
+    """V2.5.2：项目详情页含 #open-output-folder-btn 按钮，data-leaf 注入当前项目 leaf。"""
+    resp = client.get('/projects/ch1')
+    assert resp.status_code == 200
+    assert 'id="open-output-folder-btn"' in resp.text, (
+        '项目详情页缺少 #open-output-folder-btn 按钮'
+    )
+    assert 'data-leaf="ch1"' in resp.text, (
+        '#open-output-folder-btn 必须注入 data-leaf="ch1"'
+    )
+
+
+def test_open_output_folder_btn_event_bound_in_app_js(client):
+    """V2.5.2：app.js 绑定 #open-output-folder-btn click，调用 POST /open-output-folder。"""
+    resp = client.get('/static/app.js')
+    assert resp.status_code == 200
+    app_js = resp.text
+    assert "getElementById('open-output-folder-btn')" in app_js, (
+        'app.js 必须用 getElementById("open-output-folder-btn") 查找按钮'
+    )
+    assert '/open-output-folder' in app_js, 'app.js 必须含 /open-output-folder 端点调用'
+
+
+def test_open_output_folder_endpoint_opens_export_dir(client, test_root, monkeypatch):
+    """V2.5.2：POST /open-output-folder 计算导出目录并打开（目录不存在时先创建）。"""
+    from manga_translator.infrastructure import system_open
+
+    opened: list[str] = []
+    monkeypatch.setattr(
+        system_open, "open_in_file_manager",
+        lambda path, **kwargs: opened.append(path),
+    )
+
+    resp = client.post("/api/projects/ch1/open-output-folder")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["opened"] is True
+
+    # 导出目录 = ch1 同级 "ch1 [klj机翻]"（默认 export_suffix）
+    expected = (test_root / "ch1 [klj机翻]").resolve()
+    assert data["path"] == str(expected)
+    assert opened == [str(expected)]
+    # 目录不存在时被创建
+    assert expected.is_dir()
+
+
 def test_on_checkbox_click_no_prevent_default(client):
     """v1.1.4 Bug 1：onCheckboxClick 移除 e.preventDefault()，让浏览器默认 toggle checkbox.checked。
 

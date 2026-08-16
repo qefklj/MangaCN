@@ -168,6 +168,25 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
+    // V2.5.2：打开输出目录按钮，调用后端 POST /open-output-folder 端点
+    // 打开按导出命名规则计算的目标目录，并置顶资源管理器窗口
+    const openOutputFolderBtn = document.getElementById('open-output-folder-btn');
+    if (openOutputFolderBtn) {
+        openOutputFolderBtn.addEventListener('click', async () => {
+            const leaf = openOutputFolderBtn.dataset.leaf;
+            try {
+                const resp = await fetch(`/api/projects/${leaf}/open-output-folder`, { method: 'POST' });
+                if (!resp.ok) {
+                    const d = await resp.json().catch(() => ({}));
+                    throw new Error(formatError(d.detail) || `HTTP ${resp.status}`);
+                }
+                showToast('已打开输出目录', 'success');
+            } catch (err) {
+                showToast('打开输出目录失败: ' + err.message, 'error');
+            }
+        });
+    }
+
     // 删除项目记录按钮：删除 .manga_translator/ 元数据目录，便于重新开始流程
     const deleteProjectBtn = document.getElementById('delete-project-btn');
     if (deleteProjectBtn) {

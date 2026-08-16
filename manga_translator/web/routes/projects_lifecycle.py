@@ -405,6 +405,30 @@ def open_project_folder(leaf_path: Path = Depends(validate_leaf)) -> dict:
     return {"leaf": leaf_path.name, "path": abs_path, "opened": True}
 
 
+@router.post("/{leaf:path}/open-output-folder", status_code=200)
+def open_output_folder(leaf_path: Path = Depends(validate_leaf)) -> dict:
+    """在宿主操作系统文件管理器中打开导出目录（V2.5.2）。
+
+    与「打开项目目录」对应：按导出命名规则（export_prefix/suffix）计算
+    export_dir，目录不存在时先创建再打开，方便用户直接查看嵌字导出结果。
+    打开后尝试将资源管理器窗口置顶（前台显示）。
+    """
+    from ...config import load_config
+    from ...exceptions import SystemOpenError
+    from ...infrastructure.system_open import open_in_file_manager
+    from ...storage.project_store import export_dir
+
+    out_dir = export_dir(leaf_path, load_config())
+    out_dir.mkdir(parents=True, exist_ok=True)
+    abs_path = str(out_dir.resolve())
+    try:
+        open_in_file_manager(abs_path)
+    except SystemOpenError as e:
+        raise HTTPException(status_code=500, detail=str(e)) from e
+
+    return {"leaf": leaf_path.name, "path": abs_path, "opened": True}
+
+
 @router.get("/{leaf:path}/logs")
 def get_project_logs(leaf_path: Path = Depends(validate_leaf)) -> dict:
     """获取项目运行日志（JSON），返回最近 200 行。
