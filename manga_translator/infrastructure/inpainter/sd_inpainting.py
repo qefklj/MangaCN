@@ -773,7 +773,10 @@ class SDInpaintingInpainter(InpainterMixin):
             修复后的 canvas 图像（canvas_w × canvas_h）
         """
         canvas_arr = np.array(canvas_img, dtype=np.uint8)
-        result = np.zeros_like(canvas_arr)
+        # V2.5.6：累加缓冲须为 float32——tile 结果 * 权重为 float32，
+        # 若按 uint8 初始化，`+=`（same_kind 规则）无法把 float32 写入 uint8，
+        # 大图走 tiles 融合时抛 UFuncTypeError。统一用 float 累加，末尾归一化转 uint8。
+        result = np.zeros((canvas_h, canvas_w, 3), dtype=np.float32)
         weight_sum = np.zeros((canvas_h, canvas_w, 1), dtype=np.float32)
 
         tiles = compute_tiles(canvas_w, canvas_h)
