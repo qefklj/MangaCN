@@ -16,6 +16,16 @@ sys.path.insert(0, str(ROOT))
 
 
 @pytest.fixture(autouse=True)
+def _reset_tree_cache():
+    """每个测试后清空目录树短 TTL 缓存，避免缓存跨测试串扰（V2.5.3）。"""
+    from manga_translator.web.services.project_tree import _reset_tree_cache
+
+    _reset_tree_cache()
+    yield
+    _reset_tree_cache()
+
+
+@pytest.fixture(autouse=True)
 def _reset_manga_translator_logger():
     """每个测试前后清理 manga_translator logger 的 handler，避免跨测试累积。
 

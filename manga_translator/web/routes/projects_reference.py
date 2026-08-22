@@ -9,8 +9,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from ...models.text_block import SUPPORTED_IMAGE_EXTS
-from ...pipeline.utils import discover_leaf_folders
+from ...storage.paths import ProjectSummaryData
 from ...storage.project_store import load_project, save_project
 from ..deps import ensure_not_running, get_task_manager, validate_leaf
 from ..schemas import (
@@ -18,6 +17,7 @@ from ..schemas import (
     ReferenceCandidatesResponse,
     ReferenceProjectUpdate,
 )
+from ..services.project_tree import build_project_tree
 from ..tasks import TaskManager
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
@@ -53,22 +53,23 @@ def list_reference_candidates(
         return ReferenceCandidatesResponse(candidates=[], current=None)
 
     current_leaf = str(leaf_path.relative_to(root)).replace("\\", "/")
+
+    # V2.5.3：复用 build_project_tree 的目录树缓存与单次遍历收集到的叶子摘要，
+    # 避免重复 discover_leaf_folders 全盘扫盘 + 对每个候选 load_project 完整读 JSON。
+    # summaries={} 走与列表页一致的缓存 key，多次进入详情页时零额外扫盘。
+    collected: dict[str, ProjectSummaryData | None] = {}
+    build_project_tree(root, task_manager=None, summaries={}, collect_summaries=collected)
+
     candidates: list[ReferenceCandidate] = []
-    for leaf in discover_leaf_folders(root):
-        rel = str(leaf.relative_to(root)).replace("\\", "/")
+    for rel, summary in collected.items():
         if rel == current_leaf:
             continue  # 排除自身
-        proj = load_project(leaf)
-        # V1.19.1：image_count 统计目录中实际图片文件数（不依赖 extract）
-        actual_image_count = sum(
-            1 for p in leaf.iterdir()
-            if p.is_file() and p.suffix.lower() in SUPPORTED_IMAGE_EXTS
-        )
         candidates.append(ReferenceCandidate(
             leaf=rel,
-            stage=proj.stage if proj else "",
-            image_count=actual_image_count,
-            block_count=len(proj.all_blocks()) if proj else 0,
+            stage=summary.stage if summary else "",
+            # V1.19.1：image_count/block_count 取 project.json 缓存字段
+            image_count=summary.image_count if summary else 0,
+            block_count=summary.block_count if summary else 0,
         ))
 
     # 返回当前 project 持久化的 reference_project_path（可能为 None）

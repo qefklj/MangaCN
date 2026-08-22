@@ -9,10 +9,9 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from ...exceptions import ProjectCorruptedError, ProjectIOError
 from ...models.tree import TreeNode
-from ...pipeline.utils import discover_leaf_folders
-from ...storage.paths import ProjectSummaryData, load_project_summary
+from ...pipeline.utils import natural_sort_key
+from ...storage.paths import ProjectSummaryData
 from ...storage.project_index_store import query_project_index
 from .project_tree import build_project_tree
 
@@ -78,23 +77,18 @@ def list_projects(
         }
         tree = build_project_tree(root, task_manager=task_manager, summaries=summaries)
     else:
-        # 索引为空：回退到磁盘扫描 + load_project_summary
-        leaves = discover_leaf_folders(root)
-        summaries: dict[str, ProjectSummaryData] = {}
-        for leaf in leaves:
-            rel = str(leaf.relative_to(root)).replace("\\", "/")
-            try:
-                summary = load_project_summary(leaf)
-            except (ProjectCorruptedError, ProjectIOError) as e:
-                logger.warning("项目文件损坏，跳过读取 %s: %s", leaf, e)
-                summary = None
-            if summary is not None:
-                summaries[rel] = summary
-
+        # 索引为空：单次遍历同时建树并回填摘要（V2.5.3 合并 discover + 预读）。
+        # 由 build_project_tree 在遍历到叶节点时按需 load_project_summary，
+        # 避免先 discover_leaf_folders 全盘扫一遍再扫一遍建树。
+        collected: dict[str, ProjectSummaryData | None] = {}
+        tree = build_project_tree(
+            root, task_manager=task_manager, summaries={},
+            collect_summaries=collected,
+        )
         projects = []
-        for leaf in leaves:
-            rel = str(leaf.relative_to(root)).replace("\\", "/")
-            s = summaries.get(rel)
+        # 按路径自然排序构造项目行（与旧 discover_leaf_folders 排序一致）
+        for rel in sorted(collected, key=natural_sort_key):
+            s = collected[rel]
             if s is not None:
                 projects.append({
                     "leaf": rel,
@@ -112,7 +106,9 @@ def list_projects(
                     "has_errors": False,
                 })
 
-        tree = build_project_tree(root, task_manager=task_manager, summaries=summaries)
+        # V2.5.6：把本次单次遍历得到的项目摘要持久化到 disk 索引（index.db），
+        # 下次切回列表命中索引直接秒回，避免每次 TTL 过期后又全盘扫盘。
+        _persist_to_index(root_str, collected)
 
     # status 过滤
     if status:
@@ -136,6 +132,42 @@ def list_projects(
         projects = [p for p in projects if q_lower in p["leaf"].lower()]
 
     return projects, tree
+
+
+def _persist_to_index(
+    root_str: str,
+    collected: dict[str, ProjectSummaryData | None],
+) -> None:
+    """把本次扫描收集到的项目摘要 UPSERT 到磁盘索引（index.db）。
+
+    V2.5.6：列表页索引为空回退全盘扫描时，把单次遍历得到的摘要持久化，
+    下次切换/刷新列表直接命中索引，避免重复扫盘。索引写入失败不影响本次
+    列表返回（仅记录 warning，下次重新扫描并再试写入）。
+    """
+    from ...storage.project_index_store import upsert_project_index
+
+    for rel, s in collected.items():
+        if s is None:
+            stage, image_count, block_count, has_errors, updated_at = "", 0, 0, False, ""
+        else:
+            stage = s.stage
+            image_count = s.image_count
+            block_count = s.block_count
+            has_errors = s.has_errors
+            updated_at = s.updated_at
+        try:
+            upsert_project_index(
+                root_path=root_str,
+                leaf_path=rel,
+                leaf_name=rel.rsplit("/", 1)[-1],
+                stage=stage,
+                image_count=image_count,
+                block_count=block_count,
+                has_errors=has_errors,
+                updated_at=updated_at,
+            )
+        except Exception as e:  # noqa: BLE001 索引写入失败不阻塞列表
+            logger.warning("写入项目索引失败 leaf=%s: %s", rel, e)
 
 
 def _matches_status(task_manager: Any, leaf_path: Path, status: str) -> bool:
