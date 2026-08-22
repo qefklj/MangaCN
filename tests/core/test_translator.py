@@ -447,6 +447,42 @@ def test_parse_translation_json_single_block_plain_text_fallback():
     assert result == {"blk_000_000": "啊，你们两人回来了"}
 
 
+def test_parse_translation_json_single_object_accepted():
+    """V2.5.3：format:json 下模型可能返回单个对象而非数组，应视为单块成功解析。"""
+    raw = '{"id": "blk_000_000", "translation": "我们走！"}'
+    result = _parse_translation_json(raw, {"blk_000_000"})
+    assert result == {"blk_000_000": "我们走！"}
+
+
+def test_parse_translation_json_single_object_filters_unknown_id():
+    """V2.5.3：单个对象 id 不在期望集合时丢弃（不误吞）。
+
+    用多块预期避免触发单块容错（单块无论解析成败都整段兜底），
+    此时返回单个对象且 id 不在 expected 中，应无结果。
+    """
+    # 多块预期 + 单个对象 id 不在 expected 中 → 全部无法匹配 → 抛错（而非误吞）
+    raw = '{"id": "blk_999_999", "translation": "无关"}'
+    with pytest.raises(TranslationError, match="无法解析"):
+        _parse_translation_json(raw, {"blk_000_000", "blk_000_001"})
+
+    # 单个对象 id 匹配 expected 时正常提取（对多块预期也能部分成功）
+    raw2 = '{"id": "blk_000_001", "translation": "匹配"}'
+    result2 = _parse_translation_json(raw2, {"blk_000_000", "blk_000_001"})
+    assert result2 == {"blk_000_001": "匹配"}
+
+
+def test_parse_translation_json_single_value_extracted_from_broken_json():
+    """V2.5.3：整体 JSON 因值引号不成对 parse 失败时，单块值级提取仍救回译文。
+
+    模拟模型在值内混用弯引号（U+2018/U+201C 不成对），归一化后 json.loads
+    仍失败；此时单块容错应优先提取 `"translation"` 值而非把整段 JSON 当译文。
+    """
+    raw = '[{"id": "blk_077_001", "translation": \u201c\u98de\u51fb\u54df\u2018}]'
+    result = _parse_translation_json(raw, {"blk_077_001"})
+    assert "blk_077_001" in result
+    assert "\u98de\u51fb\u54df" in result["blk_077_001"]
+
+
 def test_parse_translation_json_single_block_strips_translation_prefix():
     """单块容错应过滤「译文：」「翻译：」前缀。"""
     result = _parse_translation_json("译文：回来了", {"blk_001"})

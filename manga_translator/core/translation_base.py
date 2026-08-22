@@ -126,11 +126,21 @@ def _build_payload(blocks: list[TextBlock]) -> str:
 
 
 def _extract_from_parsed(data: Any, expected_ids: set[str]) -> dict[str, str]:
-    """从已解析的 JSON 结构中提取 {id: translation}。"""
+    """从已解析的 JSON 结构中提取 {id: translation}。
+
+    V2.5.3：兼容 Ollama ``format:json`` 返回的两种形态——数组（多块）
+    与单个对象（``{"id":..., "translation":...}``）。``format:json`` 只保证
+    输出是合法 JSON 值，不保证一定是数组，部分模型（如 qwen3.5-abliterated）
+    在 JSON 模式下偏好输出单个对象，此前仅认 list 导致此类输出被整体丢弃。
+    """
     result: dict[str, str] = {}
-    if not isinstance(data, list):
+    if isinstance(data, list):
+        items = data
+    elif isinstance(data, dict):
+        items = [data]  # format:json 可能返回单个对象而非数组
+    else:
         return result
-    for item in data:
+    for item in items:
         if not isinstance(item, dict):
             continue
         item_id = item.get("id")
@@ -169,8 +179,12 @@ def _parse_translation_json(raw: str, expected_ids: set[str]) -> dict[str, str]:
         pass
 
     # 尝试 2：归一化中文引号后解析
-    # LLM 可能用 " " (U+201C/U+201D) 包裹值，json.loads 无法识别
-    normalized = raw.replace("\u201c", '"').replace("\u201d", '"')
+    # LLM 可能用 " " (U+201C/U+201D) 或 ' ' (U+2018/U+2019) 等弯引号包裹值，
+    # json.loads 无法识别。V2.5.3：覆盖 U+201C/D 与 U+2018/19 两族弯引号。
+    normalized = (
+        raw.replace("\u201c", '"').replace("\u201d", '"')
+        .replace("\u2018", "'").replace("\u2019", "'")
+    )
     if normalized != raw:
         try:
             data = json.loads(normalized.strip())
@@ -226,10 +240,16 @@ def _parse_translation_json(raw: str, expected_ids: set[str]) -> dict[str, str]:
     # 仅在单块场景下回退，多块场景无法可靠匹配译文与块 id。
     if len(expected_ids) == 1 and raw_stripped:
         block_id = next(iter(expected_ids))
-        # 过滤掉可能的「译文：」「翻译：」前缀，避免污染结果
-        text = re.sub(r"^(译文|翻译|结果)[:：]\s*", "", raw_stripped)
-        # 过滤掉 LLM 常见的解释性尾注（如「以上是翻译内容」）
-        text = text.split("\n\n")[0].strip()
+        # V2.5.3：优先用值级提取恢复译文（处理整体 JSON 因弯引号 parse 失败，
+        # 但仍含 `"translation":` 字段的场景），避免把整段 JSON 当译文。
+        extracted = _extract_single_translation_value(normalized)
+        if extracted is not None:
+            text = extracted
+        else:
+            # 过滤掉可能的「译文：」「翻译：」前缀，避免污染结果
+            text = re.sub(r"^(译文|翻译|结果)[:：]\s*", "", raw_stripped)
+            # 过滤掉 LLM 常见的解释性尾注（如「以上是翻译内容」）
+            text = text.split("\n\n")[0].strip()
         if text:
             # V2.0.5 起：清理译文值噪声（去除末尾空引号、并排标点、单行包裹引号）
             text = _clean_translation_value(text)
@@ -349,6 +369,40 @@ def _strip_paired_quotes(text: str) -> str:
         if text.startswith(open_q) and text.endswith(close_q):
             return text[1:-1]
     return text
+
+
+def _extract_single_translation_value(text: str) -> str | None:
+    """从含 ``"translation":`` 的文本中宽松提取单个译文值。
+
+    V2.5.3：模型可能在值内混用中文弯引号 / ASCII 引号（含 U+2018/19/1C/1D
+    等变体），即使经过中文引号归一化整体 JSON 仍可能 parse 失败。用于单块
+    场景兜底：直接抓取 ``"translation"`` 对应的值，剥离可能的引号包裹，返回
+    干净译文；抓不到返回 None（由调用方回退到整段原文）。
+
+    Args:
+        text: LLM 输出文本（建议传入已做引号归一化的 normalized）。
+
+    Returns:
+        清理后的译文值；提取不到返回 None。
+    """
+    m = re.search(
+        r'"translation"\s*[:：]?\s*(?P<val>.+?)\s*(?=[\[,\]}]|$)',
+        text,
+        re.DOTALL,
+    )
+    if not m:
+        return None
+    val = m.group("val").strip()
+    # 值内再做一次引号归一化，便于用 _QUOTE_PAIRS 剥离成对包裹
+    val = (
+        val.replace("\u201c", '"').replace("\u201d", '"')
+        .replace("\u2018", "'").replace("\u2019", "'")
+    )
+    for open_q, close_q in _QUOTE_PAIRS:
+        if len(val) >= 2 and val.startswith(open_q) and val.endswith(close_q):
+            val = val[1:-1].strip()
+            break
+    return val or None
 
 
 def _clean_translation_value(text: str) -> str:
