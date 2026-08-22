@@ -343,3 +343,33 @@ def test_run_full_pipeline_signature_has_color_block_params():
     assert "sd_color_block_grad_threshold" in params
     assert "sd_color_block_area_ratio" in params
     assert "sd_color_block_min_side" in params
+
+
+def test_save_success_checkpoint_clears_persisted_errors(tmp_path: Path):
+    """V2.5.6.2：成功检查点清空 project.errors 并持久化，历史报错不再永久存在。"""
+    from manga_translator.models.project import Project
+    from manga_translator.pipeline.runner import _save_success_checkpoint
+    from manga_translator.storage.project_store import load_project, save_project
+
+    proj = Project(root_path=str(tmp_path), stage="extracted")
+    proj.errors = ["[translate] TranslationError: old failure"]
+    save_project(proj, tmp_path)
+
+    _save_success_checkpoint(proj, "translated", tmp_path)
+
+    saved = load_project(tmp_path)
+    assert saved is not None
+    assert saved.errors == []
+    assert saved.stage == "translated"
+
+
+def test_save_success_checkpoint_skips_save_when_no_change(tmp_path: Path):
+    """V2.5.6.2：无 stage 更新且 errors 已空时不触发多余写盘。"""
+    from manga_translator.models.project import Project
+    from manga_translator.pipeline import runner
+
+    proj = Project(root_path=str(tmp_path), stage="extracted")
+    proj.errors = []
+    with patch.object(runner, "save_project") as mock_save:
+        runner._save_success_checkpoint(proj, None, tmp_path)
+    mock_save.assert_not_called()

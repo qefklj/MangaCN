@@ -33,6 +33,7 @@ from ..models.text_block import (
     STAGE_AWAITING_REVIEW,
     STAGE_CANCELLED,
     STAGE_CORRECTED,
+    STAGE_FAILED,
 )
 from ..storage.project_store import load_project, save_project
 from .correct import correct as correct_stage
@@ -207,8 +208,7 @@ def run_full_pipeline(
     if _should_pause(STAGE_KEY_EXTRACT):
         logger.info("提取完成，暂停在提取检查点")
         if project is not None:
-            project.stage = STAGE_AWAITING_EXTRACT_REVIEW
-            save_project(project, leaf_folder, root_path=root_path)
+            _save_success_checkpoint(project, STAGE_AWAITING_EXTRACT_REVIEW, leaf_folder, root_path=root_path)
         return project
 
     # 阶段2：翻译
@@ -255,8 +255,7 @@ def run_full_pipeline(
     if _should_pause(STAGE_KEY_TRANSLATE):
         logger.info("翻译完成，暂停在校对检查点")
         if project is not None:
-            project.stage = STAGE_AWAITING_REVIEW
-            save_project(project, leaf_folder, root_path=root_path)
+            _save_success_checkpoint(project, STAGE_AWAITING_REVIEW, leaf_folder, root_path=root_path)
         return project
 
     # V2.1.9：阶段 2.5 — AI 校正（翻译后、嵌字前）
@@ -302,8 +301,7 @@ def run_full_pipeline(
     if corrected_ran and _should_pause(STAGE_KEY_CORRECT):
         logger.info("校正完成，暂停在校正检查点")
         if project is not None:
-            project.stage = STAGE_CORRECTED
-            save_project(project, leaf_folder, root_path=root_path)
+            _save_success_checkpoint(project, STAGE_CORRECTED, leaf_folder, root_path=root_path)
         return project
 
     # 阶段3：嵌字
@@ -351,8 +349,7 @@ def run_full_pipeline(
     if _should_pause(STAGE_KEY_EMBED):
         logger.info("嵌字完成，暂停在嵌字检查点")
         if project is not None:
-            project.stage = STAGE_AWAITING_EMBED_REVIEW
-            save_project(project, leaf_folder, root_path=root_path)
+            _save_success_checkpoint(project, STAGE_AWAITING_EMBED_REVIEW, leaf_folder, root_path=root_path)
         return project
 
     # 阶段4：导出
@@ -376,7 +373,39 @@ def run_full_pipeline(
         # export 阶段被禁用：不进行最终导出（保留 _cn 嵌字图在原图同目录）
         logger.info("export 阶段已禁用（stage_switches.export.enabled=False），跳过导出（不输出最终文件夹）")
 
+    # V2.5.6.2：全流程走到末尾（各检查点均未暂停）同样视为成功；排除失败态
+    # （embed 内部全块嵌字失败会把 stage 置为 STAGE_FAILED 且已记录 errors），
+    # 否则会误清「应当保留」的失败报错。
+    if project is not None and project.stage != STAGE_FAILED:
+        _save_success_checkpoint(project, None, leaf_folder, root_path=root_path)
+
     return project
+
+
+def _save_success_checkpoint(
+    project: Project | None,
+    stage: str | None,
+    leaf_folder: Path,
+    root_path: str | Path | None = None,
+) -> None:
+    """成功到达检查点：更新 stage 并清空历史 project.errors 后持久化。
+
+    V2.5.6.2：project.errors 此前只增不减（失败时 append），导致历史报错
+    「永久存在」、成功重跑后前端仍展示旧报错。成功完成某阶段（含各暂停
+    检查点）时清空 errors，使报错只反映最近一次运行的结果。
+    """
+    if project is None:
+        return
+    changed = False
+    if stage is not None:
+        project.stage = stage
+        changed = True
+    if project.errors:
+        # 清空历史 project.errors：报错只反映最近一次运行
+        project.errors = []
+        changed = True
+    if changed:
+        save_project(project, leaf_folder, root_path=root_path)
 
 
 def _record_pipeline_error(
