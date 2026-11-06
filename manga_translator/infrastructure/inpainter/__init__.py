@@ -10,6 +10,9 @@
     - big_lama_manga：漫画特化 LaMa TorchScript，漫画线稿/网点还原（需 torch）
     - lama_manga：漫画特化 LaMa ONNX（512×512），漫画线稿/网点还原（需 onnxruntime）
     - lama_manga_dynamic：漫画特化 LaMa ONNX（动态输入），原图分辨率直接推理（需 onnxruntime）
+    - sd_inpainting：SD1.5 anything-4.0 + LCM-LoRA 扩散修复（需 diffusers + torch）
+    - comfyui_qwen：把原图+遮罩送进外部 ComfyUI 工作流（Qwen-Image-2.1 / Edit 等大模型，
+      不占本地显存，需 httpx 与已启动的 ComfyUI 服务）
 
 V1.18.1：white 后端重命名为 solid_fill（避角采样优化），新增 dominant_fill 后端。
 V1.18.6：新增 grid_fill 后端（网格背景填充，保留 screentone 周期）。
@@ -23,6 +26,7 @@ from .factory import (
     NAME_LAMA_LARGE,
     NAME_LAMA_MANGA,
     NAME_LAMA_MANGA_DYNAMIC,
+    NAME_COMFYUI_QFIX,
     NAME_LAMA_MPE,
     NAME_SD_INPAINTING,
     NAME_SOLID_FILL,
@@ -57,4 +61,5 @@ __all__ = [
     "NAME_LAMA_MANGA",
     "NAME_LAMA_MANGA_DYNAMIC",
     "NAME_SD_INPAINTING",
+    "NAME_COMFYUI_QFIX",
 ]

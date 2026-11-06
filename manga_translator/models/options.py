@@ -185,6 +185,21 @@ class EmbedOptions:
     skip_inpaint: bool = False
     # SD 负向提示词（透传给 inpainter 工厂，当前 embed() 未使用，保留供后续启用）
     sd_negative_prompt: str = "text, watermark, signature, logo, blurry, low quality"
+    # V2.6：ComfyUI 工作流后端参数（comfyui_qwen 生效，其它后端在工厂吞掉）
+    comfy_base_url: str = "http://127.0.0.1:8188"
+    comfy_workflow_path: str = ""
+    comfy_prompt: str = ""
+    comfy_timeout: float = 300.0
+    comfy_context_ratio: float = 0.6
+    comfy_max_side: int = 1280
+    comfy_steps: int = 0
+    comfy_cfg: float = 0.0
+    comfy_denoise: float = 0.0
+    comfy_seed: int = -1
+    comfy_image_node: str = ""
+    comfy_mask_node: str = ""
+    comfy_prompt_node: str = ""
+    comfy_seed_node: str = ""
     # 输出 JPEG 质量
     jpeg_quality: int = 100
 
@@ -265,6 +280,21 @@ class EmbedOptions:
             export_prefix=o.get("export_prefix", cfg.export_prefix),
             export_suffix=o.get("export_suffix", cfg.export_suffix),
             sd_negative_prompt=o.get("sd_negative_prompt", cfg.sd_negative_prompt),
+            # V2.6：ComfyUI 工作流后端参数
+            comfy_base_url=o.get("comfy_base_url", cfg.comfy_base_url),
+            comfy_workflow_path=o.get("comfy_workflow_path", cfg.comfy_workflow_path),
+            comfy_prompt=o.get("comfy_prompt", cfg.comfy_prompt),
+            comfy_timeout=o.get("comfy_timeout", cfg.comfy_timeout),
+            comfy_context_ratio=o.get("comfy_context_ratio", cfg.comfy_context_ratio),
+            comfy_max_side=o.get("comfy_max_side", cfg.comfy_max_side),
+            comfy_steps=o.get("comfy_steps", cfg.comfy_steps),
+            comfy_cfg=o.get("comfy_cfg", cfg.comfy_cfg),
+            comfy_denoise=o.get("comfy_denoise", cfg.comfy_denoise),
+            comfy_seed=o.get("comfy_seed", cfg.comfy_seed),
+            comfy_image_node=o.get("comfy_image_node", cfg.comfy_image_node),
+            comfy_mask_node=o.get("comfy_mask_node", cfg.comfy_mask_node),
+            comfy_prompt_node=o.get("comfy_prompt_node", cfg.comfy_prompt_node),
+            comfy_seed_node=o.get("comfy_seed_node", cfg.comfy_seed_node),
             jpeg_quality=o.get("jpeg_quality", cfg.jpeg_quality),
         )
 

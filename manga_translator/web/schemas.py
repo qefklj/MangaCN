@@ -212,6 +212,23 @@ class PipelineConfig(BaseModel):
     sd_color_block_grad_threshold: float = 10.0
     sd_color_block_area_ratio: float = 0.7
     sd_color_block_min_side: int = 32
+    # V2.6：ComfyUI 工作流修复后端（comfyui_qwen）
+    # 工作流路径与节点绑定属于「服务器侧环境配置」，由设置页写入用户配置；
+    # 这里仍需声明，否则 PipelineConfig 会丢弃前端下发的同名字段。
+    comfy_base_url: str | None = None
+    comfy_workflow_path: str | None = None
+    comfy_prompt: str | None = None
+    comfy_timeout: float | None = None
+    comfy_context_ratio: float | None = None
+    comfy_max_side: int | None = None
+    comfy_steps: int | None = None
+    comfy_cfg: float | None = None
+    comfy_denoise: float | None = None
+    comfy_seed: int | None = None
+    comfy_image_node: str | None = None
+    comfy_mask_node: str | None = None
+    comfy_prompt_node: str | None = None
+    comfy_seed_node: str | None = None
 
 
 class StartRequest(PipelineConfig):
@@ -351,6 +368,21 @@ class ConfigResponse(BaseModel):
     sd_color_block_grad_threshold: float = 10.0
     sd_color_block_area_ratio: float = 0.7
     sd_color_block_min_side: int = 32
+    # V2.6：ComfyUI 工作流修复后端（comfyui_qwen）
+    comfy_base_url: str = "http://127.0.0.1:8188"
+    comfy_workflow_path: str = ""
+    comfy_prompt: str = ""
+    comfy_timeout: float = 300.0
+    comfy_context_ratio: float = 0.6
+    comfy_max_side: int = 1280
+    comfy_steps: int = 0
+    comfy_cfg: float = 0.0
+    comfy_denoise: float = 0.0
+    comfy_seed: int = -1
+    comfy_image_node: str = ""
+    comfy_mask_node: str = ""
+    comfy_prompt_node: str = ""
+    comfy_seed_node: str = ""
     # V1.17.10：是否保留无字版中间产物
     keep_clean_image: bool = False
     # V1.1：导出命名配置，默认值与 AppConfig 保持一致
@@ -380,7 +412,7 @@ class ConfigResponse(BaseModel):
     # V2.0.4.3：VL/PaddleOCR 后端 bbox 扩边比例
     vl_expand_ratio: float = 0.1
     # V2.0.4.4：Qwen3-VL OCR 后端使用的 Ollama 模型名
-    # V2.0.4.5：默认改为空，由 ocr_backend（qwen3_vl_4b / qwen3_vl_8b）自动绑定默认模型
+    # V2.0.4.5：默认改为空，由 ocr_backend（qwen3_vl_4b）自动绑定默认模型
     qwen_vl_model: str = ""
     # V2.3.0：VL OCR 后端双模式配置
     vl_backend: str = "ollama"
@@ -475,6 +507,21 @@ class ConfigUpdate(BaseModel):
     sd_color_block_grad_threshold: float | None = None
     sd_color_block_area_ratio: float | None = None
     sd_color_block_min_side: int | None = None
+    # V2.6：ComfyUI 工作流修复后端，None 表示不更新
+    comfy_base_url: str | None = None
+    comfy_workflow_path: str | None = None
+    comfy_prompt: str | None = None
+    comfy_timeout: float | None = None
+    comfy_context_ratio: float | None = None
+    comfy_max_side: int | None = None
+    comfy_steps: int | None = None
+    comfy_cfg: float | None = None
+    comfy_denoise: float | None = None
+    comfy_seed: int | None = None
+    comfy_image_node: str | None = None
+    comfy_mask_node: str | None = None
+    comfy_prompt_node: str | None = None
+    comfy_seed_node: str | None = None
     # V1.17.10：是否保留无字版中间产物，None 表示不更新
     keep_clean_image: bool | None = None
     # V1.1：导出命名配置，None 表示不更新该字段
@@ -681,6 +728,57 @@ class CudaCheckResponse(BaseModel):
     paddle_version: str | None = None
     paddle_cuda_available: bool | None = None
     paddle_device_count: int | None = None
+
+
+# ---- V2.6：ComfyUI 工作流后端（comfyui_qwen）----
+#
+# 设置页需要两件事：① 确认 ComfyUI 服务在跑；② 确认工作流里的节点能被正确定位。
+# 两者分开做成接口，是因为「服务通了但节点绑错」和「服务没起」是完全不同的问题，
+# 分开报错用户才知道该改哪里。
+
+
+class ComfyNodeInfo(BaseModel):
+    """工作流里的一个节点。"""
+
+    node_id: str
+    class_type: str
+    input_keys: list[str] = []
+
+
+class ComfyInspectRequest(BaseModel):
+    """探测工作流节点绑定请求体。四个 node 字段留空时自动识别。"""
+
+    workflow_path: str
+    image_node: str = ""
+    mask_node: str = ""
+    prompt_node: str = ""
+    seed_node: str = ""
+
+
+class ComfyInspectResponse(BaseModel):
+    ok: bool
+    nodes: list[ComfyNodeInfo] = []
+    # key: image / mask / prompt / seed / outputs / description
+    binding: dict[str, Any] = {}
+    error: str | None = None
+
+
+class ComfyTestRequest(BaseModel):
+    """ComfyUI 连通性测试请求体。"""
+
+    base_url: str
+    workflow_path: str = ""
+
+
+class ComfyTestResponse(BaseModel):
+    ok: bool
+    comfyui_version: str | None = None
+    device: str | None = None
+    vram_total_gb: float | None = None
+    vram_free_gb: float | None = None
+    binding: str | None = None
+    binding_error: str | None = None
+    error: str | None = None
 
 
 # ---- V1.1：目录树 / 阶段开关 / 批量启动（Task 1）----

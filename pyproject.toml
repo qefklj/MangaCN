@@ -65,6 +65,10 @@ sd = [
     "accelerate>=0.30.0",
     "peft>=0.12.0",
 ]
+# ComfyUI 工作流修复后端（comfyui_qwen）：只需 HTTP 客户端，模型与显存都在 ComfyUI 侧
+comfy = [
+    "httpx>=0.24.0",
+]
 
 [project.scripts]
 manga-translator = "manga_translator.cli.main:app"

@@ -14,6 +14,7 @@ from PIL import Image
 
 from manga_translator.infrastructure.inpainter import (
     NAME_BIG_LAMA_MANGA,
+    NAME_COMFYUI_QFIX,
     NAME_DOMINANT_FILL,
     NAME_GRID_FILL,
     NAME_LAMA_LARGE,
@@ -149,7 +150,7 @@ def test_create_inpainter_unknown():
 
 
 def test_available_backends_phase2():
-    """九个后端全部可用。"""
+    """十个后端全部可用（V2.6 新增 comfyui_qwen）。"""
     backends = available_backends()
     assert NAME_SOLID_FILL in backends
     assert NAME_DOMINANT_FILL in backends
@@ -160,7 +161,8 @@ def test_available_backends_phase2():
     assert NAME_LAMA_MANGA in backends
     assert NAME_LAMA_MANGA_DYNAMIC in backends
     assert NAME_SD_INPAINTING in backends
-    assert len(backends) == 9
+    assert NAME_COMFYUI_QFIX in backends
+    assert len(backends) == 10
 
 
 def test_is_supported():

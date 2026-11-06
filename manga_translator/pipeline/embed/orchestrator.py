@@ -39,6 +39,61 @@ from .render import (
 logger = logging.getLogger(__name__)
 
 
+def _inpainter_kwargs(options: EmbedOptions, models_dir: Path) -> dict:
+    """构造修复后端的统一 kwargs。
+
+    所有后端共用一套参数：各后端只认自己签名里的字段，其余由工厂函数吞掉。
+    V2.6：加入 comfyui_qwen 后端参数（前缀 comfy_，与 SD 后端的
+    prompt/denoise/steps 区分，避免串味）。
+    """
+    return {
+        "models_dir": models_dir,
+        "device": options.inpainter_device,
+        "corner_trim_ratio": options.corner_trim_ratio,
+        "ring_ratio": options.ring_ratio,
+        "large_image_threshold": options.large_image_threshold,
+        "bbox_side_threshold": options.bbox_side_threshold,
+        "bbox_merge_threshold": options.bbox_merge_threshold,
+        "bbox_sum_threshold": options.bbox_sum_threshold,
+        "topaz_exe_path": options.topaz_exe_path,
+        # V1.18.6：grid_fill 后端参数（其他后端在工厂吞掉）
+        "manual_period": options.grid_fill_period,
+        "interval_ratio": options.grid_fill_interval_ratio,
+        # V2.3.5：SD inpainting 后端参数（其他后端在工厂吞掉）
+        "num_inference_steps": options.sd_num_steps,
+        "guidance_scale": options.sd_guidance_scale,
+        "prompt": options.sd_prompt,
+        # V2.3.6：SD denoise（其他后端在工厂吞掉）
+        "denoise": options.sd_denoise,
+        # V2.3.8.6：SD 蒙版膨胀系数（其他后端在工厂吞掉）
+        "mask_dilate_mode": options.sd_mask_dilate_mode,
+        "mask_dilate_ratio": options.sd_mask_dilate_ratio,
+        "mask_dilate_px": options.sd_mask_dilate_px,
+        # V2.3.9：SD 色块检测与重修复参数（其他后端在工厂吞掉）
+        "color_block_detect": options.sd_color_block_detect,
+        "color_block_guidances": options.sd_color_block_guidances,
+        "color_block_denoises": options.sd_color_block_denoises,
+        "color_block_grad_threshold": options.sd_color_block_grad_threshold,
+        "color_block_area_ratio": options.sd_color_block_area_ratio,
+        "color_block_min_side": options.sd_color_block_min_side,
+        # V2.6：ComfyUI 工作流后端参数（其他后端在工厂吞掉）
+        "comfy_base_url": options.comfy_base_url,
+        "comfy_workflow_path": options.comfy_workflow_path,
+        "comfy_prompt": options.comfy_prompt,
+        "comfy_timeout": options.comfy_timeout,
+        "comfy_context_ratio": options.comfy_context_ratio,
+        "comfy_max_side": options.comfy_max_side,
+        "comfy_steps": options.comfy_steps,
+        "comfy_cfg": options.comfy_cfg,
+        "comfy_denoise": options.comfy_denoise,
+        "comfy_seed": options.comfy_seed,
+        "comfy_image_node": options.comfy_image_node,
+        "comfy_mask_node": options.comfy_mask_node,
+        "comfy_prompt_node": options.comfy_prompt_node,
+        "comfy_seed_node": options.comfy_seed_node,
+    }
+
+
 def embed(
     project: Project,
     options: EmbedOptions,
@@ -108,35 +163,7 @@ def embed(
         models_dir = options.inpainter_models_dir or _default_models_dir()
         inpainter = get_inpainter(
             options.inpainter_name,
-            models_dir=models_dir,
-            device=options.inpainter_device,
-            corner_trim_ratio=options.corner_trim_ratio,
-            ring_ratio=options.ring_ratio,
-            large_image_threshold=options.large_image_threshold,
-            bbox_side_threshold=options.bbox_side_threshold,
-            bbox_merge_threshold=options.bbox_merge_threshold,
-            bbox_sum_threshold=options.bbox_sum_threshold,
-            topaz_exe_path=options.topaz_exe_path,
-            # V1.18.6：grid_fill 后端参数（其他后端在工厂吞掉）
-            manual_period=options.grid_fill_period,
-            interval_ratio=options.grid_fill_interval_ratio,
-            # V2.3.5：SD inpainting 后端参数（其他后端在工厂吞掉）
-            num_inference_steps=options.sd_num_steps,
-            guidance_scale=options.sd_guidance_scale,
-            prompt=options.sd_prompt,
-            # V2.3.6：SD denoise（其他后端在工厂吞掉）
-            denoise=options.sd_denoise,
-            # V2.3.8.6：SD 蒙版膨胀系数（其他后端在工厂吞掉）
-            mask_dilate_mode=options.sd_mask_dilate_mode,
-            mask_dilate_ratio=options.sd_mask_dilate_ratio,
-            mask_dilate_px=options.sd_mask_dilate_px,
-            # V2.3.9：SD 色块检测与重修复参数（其他后端在工厂吞掉）
-            color_block_detect=options.sd_color_block_detect,
-            color_block_guidances=options.sd_color_block_guidances,
-            color_block_denoises=options.sd_color_block_denoises,
-            color_block_grad_threshold=options.sd_color_block_grad_threshold,
-            color_block_area_ratio=options.sd_color_block_area_ratio,
-            color_block_min_side=options.sd_color_block_min_side,
+            **_inpainter_kwargs(options, models_dir),
         )
     # V2.3.6：按文字类型解析两个后端实例。
     # 目标后端与主后端同名时复用主实例（避免重复构造/加载模型）；
@@ -152,30 +179,7 @@ def embed(
             if options.inpainter_name == effective_dialogue
             else get_inpainter(
                 effective_dialogue,
-                models_dir=models_dir,
-                device=options.inpainter_device,
-                corner_trim_ratio=options.corner_trim_ratio,
-                ring_ratio=options.ring_ratio,
-                large_image_threshold=options.large_image_threshold,
-                bbox_side_threshold=options.bbox_side_threshold,
-                bbox_merge_threshold=options.bbox_merge_threshold,
-                bbox_sum_threshold=options.bbox_sum_threshold,
-                topaz_exe_path=options.topaz_exe_path,
-                manual_period=options.grid_fill_period,
-                interval_ratio=options.grid_fill_interval_ratio,
-                num_inference_steps=options.sd_num_steps,
-                guidance_scale=options.sd_guidance_scale,
-                prompt=options.sd_prompt,
-                denoise=options.sd_denoise,
-                mask_dilate_mode=options.sd_mask_dilate_mode,
-                mask_dilate_ratio=options.sd_mask_dilate_ratio,
-                mask_dilate_px=options.sd_mask_dilate_px,
-                color_block_detect=options.sd_color_block_detect,
-                color_block_guidances=options.sd_color_block_guidances,
-                color_block_denoises=options.sd_color_block_denoises,
-                color_block_grad_threshold=options.sd_color_block_grad_threshold,
-                color_block_area_ratio=options.sd_color_block_area_ratio,
-                color_block_min_side=options.sd_color_block_min_side,
+                **_inpainter_kwargs(options, models_dir),
             )
         )
         sfx_inpainter_inst = (
@@ -183,30 +187,7 @@ def embed(
             if options.inpainter_name == effective_sfx
             else get_inpainter(
                 effective_sfx,
-                models_dir=models_dir,
-                device=options.inpainter_device,
-                corner_trim_ratio=options.corner_trim_ratio,
-                ring_ratio=options.ring_ratio,
-                large_image_threshold=options.large_image_threshold,
-                bbox_side_threshold=options.bbox_side_threshold,
-                bbox_merge_threshold=options.bbox_merge_threshold,
-                bbox_sum_threshold=options.bbox_sum_threshold,
-                topaz_exe_path=options.topaz_exe_path,
-                manual_period=options.grid_fill_period,
-                interval_ratio=options.grid_fill_interval_ratio,
-                num_inference_steps=options.sd_num_steps,
-                guidance_scale=options.sd_guidance_scale,
-                prompt=options.sd_prompt,
-                denoise=options.sd_denoise,
-                mask_dilate_mode=options.sd_mask_dilate_mode,
-                mask_dilate_ratio=options.sd_mask_dilate_ratio,
-                mask_dilate_px=options.sd_mask_dilate_px,
-                color_block_detect=options.sd_color_block_detect,
-                color_block_guidances=options.sd_color_block_guidances,
-                color_block_denoises=options.sd_color_block_denoises,
-                color_block_grad_threshold=options.sd_color_block_grad_threshold,
-                color_block_area_ratio=options.sd_color_block_area_ratio,
-                color_block_min_side=options.sd_color_block_min_side,
+                **_inpainter_kwargs(options, models_dir),
             )
         )
     # V1.16：renderer 必须使用带描边参数的构造；若外部传入则尊重外部实例
@@ -670,35 +651,7 @@ def embed_block(
         models_dir = options.inpainter_models_dir or _default_models_dir()
         inpainter = get_inpainter(
             options.inpainter_name,
-            models_dir=models_dir,
-            device=options.inpainter_device,
-            corner_trim_ratio=options.corner_trim_ratio,
-            ring_ratio=options.ring_ratio,
-            large_image_threshold=options.large_image_threshold,
-            bbox_side_threshold=options.bbox_side_threshold,
-            bbox_merge_threshold=options.bbox_merge_threshold,
-            bbox_sum_threshold=options.bbox_sum_threshold,
-            topaz_exe_path=options.topaz_exe_path,
-            # V1.18.6：grid_fill 后端参数（其他后端在工厂吞掉）
-            manual_period=options.grid_fill_period,
-            interval_ratio=options.grid_fill_interval_ratio,
-            # V2.3.5：SD inpainting 后端参数（其他后端在工厂吞掉）
-            num_inference_steps=options.sd_num_steps,
-            guidance_scale=options.sd_guidance_scale,
-            prompt=options.sd_prompt,
-            # V2.3.6：SD denoise（其他后端在工厂吞掉）
-            denoise=options.sd_denoise,
-            # V2.3.8.6：SD 蒙版膨胀系数（其他后端在工厂吞掉）
-            mask_dilate_mode=options.sd_mask_dilate_mode,
-            mask_dilate_ratio=options.sd_mask_dilate_ratio,
-            mask_dilate_px=options.sd_mask_dilate_px,
-            # V2.3.9：SD 色块检测与重修复参数（其他后端在工厂吞掉）
-            color_block_detect=options.sd_color_block_detect,
-            color_block_guidances=options.sd_color_block_guidances,
-            color_block_denoises=options.sd_color_block_denoises,
-            color_block_grad_threshold=options.sd_color_block_grad_threshold,
-            color_block_area_ratio=options.sd_color_block_area_ratio,
-            color_block_min_side=options.sd_color_block_min_side,
+            **_inpainter_kwargs(options, models_dir),
         )
     # 字体优先级回退链：函数参数 > TextBlock.font_path 字段 > 全局 font_path
     effective_font_path = block_font_path or block.font_path or options.font_path
@@ -752,7 +705,10 @@ def embed_block(
                 # V2.3.8.3：透传设置页"Mask 膨胀像素"，膨胀统一由设置控制
                 # V2.3.9：单块重嵌同样收集 SD 色块报告。embed_block 无
                 # stage_stats 注入通道（返回输出路径），故仅记录日志。
-                if getattr(effective_inst, "name", "") == "sd_inpainting":
+                # V2.6：comfyui_qwen 同样需要精确 mask（它按 mask 形状生成遮罩图并贴回），
+                # 与 sd_inpainting 共用这一分支；其余后端不支持 mask 参数。
+                inst_name = getattr(effective_inst, "name", "")
+                if inst_name in ("sd_inpainting", "comfyui_qwen"):
                     color_block_report: list[str] = []
                     working = effective_inst.fill(
                         working, effective_bbox, mask=block_mask,

@@ -60,11 +60,20 @@
                 <div class="preset-tab-bar">
                     <button type="button" class="preset-tab active" data-tab="llm">LLM 翻译预设</button>
                     <button type="button" class="preset-tab" data-tab="vl">VL OCR 预设</button>
-                    <button type="button" class="preset-tab" data-tab="optimizer">图像优化</button>
+                    <button type="button" class="preset-tab" data-tab="sd">SD 修复</button>
+                    <button type="button" class="preset-tab" data-tab="comfy">Qwen2.1 修复</button>
                 </div>
 
                 <!-- LLM 翻译预设 -->
                 <div class="preset-panel active" id="preset-llm">
+                    <div class="form-row preset-template-row">
+                        <label for="llm-preset-select">预设模板</label>
+                        <select id="llm-preset-select" style="min-width:220px;">
+                            <option value="">（不应用模板）</option>
+                        </select>
+                        <button type="button" class="ghost-button" onclick="savePresetTemplate('llm')">另存为模板</button>
+                        <span class="form-hint">内置：Qwen 翻译适配 / HY-MT 翻译适配。选择将覆盖下方 LLM 参数与部分翻译后端参数，需点击「保存」生效。</span>
+                    </div>
                     <fieldset>
                         <legend>系统提示词</legend>
                         <div class="form-row form-row-wide">
@@ -126,6 +135,15 @@
 
                 <!-- VL OCR 预设 -->
                 <div class="preset-panel" id="preset-vl">
+                    <!-- 预设模板控件（VL OCR，绑定 JS: initPresetTemplateControls） -->
+                    <div class="form-row preset-template-row">
+                        <label for="vl-preset-select">预设模板</label>
+                        <select id="vl-preset-select" style="min-width:220px;">
+                            <option value="">（不应用模板）</option>
+                        </select>
+                        <button type="button" class="ghost-button" onclick="savePresetTemplate('vl')">另存为模板</button>
+                        <span class="form-hint">内置：标准印刷体 / 手写艺术字。选择将覆盖下方 VL 识别参数，需点击页面「保存」才生效。</span>
+                    </div>
                     <fieldset>
                         <legend>识别提示词</legend>
                         <div class="form-row form-row-wide">
@@ -157,46 +175,224 @@
                     </div>
                 </div>
 
-                <!-- 图像优化（V2.3.11：从嵌字配置移出，独立为第三个翻页） -->
-                <div class="preset-panel" id="preset-optimizer">
-                    <fieldset>
-                        <legend>图像优化（外置工具）</legend>
+                <!-- V2.5.7.1：SD 修复（替换原「图像优化」tab 位置） -->
+                <div class="preset-panel" id="preset-sd">
+                    <!-- 预设模板控件（SD 修复，绑定 JS: initPresetTemplateControls） -->
+                    <div class="form-row preset-template-row">
+                        <label for="sd-preset-select">预设模板</label>
+                        <select id="sd-preset-select" style="min-width:200px;">
+                            <option value="">（不应用模板）</option>
+                        </select>
+                        <button type="button" class="ghost-button" onclick="savePresetTemplate('sd')">另存为模板</button>
+                        <span class="form-hint">内置：黑白漫画 / 全彩漫画。选择将填充下方 SD 修复参数，需点击页面「保存」才生效。</span>
+                    </div>
+                    <!-- SD 修复参数（仅 sd_inpainting 后端生效，从嵌字面板移入） -->
+                    <div class="param-group" style="margin-top: 16px; padding-top: 12px; border-top: 1px dashed var(--color-border);">
+                        <h4 class="param-group-title" style="margin: 0 0 12px; font-size: 14px; color: var(--color-text-secondary);">SD 修复参数（仅 sd_inpainting 后端生效）</h4>
                         <div class="form-row">
-                            <label for="cfg-optimizer">优化模式</label>
-                            <select id="cfg-optimizer" data-field="optimizer">
-                                <option value="off">off（关闭优化）</option>
-                                <option value="lossless">lossless（仅无损：oxipng）</option>
-                                <option value="lossy">lossy（有损：pngquant + oxipng / jpegoptim / cwebp）</option>
-                                <option value="auto">auto（按格式自动选择）</option>
+                            <label for="cfg-sd-num-steps">LCM 推理步数</label>
+                            <input type="number" id="cfg-sd-num-steps" data-field="sd_num_steps"
+                                   step="1" min="2" max="20" value="6" style="min-width: 120px;">
+                            <span class="form-hint">LCM-LoRA 推荐 4-8 步（6 步平衡质量与速度）</span>
+                        </div>
+                        <div class="form-row">
+                            <label for="cfg-sd-guidance-scale">CFG 引导强度</label>
+                            <input type="number" id="cfg-sd-guidance-scale" data-field="sd_guidance_scale"
+                                   step="0.1" min="0.5" max="3.0" value="1.5" style="min-width: 120px;">
+                            <span class="form-hint">LCM 推荐 1.0-2.0（1.5 平衡，超过 2.0 可能崩坏）</span>
+                        </div>
+                        <div class="form-row form-row-wide">
+                            <label for="cfg-sd-prompt">修复提示词</label>
+                            <input type="text" id="cfg-sd-prompt" data-field="sd_prompt"
+                                   value="anime background, clean, no text, seamless texture" style="min-width: 400px;">
+                            <span class="form-hint">指导扩散模型生成背景方向（英文效果最佳）</span>
+                        </div>
+                        <div class="form-row form-row-wide">
+                            <label for="cfg-sd-negative-prompt">反向提示词</label>
+                            <input type="text" id="cfg-sd-negative-prompt" data-field="sd_negative_prompt"
+                                   value="text, watermark, signature, logo, blurry, low quality" style="min-width: 400px;">
+                            <span class="form-hint">排除不想要的元素（英文效果最佳）</span>
+                        </div>
+                        <div class="form-row">
+                            <label for="cfg-sd-denoise">SD denoise（0.1-2.0）</label>
+                            <input type="number" id="cfg-sd-denoise" data-field="sd_denoise"
+                                   step="0.05" min="0.1" max="2.0" value="0.8" style="min-width: 120px;">
+                            <span class="form-hint">重绘强度，默认 0.8；&gt;1.0 按完全重绘处理</span>
+                        </div>
+                        <div class="form-row">
+                            <label for="cfg-sd-mask-dilate-mode">SD 蒙版膨胀系数</label>
+                            <select id="cfg-sd-mask-dilate-mode" data-field="sd_mask_dilate_mode" style="min-width: 200px;">
+                                <option value="ratio">按图片长边比例</option>
+                                <option value="fixed">固定像素</option>
                             </select>
-                            <span class="form-hint">默认 lossless（无损）。lossy 模式会调用 pngquant 等有损压缩工具</span>
+                            <span class="form-hint">蒙版同时用于 SD 推理与贴回，膨胀覆盖背景边缘给 SD 生成锚点</span>
+                        </div>
+                        <div class="form-row" id="row-sd-mask-dilate-ratio">
+                            <label for="cfg-sd-mask-dilate-ratio">膨胀比例（长边）</label>
+                            <input type="number" id="cfg-sd-mask-dilate-ratio" data-field="sd_mask_dilate_ratio"
+                                   step="0.001" min="0.001" max="0.2" value="0.015" style="min-width: 120px;">
+                            <span class="form-hint">按图片长边比例膨胀，默认 0.015（1920 长边 ≈ 27px）</span>
+                        </div>
+                        <div class="form-row" id="row-sd-mask-dilate-px">
+                            <label for="cfg-sd-mask-dilate-px">膨胀像素</label>
+                            <input type="number" id="cfg-sd-mask-dilate-px" data-field="sd_mask_dilate_px"
+                                   step="1" min="0" max="200" value="27" style="min-width: 120px;">
+                            <span class="form-hint">固定像素膨胀，仅在「固定像素」模式下生效</span>
                         </div>
                         <div class="form-row">
-                            <label for="cfg-optimizer-tools-dir">工具目录</label>
-                            <input type="text" id="cfg-optimizer-tools-dir" data-field="optimizer_tools_dir"
-                                   placeholder="留空跳过优化；填写绝对路径如 /opt/tools 或 C:/tools">
-                            <span class="form-hint">外部工具所在目录，需包含 jpegoptim/pngquant/oxipng/cwebp 可执行文件</span>
+                            <label for="cfg-sd-color-block-detect" style="display: inline-flex; align-items: center; gap: 6px;">
+                                修复后色块检测重修复
+                                <input type="checkbox" id="cfg-sd-color-block-detect" data-field="sd_color_block_detect" checked style="width: auto; margin: 0;">
+                            </label>
+                            <span class="form-hint" style="grid-column: 2 / -1;">检测修复区域是否出现纯色/慢渐变色块，有则用 9 组参数（CFG×denoise）重修复</span>
                         </div>
                         <div class="form-row">
-                            <label for="cfg-jpeg-quality">JPEG 质量</label>
-                            <input type="number" id="cfg-jpeg-quality" data-field="jpeg_quality"
-                                   step="1" min="1" max="100" value="100" style="min-width: 120px;">
-                            <span class="form-hint">1-100，默认 100（最高质量，与 embed._save_with_pillow 对齐）</span>
+                            <label for="cfg-sd-color-block-grad-threshold">色块平滑度阈值</label>
+                            <input type="number" id="cfg-sd-color-block-grad-threshold" data-field="sd_color_block_grad_threshold"
+                                   step="1" min="1" max="50" value="10" style="min-width: 120px;">
+                            <span class="form-hint">区域灰度梯度低于此值视为平滑像素（默认 10）</span>
                         </div>
                         <div class="form-row">
-                            <label for="cfg-webp-quality">WebP 质量</label>
-                            <input type="number" id="cfg-webp-quality" data-field="webp_quality"
-                                   step="1" min="1" max="100" value="100" style="min-width: 120px;">
-                            <span class="form-hint">1-100，默认 100（与 embed._save_with_pillow 的 WebP quality=100 对齐）</span>
+                            <label for="cfg-sd-color-block-area-ratio">平滑像素占比</label>
+                            <input type="number" id="cfg-sd-color-block-area-ratio" data-field="sd_color_block_area_ratio"
+                                   step="0.05" min="0.1" max="1.0" value="0.7" style="min-width: 120px;">
+                            <span class="form-hint">平滑像素占比 ≥ 此值判为色块（默认 0.7）</span>
                         </div>
                         <div class="form-row">
-                            <label for="cfg-png-lossy-quality">PNG 有损质量范围</label>
-                            <input type="text" id="cfg-png-lossy-quality" data-field="png_lossy_quality"
-                                   placeholder="90-99" value="90-99" style="min-width: 120px;">
-                            <span class="form-hint">pngquant --quality=MIN-MAX 范围，仅 lossy 模式生效</span>
+                            <label for="cfg-sd-color-block-min-side">最小检测边长</label>
+                            <input type="number" id="cfg-sd-color-block-min-side" data-field="sd_color_block_min_side"
+                                   step="1" min="8" max="128" value="32" style="min-width: 120px;">
+                            <span class="form-hint">修复区域边长小于此值不检测（默认 32px）</span>
+                        </div>
+                    </div><!-- /SD 修复参数 -->
+                    <div class="preset-actions">
+                        <button type="button" class="ghost-button" onclick="resetPresetDefaults('sd')">重置为默认值</button>
+                    </div>
+                </div><!-- /preset-sd -->
+
+                <!-- V2.6：ComfyUI 工作流修复（comfyui_qwen） -->
+                <div class="preset-panel" id="preset-comfy">
+                    <fieldset>
+                        <legend>Qwen-Image-2.1 去字修复</legend>
+                        <div class="form-hint" style="margin-bottom: 12px;">
+                            本机加载不了 2.1（7B 去噪器 + 8B 文本编码器，显存装不下），
+                            所以交给 ComfyUI 执行：本项目只负责裁上下文、生成文字遮罩、
+                            把结果按遮罩贴回，模型与采样参数都在工作流里。
+                            使用前请把嵌字后端（气泡内/游离文字修复）选为 <code>comfyui_qwen</code>。
+                        </div>
+                        <div class="form-row form-row-wide">
+                            <label for="cfg-comfy-base-url">ComfyUI 地址</label>
+                            <input type="text" id="cfg-comfy-base-url" data-field="comfy_base_url"
+                                   value="http://127.0.0.1:8188" style="min-width: 320px;">
+                            <button type="button" class="ghost-button" onclick="testComfyBackend()">测试连接</button>
+                            <span class="form-hint">ComfyUI 需以 <code>--listen 0.0.0.0</code> 启动才能被 WSL/容器访问</span>
+                        </div>
+                        <div id="comfy-test-result" class="test-result" style="min-height: 18px;"></div>
+                        <div class="form-row form-row-wide">
+                            <label for="cfg-comfy-workflow-path">工作流文件</label>
+                            <input type="text" id="cfg-comfy-workflow-path" data-field="comfy_workflow_path"
+                                   placeholder="留空 = 使用内置 Qwen-Image-2.1 去字模板" style="min-width: 460px;">
+                            <button type="button" class="ghost-button" onclick="useBundledComfyWorkflow()">用内置模板</button>
+                            <button type="button" class="ghost-button" onclick="inspectComfyWorkflow()">探测节点</button>
+                            <span class="form-hint">填自己的文件时必须是「导出（API）」格式的 JSON（需先在 ComfyUI 设置里启用开发模式）</span>
+                        </div>
+                        <div id="comfy-inspect-result" class="comfy-inspect-result" style="display:none;"></div>
+                        <div class="form-row form-row-wide">
+                            <label for="cfg-comfy-prompt">去字指令</label>
+                            <textarea id="cfg-comfy-prompt" data-field="comfy_prompt" rows="5"
+                                      placeholder="留空使用内置指令" style="min-width: 460px;"></textarea>
+                            <span class="form-hint">
+                                留空使用「去掉图片内的文字」。遮罩会作为第二张参考图（<code>&lt;image2&gt;</code>）
+                                一起送进编码器，一般不需要在提示词里点名。
+                            </span>
                         </div>
                     </fieldset>
-                </div>
+
+                    <fieldset style="margin-top: 16px;">
+                        <legend>推理参数</legend>
+                        <div class="form-row">
+                            <label for="cfg-comfy-max-side">画布长边上限</label>
+                            <input type="number" id="cfg-comfy-max-side" data-field="comfy_max_side"
+                                   step="32" min="256" max="4096" value="1280" style="min-width: 120px;">
+                            <span class="form-hint">超过则缩小推理再放大贴回；1024-1536 是质量与速度的平衡区间</span>
+                        </div>
+                        <div class="form-row">
+                            <label for="cfg-comfy-context-ratio">上下文扩边比例</label>
+                            <input type="number" id="cfg-comfy-context-ratio" data-field="comfy_context_ratio"
+                                   step="0.1" min="0" max="3" value="0.6" style="min-width: 120px;">
+                            <span class="form-hint">按 bbox 长边外扩，给模型更多背景参考；越大越慢</span>
+                        </div>
+                        <div class="form-row">
+                            <label for="cfg-comfy-timeout">超时（秒）</label>
+                            <input type="number" id="cfg-comfy-timeout" data-field="comfy_timeout"
+                                   step="10" min="10" max="3600" value="300" style="min-width: 120px;">
+                            <span class="form-hint">7B 模型首次运行含权重加载，可能上百秒</span>
+                        </div>
+                        <div class="form-row">
+                            <label for="cfg-comfy-steps">覆盖步数（0=用工作流值）</label>
+                            <input type="number" id="cfg-comfy-steps" data-field="comfy_steps"
+                                   step="1" min="0" max="200" value="0" style="min-width: 120px;">
+                            <span class="form-hint">Qwen-Image-2.1 局部编辑 4-8 步即可，25 步更细</span>
+                        </div>
+                        <div class="form-row">
+                            <label for="cfg-comfy-cfg">覆盖 CFG（0=用工作流值）</label>
+                            <input type="number" id="cfg-comfy-cfg" data-field="comfy_cfg"
+                                   step="0.1" min="0" max="20" value="0" style="min-width: 120px;">
+                            <span class="form-hint">Qwen-Image 系列官方路径为 CFG=1</span>
+                        </div>
+                        <div class="form-row">
+                            <label for="cfg-comfy-denoise">覆盖 denoise（0=用工作流值）</label>
+                            <input type="number" id="cfg-comfy-denoise" data-field="comfy_denoise"
+                                   step="0.05" min="0" max="1" value="0" style="min-width: 120px;">
+                            <span class="form-hint">仅对带 denoise 输入的采样器生效</span>
+                        </div>
+                        <div class="form-row">
+                            <label for="cfg-comfy-seed">随机种子</label>
+                            <input type="number" id="cfg-comfy-seed" data-field="comfy_seed"
+                                   step="1" min="-1" value="-1" style="min-width: 120px;">
+                            <span class="form-hint">-1 = 每次随机；固定值便于对比不同参数</span>
+                        </div>
+                    </fieldset>
+
+                    <details class="form-details" style="margin-top: 16px;">
+                        <summary>高级：节点覆盖（一般不用填）</summary>
+                        <fieldset>
+                        <legend>节点覆盖（留空自动识别）</legend>
+                        <div class="form-hint" style="margin-bottom: 12px;">
+                            自动识别失败或识别错位时才需要填写。格式 <code>节点ID</code> 或
+                            <code>节点ID:输入名</code>，例如 <code>10:image</code>。
+                        </div>
+                        <div class="form-row">
+                            <label for="cfg-comfy-image-node">原图节点</label>
+                            <input type="text" id="cfg-comfy-image-node" data-field="comfy_image_node"
+                                   placeholder="自动" style="min-width: 160px;">
+                            <span class="form-hint">接收待修复图像的 LoadImage 节点</span>
+                        </div>
+                        <div class="form-row">
+                            <label for="cfg-comfy-mask-node">遮罩节点</label>
+                            <input type="text" id="cfg-comfy-mask-node" data-field="comfy_mask_node"
+                                   placeholder="自动" style="min-width: 160px;">
+                            <span class="form-hint">接收文字遮罩的节点（白色=要擦除的区域）</span>
+                        </div>
+                        <div class="form-row">
+                            <label for="cfg-comfy-prompt-node">提示词节点</label>
+                            <input type="text" id="cfg-comfy-prompt-node" data-field="comfy_prompt_node"
+                                   placeholder="自动" style="min-width: 160px;">
+                            <span class="form-hint">留空时优先取采样器 positive 所连的编码节点</span>
+                        </div>
+                        <div class="form-row">
+                            <label for="cfg-comfy-seed-node">种子节点</label>
+                            <input type="text" id="cfg-comfy-seed-node" data-field="comfy_seed_node"
+                                   placeholder="自动" style="min-width: 160px;">
+                            <span class="form-hint">KSampler / RandomNoise 等带 seed 的节点</span>
+                        </div>
+                    </fieldset>
+                    </details>
+
+                    <div class="preset-actions">
+                        <button type="button" class="ghost-button" onclick="resetPresetDefaults('comfy')">重置为默认值</button>
+                    </div>
+                </div><!-- /preset-comfy -->
             </div>
 
         </div><!-- /settings-col 左列 -->
@@ -238,7 +434,6 @@
                                 <option value="paddleocr">paddleocr（comic-text-detector 检测 + PaddleOCR PP-OCRv4 识别，CPU 可用，轻量）</option>
                                 <option value="paddleocr_vl_manga">paddleocr_vl_manga（comic-text-detector 检测 + VL漫画特化识别，全句准确率 70%）</option>
                                 <option value="qwen3_vl_4b">qwen3_vl_4b（Qwen3-VL 4B 整图检测+识别，不走 comic-text-detector，无 mask，需 Ollama）</option>
-                                <option value="qwen3_vl_8b">qwen3_vl_8b（Qwen3-VL 8B 整图检测+识别，官方 huihui_ai/qwen3-vl-abliterated:8b，显存充裕时用）</option>
                                 <option value="ppocrv6">ppocrv6（comic-text-detector 检测 + PaddleOCR PP-OCRv6 识别，多语言精度提升）</option>
                             </select>
                         </div>
@@ -253,7 +448,7 @@
                             <span class="form-hint">仅 paddleocr 后端生效；选 GPU 时若环境不支持会报错中止，不回退 CPU</span>
                         </div>
                         <!-- V2.3.0：VL OCR 后端配置（替换原 Qwen-VL 模型名输入框） -->
-                        <!-- 仅 qwen3_vl_4b / qwen3_vl_8b 后端显示 -->
+                        <!-- 仅 qwen3_vl_4b 后端显示 -->
                         <div id="vl-backend-config" style="display:none; border-top:1px solid #e0e0e0; padding-top:12px; margin-top:12px;">
                             <div class="form-row">
                                 <label for="cfg-vl-backend">VL 调用方式</label>
@@ -479,6 +674,7 @@
                                     <option value="lama_manga">lama_manga（漫画特化 LaMa ONNX，512×512）</option>
                                     <option value="lama_manga_dynamic">lama_manga_dynamic（漫画特化 LaMa ONNX，动态输入）</option>
                                     <option value="sd_inpainting">sd_inpainting（Anything V4.0 + LCM-LoRA，扩散修复）</option>
+                                    <option value="comfyui_qwen">Qwen2.1 修复（ComfyUI 工作流）</option>
                                 </select>
                                 <span class="form-hint">气泡内文字（背景纯色）使用 fill 类后端，效率高；默认 dominant_fill</span>
                             </div>
@@ -493,6 +689,7 @@
                                     <option value="lama_manga">lama_manga（漫画特化 LaMa ONNX，512×512）</option>
                                     <option value="lama_manga_dynamic">lama_manga_dynamic（漫画特化 LaMa ONNX，动态输入）</option>
                                     <option value="sd_inpainting">sd_inpainting（Anything V4.0 + LCM-LoRA，扩散修复）</option>
+                                    <option value="comfyui_qwen">Qwen2.1 修复（ComfyUI 工作流）</option>
                                 </select>
                                 <span class="form-hint">游离文字（复杂背景/网点）使用 lama/sd 修复；留空跟随气泡内文字修复</span>
                             </div>
@@ -637,92 +834,50 @@
                             </div>
                         </div><!-- /LaMa 大图分块参数 -->
 
-                        <!-- V2.3.5：SD inpainting 参数分组 -->
-                        <div class="param-group" style="margin-top: 16px; padding-top: 12px; border-top: 1px dashed var(--color-border);">
-                            <h4 class="param-group-title" style="margin: 0 0 12px; font-size: 14px; color: var(--color-text-secondary);">SD 修复参数（仅 sd_inpainting 后端生效）</h4>
-                            <div class="form-row">
-                                <label for="cfg-sd-num-steps">LCM 推理步数</label>
-                                <input type="number" id="cfg-sd-num-steps" data-field="sd_num_steps"
-                                       step="1" min="2" max="20" value="6" style="min-width: 120px;">
-                                <span class="form-hint">LCM-LoRA 推荐 4-8 步（6 步平衡质量与速度，再多反而变糊）</span>
-                            </div>
-                            <div class="form-row">
-                                <label for="cfg-sd-guidance-scale">CFG 引导强度</label>
-                                <input type="number" id="cfg-sd-guidance-scale" data-field="sd_guidance_scale"
-                                       step="0.1" min="0.5" max="3.0" value="1.5" style="min-width: 120px;">
-                                <span class="form-hint">LCM 推荐 1.0-2.0（1.5 平衡，超过 2.0 可能崩坏）</span>
-                            </div>
-                            <div class="form-row form-row-wide">
-                                <label for="cfg-sd-prompt">修复提示词</label>
-                                <input type="text" id="cfg-sd-prompt" data-field="sd_prompt"
-                                       value="anime background, clean, no text, seamless texture" style="min-width: 400px;">
-                                <span class="form-hint">指导扩散模型生成背景方向（英文效果最佳）</span>
-                            </div>
-                            <div class="form-row form-row-wide">
-                                <label for="cfg-sd-negative-prompt">反向提示词</label>
-                                <input type="text" id="cfg-sd-negative-prompt" data-field="sd_negative_prompt"
-                                       value="text, watermark, signature, logo, blurry, low quality" style="min-width: 400px;">
-                                <span class="form-hint">排除不想要的元素（英文效果最佳）</span>
-                            </div>
-                            <div class="form-row">
-                                <label for="cfg-sd-denoise">SD denoise（0.1-2.0）</label>
-                                <input type="number" id="cfg-sd-denoise" data-field="sd_denoise"
-                                       step="0.05" min="0.1" max="2.0" value="0.8" style="min-width: 120px;">
-                                <span class="form-hint">重绘强度，默认 0.8；&gt;1.0 按完全重绘处理</span>
-                            </div>
-                            <!-- V2.3.8.6：SD 蒙版膨胀系数（推理蒙版与贴回蒙版统一使用） -->
-                            <div class="form-row">
-                                <label for="cfg-sd-mask-dilate-mode">SD 蒙版膨胀系数</label>
-                                <select id="cfg-sd-mask-dilate-mode" data-field="sd_mask_dilate_mode" style="min-width: 200px;">
-                                    <option value="ratio">按图片长边比例</option>
-                                    <option value="fixed">固定像素</option>
-                                </select>
-                                <span class="form-hint">蒙版同时用于 SD 推理与贴回，膨胀覆盖背景边缘给 SD 生成锚点，避免灰块</span>
-                            </div>
-                            <div class="form-row" id="row-sd-mask-dilate-ratio">
-                                <label for="cfg-sd-mask-dilate-ratio">膨胀比例（长边）</label>
-                                <input type="number" id="cfg-sd-mask-dilate-ratio" data-field="sd_mask_dilate_ratio"
-                                       step="0.001" min="0.001" max="0.2" value="0.015" style="min-width: 120px;">
-                                <span class="form-hint">按图片长边比例膨胀，默认 0.015（1920 长边 ≈ 27px）</span>
-                            </div>
-                            <div class="form-row" id="row-sd-mask-dilate-px">
-                                <label for="cfg-sd-mask-dilate-px">膨胀像素</label>
-                                <input type="number" id="cfg-sd-mask-dilate-px" data-field="sd_mask_dilate_px"
-                                       step="1" min="0" max="200" value="27" style="min-width: 120px;">
-                                <span class="form-hint">固定像素膨胀，仅在「固定像素」模式下生效（默认 27px）</span>
-                            </div>
-                            <!-- V2.3.9：SD 色块检测与重修复 -->
-                            <div class="form-row">
-                                <label for="cfg-sd-color-block-detect" style="display: inline-flex; align-items: center; gap: 6px;">
-                                    修复后色块检测重修复
-                                    <input type="checkbox" id="cfg-sd-color-block-detect" data-field="sd_color_block_detect" checked style="width: auto; margin: 0;">
-                                </label>
-                                <span class="form-hint" style="grid-column: 2 / -1;">检测修复区域是否出现纯色/慢渐变色块，有则用 9 组参数（CFG×denoise）重修复，通过即采用</span>
-                            </div>
-                            <div class="form-row">
-                                <label for="cfg-sd-color-block-grad-threshold">色块平滑度阈值</label>
-                                <input type="number" id="cfg-sd-color-block-grad-threshold" data-field="sd_color_block_grad_threshold"
-                                       step="1" min="1" max="50" value="10" style="min-width: 120px;">
-                                <span class="form-hint">区域灰度梯度低于此值视为平滑像素（默认 10）</span>
-                            </div>
-                            <div class="form-row">
-                                <label for="cfg-sd-color-block-area-ratio">平滑像素占比</label>
-                                <input type="number" id="cfg-sd-color-block-area-ratio" data-field="sd_color_block_area_ratio"
-                                       step="0.05" min="0.1" max="1.0" value="0.7" style="min-width: 120px;">
-                                <span class="form-hint">平滑像素占比 ≥ 此值判为色块（默认 0.7）</span>
-                            </div>
-                            <div class="form-row">
-                                <label for="cfg-sd-color-block-min-side">最小检测边长</label>
-                                <input type="number" id="cfg-sd-color-block-min-side" data-field="sd_color_block_min_side"
-                                       step="1" min="8" max="128" value="32" style="min-width: 120px;">
-                                <span class="form-hint">修复区域边长小于此值不检测（默认 32px）</span>
-                            </div>
-                        </div><!-- /SD 修复参数 -->
                         <div class="test-result" id="font-test-result"></div>
                     </fieldset>
                 </div>
 
             </div><!-- /preset-tabs 右列 -->
+
+            <!-- V2.5.7.1：图像优化（外置工具），从左侧 tab 移出，置于右列下方独立区块 -->
+            <fieldset class="image-optimizer-section" style="margin-top:24px; border-top:2px solid var(--color-border); padding-top:16px;">
+                <legend style="padding:0 8px;">图像优化（外置工具）</legend>
+                <div class="form-row">
+                    <label for="cfg-optimizer">优化模式</label>
+                    <select id="cfg-optimizer" data-field="optimizer">
+                        <option value="off">off（关闭优化）</option>
+                        <option value="lossless">lossless（仅无损：oxipng）</option>
+                        <option value="lossy">lossy（有损：pngquant + oxipng / jpegoptim / cwebp）</option>
+                        <option value="auto">auto（按格式自动选择）</option>
+                    </select>
+                    <span class="form-hint">默认 lossless（无损）。lossy 模式会调用 pngquant 等有损压缩工具</span>
+                </div>
+                <div class="form-row">
+                    <label for="cfg-optimizer-tools-dir">工具目录</label>
+                    <input type="text" id="cfg-optimizer-tools-dir" data-field="optimizer_tools_dir"
+                           placeholder="留空跳过优化；填写绝对路径如 /opt/tools 或 C:/tools">
+                    <span class="form-hint">外部工具所在目录，需包含 jpegoptim/pngquant/oxipng/cwebp 可执行文件</span>
+                </div>
+                <div class="form-row">
+                    <label for="cfg-jpeg-quality">JPEG 质量</label>
+                    <input type="number" id="cfg-jpeg-quality" data-field="jpeg_quality"
+                           step="1" min="1" max="100" value="100" style="min-width: 120px;">
+                    <span class="form-hint">1-100，默认 100</span>
+                </div>
+                <div class="form-row">
+                    <label for="cfg-webp-quality">WebP 质量</label>
+                    <input type="number" id="cfg-webp-quality" data-field="webp_quality"
+                           step="1" min="1" max="100" value="100" style="min-width: 120px;">
+                    <span class="form-hint">1-100，默认 100</span>
+                </div>
+                <div class="form-row">
+                    <label for="cfg-png-lossy-quality">PNG 有损质量范围</label>
+                    <input type="text" id="cfg-png-lossy-quality" data-field="png_lossy_quality"
+                           placeholder="90-99" value="90-99" style="min-width: 120px;">
+                    <span class="form-hint">pngquant --quality=MIN-MAX 范围，仅 lossy 模式生效</span>
+                </div>
+            </fieldset><!-- /图像优化 -->
 
         </div><!-- /settings-col 右列 -->
     </div><!-- /settings-columns -->
@@ -814,12 +969,12 @@ function initBackendConfig() {
 
 /**
  * V2.3.0：根据 OCR 后端选择显示/隐藏 VL 后端配置区域。
- * 仅 qwen3_vl_4b / qwen3_vl_8b 后端显示 VL 配置；vl_backend 控制子区域显隐。
+ * 仅 qwen3_vl_4b 后端显示 VL 配置；vl_backend 控制子区域显隐。
  */
 function updateVlBackendConfigVisibility() {
     const ocrBackend = document.getElementById('cfg-ocr-backend');
     if (!ocrBackend) return;
-    const isVlBackend = ocrBackend.value === 'qwen3_vl_4b' || ocrBackend.value === 'qwen3_vl_8b';
+    const isVlBackend = ocrBackend.value === 'qwen3_vl_4b';
     const vlConfig = document.getElementById('vl-backend-config');
     if (!vlConfig) return;
     vlConfig.style.display = isVlBackend ? 'block' : 'none';
@@ -1228,5 +1383,110 @@ if (document.readyState === 'complete') {
 } else {
     window.addEventListener('load', initSettingsPage);
 }
+
+// V2.6：暴露给内联 onclick（同 savePresetTemplate 的处理方式）
+window.testComfyBackend = testComfyBackend;
+window.inspectComfyWorkflow = inspectComfyWorkflow;
+
+/**
+ * V2.6：测试 ComfyUI 连通性。
+ * 只调 /system_stats（不提交推理），所以不会占显存，也不会因模型缺失误报。
+ * 同时会把工作流绑定结果一并显示，便于确认节点是否识别正确。
+ */
+async function testComfyBackend() {
+    const resultEl = document.getElementById('comfy-test-result');
+    if (!resultEl) return;
+    const baseUrl = document.getElementById('cfg-comfy-base-url').value.trim();
+    const workflowPath = document.getElementById('cfg-comfy-workflow-path').value.trim();
+    resultEl.className = 'test-result';
+    resultEl.textContent = '测试中...';
+
+    try {
+        const resp = await fetch('/api/config/comfy-test', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ base_url: baseUrl, workflow_path: workflowPath }),
+        });
+        const data = await resp.json();
+        if (!data.ok) {
+            resultEl.className = 'test-result error';
+            resultEl.textContent = '连接失败：' + (data.error || '未知错误');
+            return;
+        }
+        const parts = ['连接成功'];
+        if (data.comfyui_version) parts.push('ComfyUI ' + data.comfyui_version);
+        if (data.device) parts.push('设备 ' + data.device);
+        if (data.vram_free_gb != null) {
+            parts.push('显存 ' + data.vram_free_gb + '/' + data.vram_total_gb + ' GB');
+        }
+        resultEl.className = data.binding_error ? 'test-result error' : 'test-result success';
+        resultEl.textContent = parts.join(' · ') +
+            (data.binding ? '｜' + data.binding : '') +
+            (data.binding_error ? '｜工作流问题：' + data.binding_error : '');
+    } catch (err) {
+        resultEl.className = 'test-result error';
+        resultEl.textContent = '请求失败：' + err.message;
+    }
+}
+
+/**
+ * V2.6：探测工作流节点绑定。
+ * 把「自动识别到哪几个节点」直接摊开显示：节点多时靠肉眼对数很容易错，
+ * 让用户看到 image=10:image / mask=11:image 这种明确结果，比看报错快得多。
+ */
+async function useBundledComfyWorkflow() {
+    const input = document.getElementById('cfg-comfy-workflow-path');
+    if (input) input.value = '';
+    await inspectComfyWorkflow();
+}
+
+async function inspectComfyWorkflow() {
+    const box = document.getElementById('comfy-inspect-result');
+    if (!box) return;
+    const workflowPath = document.getElementById('cfg-comfy-workflow-path').value.trim();
+    const payload = {
+        workflow_path: workflowPath,
+        image_node: document.getElementById('cfg-comfy-image-node').value.trim(),
+        mask_node: document.getElementById('cfg-comfy-mask-node').value.trim(),
+        prompt_node: document.getElementById('cfg-comfy-prompt-node').value.trim(),
+        seed_node: document.getElementById('cfg-comfy-seed-node').value.trim(),
+    };
+    box.style.display = 'block';
+    box.innerHTML = '<div style="padding:8px;">探测中...</div>';
+
+    try {
+        const resp = await fetch('/api/config/comfy-inspect', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+        });
+        const data = await resp.json();
+        const esc = (s) => String(s).replace(/[&<>"]/g, (c) => (
+            { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]
+        ));
+
+        let html = '';
+        if (data.error) {
+            html += '<div class="comfy-inspect-error">' + esc(data.error) + '</div>';
+        }
+        if (data.binding && data.binding.description) {
+            html += '<div class="comfy-inspect-binding">' + esc(data.binding.description) + '</div>';
+        }
+        if (data.nodes && data.nodes.length) {
+            html += '<table class="comfy-node-table"><thead><tr>' +
+                '<th>节点</th><th>类型</th><th>输入</th></tr></thead><tbody>';
+            data.nodes.forEach((n) => {
+                html += '<tr><td>' + esc(n.node_id) + '</td><td>' + esc(n.class_type) +
+                    '</td><td class="comfy-node-inputs">' + esc((n.input_keys || []).join(', ')) +
+                    '</td></tr>';
+            });
+            html += '</tbody></table>';
+        }
+        box.innerHTML = html || '<div style="padding:8px;">未返回节点信息</div>';
+    } catch (err) {
+        box.innerHTML = '<div class="comfy-inspect-error">请求失败：' + err.message + '</div>';
+    }
+}
+
 </script>
 {% endblock %}

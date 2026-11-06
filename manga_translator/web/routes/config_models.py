@@ -6,6 +6,8 @@
 - POST /api/config/test-font：测试字体文件可加载性
 - GET  /api/config/fonts：返回可用字体列表
 - GET  /api/config/cuda-check：检测 CUDA 支持状态
+- POST /api/config/comfy-inspect：检查 ComfyUI 工作流的节点绑定（V2.6）
+- POST /api/config/comfy-test：测试 ComfyUI 连通性（V2.6）
 """
 from __future__ import annotations
 
@@ -18,6 +20,10 @@ from PIL import ImageFont
 from ...config import DEFAULT_FONT_NAME, load_config, resolve_font_path
 from ...exceptions import ConfigError
 from ..schemas import (
+    ComfyInspectRequest,
+    ComfyInspectResponse,
+    ComfyTestRequest,
+    ComfyTestResponse,
     CudaCheckResponse,
     FontListResponse,
     FontTestRequest,
@@ -123,3 +129,83 @@ def check_cuda() -> CudaCheckResponse:
         pass
 
     return response
+
+@router.post("/config/comfy-inspect", response_model=ComfyInspectResponse)
+def comfy_inspect(payload: ComfyInspectRequest) -> ComfyInspectResponse:
+    """检查 ComfyUI 工作流的节点结构，返回自动识别到的注入点位。
+
+    设置页「探测节点」按钮用它显示节点清单与四个绑定槽位，
+    避免用户对着工作流 JSON 手数节点 ID。
+    """
+    from ...infrastructure.inpainter.comfyui_workflow import (
+        inspect_workflow,
+        load_workflow,
+    )
+    from ...infrastructure.inpainter.comfyui_workflow_inpainter import (
+        bundled_workflow_path,
+    )
+
+    path = (payload.workflow_path or "").strip()
+    try:
+        workflow = load_workflow(path) if path else load_workflow(bundled_workflow_path())
+    except ConfigError as e:
+        return ComfyInspectResponse(ok=False, error=str(e))
+
+    info = inspect_workflow(
+        workflow,
+        payload.image_node or "",
+        payload.mask_node or "",
+        payload.prompt_node or "",
+        payload.seed_node or "",
+    )
+    return ComfyInspectResponse(
+        ok=info["error"] is None,
+        nodes=info["nodes"],
+        binding=info["binding"],
+        error=info["error"],
+    )
+
+
+@router.post("/config/comfy-test", response_model=ComfyTestResponse)
+def comfy_test(payload: ComfyTestRequest) -> ComfyTestResponse:
+    """测试 ComfyUI 服务连通性，并顺带校验工作流能否绑定。
+
+    只做 GET /system_stats 与本地 JSON 解析，不提交推理，
+    因此不会占用显存、也不会因为模型没下载而误报失败。
+    """
+    from ...infrastructure.inpainter.comfyui_client import ComfyUIClient, ComfyUIError
+    from ...infrastructure.inpainter.comfyui_workflow import (
+        bind_workflow,
+        load_workflow,
+    )
+    from ...infrastructure.inpainter.comfyui_workflow_inpainter import (
+        bundled_workflow_path,
+    )
+
+    base_url = (payload.base_url or "").strip()
+    if not base_url:
+        return ComfyTestResponse(ok=False, error="未填写 ComfyUI 地址")
+
+    result = ComfyTestResponse(ok=False)
+    client = None
+    try:
+        client = ComfyUIClient(base_url, timeout=15.0)
+        probe = client.probe()
+        result.ok = True
+        result.comfyui_version = probe.get("comfyui_version")
+        result.device = probe.get("device")
+        result.vram_total_gb = probe.get("vram_total_gb")
+        result.vram_free_gb = probe.get("vram_free_gb")
+    except ComfyUIError as e:
+        result.error = str(e)
+    finally:
+        if client is not None:
+            client.close()
+
+    path = (payload.workflow_path or "").strip()
+    try:
+        workflow = load_workflow(path) if path else load_workflow(bundled_workflow_path())
+        result.binding = bind_workflow(workflow).describe()
+    except ConfigError as e:
+        result.binding_error = str(e)
+    return result

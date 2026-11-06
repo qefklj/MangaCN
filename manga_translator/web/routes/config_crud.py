@@ -102,6 +102,21 @@ _CONFIG_RESPONSE_FIELDS: list[tuple[str, str, Callable[[Any], Any] | None]] = [
     ("sd_color_block_grad_threshold", "sd_color_block_grad_threshold", None),
     ("sd_color_block_area_ratio", "sd_color_block_area_ratio", None),
     ("sd_color_block_min_side", "sd_color_block_min_side", None),
+    # V2.6：ComfyUI 工作流修复后端
+    ("comfy_base_url", "comfy_base_url", None),
+    ("comfy_workflow_path", "comfy_workflow_path", None),
+    ("comfy_prompt", "comfy_prompt", None),
+    ("comfy_timeout", "comfy_timeout", None),
+    ("comfy_context_ratio", "comfy_context_ratio", None),
+    ("comfy_max_side", "comfy_max_side", None),
+    ("comfy_steps", "comfy_steps", None),
+    ("comfy_cfg", "comfy_cfg", None),
+    ("comfy_denoise", "comfy_denoise", None),
+    ("comfy_seed", "comfy_seed", None),
+    ("comfy_image_node", "comfy_image_node", None),
+    ("comfy_mask_node", "comfy_mask_node", None),
+    ("comfy_prompt_node", "comfy_prompt_node", None),
+    ("comfy_seed_node", "comfy_seed_node", None),
     ("keep_clean_image", "keep_clean_image", None),
     ("export_prefix", "export_prefix", None),
     ("export_suffix", "export_suffix", None),
@@ -505,6 +520,29 @@ def update_config(payload: ConfigUpdate) -> ConfigResponse:
             setattr(cfg, cfg_field, value)
     cfg.__post_init__()
     save_config(cfg, target="user")
+
+    # V2.6：修复后端参数变更后必须清空单例缓存，否则旧实例（含旧的 ComfyUI 地址/
+    # 工作流路径/节点绑定）会一直被 get_inpainter 复用，设置页改了也不生效。
+    _inpainter_fields = {
+        "inpainter_name", "inpainter_device", "dialogue_inpainter", "sfx_inpainter",
+        "solid_fill_corner_trim_ratio", "solid_fill_ring_ratio",
+        "grid_fill_period", "grid_fill_interval_ratio",
+        "lama_large_image_threshold", "lama_bbox_side_threshold",
+        "lama_bbox_merge_threshold", "lama_bbox_sum_threshold", "topaz_exe_path",
+        "sd_num_steps", "sd_guidance_scale", "sd_prompt", "sd_negative_prompt",
+        "sd_denoise", "sd_mask_dilate_mode", "sd_mask_dilate_ratio", "sd_mask_dilate_px",
+        "sd_color_block_detect", "sd_color_block_guidances", "sd_color_block_denoises",
+        "sd_color_block_grad_threshold", "sd_color_block_area_ratio",
+        "sd_color_block_min_side",
+        "comfy_base_url", "comfy_workflow_path", "comfy_prompt", "comfy_timeout",
+        "comfy_context_ratio", "comfy_max_side", "comfy_steps", "comfy_cfg",
+        "comfy_denoise", "comfy_seed",
+        "comfy_image_node", "comfy_mask_node", "comfy_prompt_node", "comfy_seed_node",
+    }
+    if _inpainter_fields & set(data):
+        from ...infrastructure.inpainter.factory import clear_inpainter_cache
+
+        clear_inpainter_cache()
 
     response = _config_to_response(load_config())
 

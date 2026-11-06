@@ -25,7 +25,7 @@
 ### 文字提取
 
 - **文字检测**：内嵌 comic-text-detector（ONNX Runtime GPU 加速），输出 bbox + 像素级 mask
-- **OCR 识别**：多后端可选 — manga-ocr（日文漫画专用）、PaddleOCR（PP-OCRv4 / PP-OCRv6）、PaddleOCR-VL（漫画特化生成式）、Qwen3-VL（Ollama 本地多模态 / OpenAI 兼容 API 双模式）
+- **OCR 识别**：多后端可选 — manga-ocr（日文漫画专用）、PaddleOCR（PP-OCRv4 / PP-OCRv6）、PaddleOCR-VL（漫画特化生成式）、Qwen3-VL 4B（`qwen3_vl_4b`，Ollama 本地多模态 / OpenAI 兼容 API 双模式；V2.5.6.2 移除已下线的 8B 后端）
 - **竖排/横排自适应**：自动检测排版方向，OCR 结果按原始方向整理
 - **倾斜文本过滤**：检测倾斜特效字（SFX）并自动丢弃，避免翻译后难以嵌字
 - **Mask 引导 OCR**：利用检测器输出的文字 mask，识别时将背景置白，减少网点/气泡边缘噪声
@@ -69,8 +69,47 @@
 | `lama_manga` | ~200MB | onnxruntime | 漫画特化 LaMa ONNX（固定 512×512 输入） |
 | `lama_manga_dynamic` | ~200MB | onnxruntime | 漫画特化 LaMa ONNX（动态输入，原图分辨率推理） |
 | `sd_inpainting` | ~2.7GB | diffusers + torch | Anything V4.0 + LCM-LoRA 扩散修复，生成更丰富背景细节；可作游离特效字专用后端 |
+| `comfyui_qwen` | 0（权重在 ComfyUI 侧） | httpx + 已启动的 ComfyUI | Qwen-Image-2.1 去字：把「原图 + 文字遮罩」送进 ComfyUI，只贴回遮罩区；不填工作流路径时用内置模板 |
 
 权重自动下载到 `.models/inpainting/` 目录，首次使用时联网拉取。非 `solid_fill` 后端首次加载失败时自动回退到 `solid_fill` 并记录 warning。
+
+#### Qwen-Image-2.1 去字修复（`comfyui_qwen`）
+
+把去字这一步交给 ComfyUI 里的 Qwen-Image-2.1 工作流执行，本项目只负责三件事：
+裁上下文 → 生成文字遮罩 → 按遮罩把结果贴回原图。模型、采样器、LoRA、量化档位
+全部由工作流文件决定，所以本机不必装得下 7B 去噪器 + 8B 文本编码器，也不会把显存
+和 OCR 流程抢在一起。
+
+**最快路径（零配置）**
+
+1. ComfyUI 以 `--listen 0.0.0.0` 启动（WSL / 容器访问需要）。
+2. Web 设置页左列「Qwen2.1 修复」：填地址 → 点「测试连接」。工作流文件**留空即用
+   内置模板** `workflows/qwen_image_2.1_remove_text_api.json`（Qwen-Image-2.1 int8 +
+   Turbo LoRA，6 步 / CFG 1 / euler / simple / resolution 1024），点「探测节点」可核对
+   四个注入点位。
+3. 嵌字面板把「气泡内文字修复」或「游离文字修复」选为 `comfyui_qwen`。
+
+**改用自己的工作流**
+
+1. 在 ComfyUI 里搭一条去字工作流，需要两个图像输入节点：一个接**原图**，一个接
+   **文字遮罩**（白色 = 要擦除的区域）。内置模板的做法是 `LoadImage` 接 `image_1`、
+   `LoadImageMask` + `MaskToImage` 接 `image_2`；提示词直接用「去掉图片内的文字」即可，
+   遮罩作为第二张参考图会一起进编码器。
+2. ComfyUI 设置中启用「开发模式选项」，用「导出（API）」保存 JSON（必须是 API 格式，
+   UI 格式会被拒绝并提示）。
+3. 设置页「Qwen2.1 修复」把工作流文件填成该 JSON 的路径 →「探测节点」确认绑定。
+
+**节点绑定**：原图/遮罩/提示词/种子四个槽位默认按节点类型自动识别，识别不准时在
+「高级：节点覆盖」里填 `节点ID` 或 `节点ID:输入名`（如 `10:image`）覆盖。「探测节点」
+按钮会列出工作流里所有节点及其输入名，便于核对。
+
+**关键参数**：画布长边上限（默认 1280，超出则缩小推理再放大贴回）、上下文扩边比例
+（默认 0.6，给模型更多背景参考）、超时（默认 300s，7B 模型首跑含加载）、
+可选的步数/CFG/denoise 覆盖（填 0 表示用工作流原值）。
+
+**注意**：Qwen-Image-2.1 采用 Qwen Research License（仅研究与评估），商用需另行申请；
+对商用场景可改用 Apache-2.0 的 Qwen-Image-Edit-2509 / 2511 工作流，本后端同样适用。
+连通失败或工作流报错时后端会自动回退到 `solid_fill`，不中断整批嵌字。
 
 ### Web 工作台
 
@@ -86,6 +125,8 @@ FastAPI Web 工作台支持在浏览器中查看项目、启动流水线、人�
 - **多根目录管理**：列表化切换 / 删除 / 添加漫画库
 - **导出命名自定义**：前缀 + 原名 + 后缀
 - **SSE 实时推送**：任务状态变化实时推送，延迟接近 0
+- **预设模板机制**（V2.5.7.1 / V2.5.7.2 三领域全覆盖）：设置页「LLM 翻译」「VL OCR」「SD 修复」三块预设均支持一键套用内置模板与「另存为模板」。内置模板按领域官方推荐参数调优：LLM 内置「Qwen 翻译适配」（Qwen 结构化任务采样参数 temp 0.2 / top_p 0.8 / top_k 20 / repeat_penalty 1.05）与「HY-MT 翻译适配」（temp 0.3 / top_p 0.95，贴近 Hunyuan-MT 官方推荐，同时强制 JSON 数组 + `translation` 字段保输出稳定）；VL OCR 内置「标准印刷体」（temperature 0 确定性识别、低重复惩罚避免误伤正常重复文本）与「手写艺术字」（temp 0.1 辅助模糊字形识别、repeat_penalty 1.3 抑制循环、num_predict 放宽至 768、逐字转录提示词）；SD 修复内置「黑白漫画」（denoise 0.88、mask 膨胀 0.02 防粗描边残边、反向提示排除灰污残字）与「全彩漫画」（denoise 0.8 保色彩连续、反向提示排除色带褪色）。自定义模板存于浏览器 localStorage，不随配置导出
+- **设置页布局**（V2.5.7.1）：左侧预设 tab 第三位由「图像优化」替换为「SD 修复」（原嵌字面板的 SD 修复参数移入并含「重置为默认值」）；「图像优化（外置工具）」移出左 tab，置于右列下方独立区块
 
 ## 项目结构
 
@@ -117,7 +158,8 @@ manga_translator/
 │   ├── vendored/comic_text_detector/  # 内嵌的 comic-text-detector
 │   ├── detection/                # 检测适配器（CTD / PP-OCRv6 Det）
 │   └── inpainter/                # 修复后端（base / factory / solid_fill / dominant_fill /
-│                                 #   grid_fill / lama_* / big_lama_manga / sd_inpainting ...）
+│                                 #   grid_fill / lama_* / big_lama_manga / sd_inpainting /
+│                                 #   comfyui_qwen ...）
 ├── models/                       # 数据模型
 │   ├── project.py                # Project / ImageRecord
 │   ├── text_block.py             # TextBlock + 状态常量
@@ -202,6 +244,7 @@ pip install -e ".[onnx]"   # LaMa 系列（CPU 推理）
 pip install -e ".[gpu]"    # LaMa 系列 + GPU 加速（与 onnx 二选一，互斥）
 pip install -e ".[manga]"  # big_lama_manga 后端（需 PyTorch）
 pip install -e ".[sd]"     # sd_inpainting 扩散修复（需先装 PyTorch）
+pip install -e ".[comfy]"  # comfyui_qwen 工作流修复（只需 httpx，模型在 ComfyUI 侧）
 
 # 5. PyTorch（big_lama_manga 后端 + manga-ocr safetensors 需要）
 #    torch >= 2.6 用于规避 CVE-2025-32434（torch.load 漏洞）
@@ -291,7 +334,7 @@ manga-translator run /path/to/manga_folder --review-checkpoint
 | `--orientation {auto,vertical,horizontal}` | 强制排版方向（默认 auto） |
 | `--model NAME` | LLM 模型名称（默认 qwen2.5:7b） |
 | `--context-size N` | 上下文窗口大小 tokens（默认 4096） |
-| `--inpainter {solid_fill,dominant_fill,grid_fill,lama_mpe,lama_large,big_lama_manga,lama_manga,lama_manga_dynamic,sd_inpainting}` | 修复后端（默认 solid_fill） |
+| `--inpainter {solid_fill,dominant_fill,grid_fill,lama_mpe,lama_large,big_lama_manga,lama_manga,lama_manga_dynamic,sd_inpainting,comfyui_qwen}` | 修复后端（默认 solid_fill） |
 | `--device {auto,cuda,cpu}` | 修复后端推理设备（默认 auto） |
 | `--output-format {keep,png,jpeg,webp}` | 输出图片格式（默认 keep 保留原格式） |
 | `--optimizer {auto,off,lossless,lossy}` | 图像优化策略 |
@@ -359,6 +402,7 @@ manga-translator web
 | OCR / 检测 | `ocr_backend`、`manga_ocr_model`、`orientation`、`enable_skew_detection`、`skew_angle_threshold`、`ocr_use_mask`、`ocr_mask_dilate`、`vl_expand_ratio`、`bbox_contain_threshold`、`bbox_min_side_ratio` |
 | VL OCR | `vl_backend`（ollama/api）、`vl_ollama_url`、`vl_api_key`、`vl_api_base_url`、`vl_api_model`、`qwen_vl_model`、`vl_temperature`、`vl_num_predict`、`vl_repeat_penalty`、`vl_recognize_prompt` |
 | 嵌字 | `inpainter`、`inpainter_device`、`font_path`、`dialogue_inpainter`、`sfx_inpainter`、`text_type_override`、`fill_expand_ratio`、`keep_clean_image`、`embed_stroke_width`、`embed_stroke_color` |
+| Qwen2.1 修复 | `comfy_base_url`、`comfy_workflow_path`、`comfy_prompt`、`comfy_timeout`、`comfy_context_ratio`、`comfy_max_side`、`comfy_steps`、`comfy_cfg`、`comfy_denoise`、`comfy_seed`、`comfy_image_node`、`comfy_mask_node`、`comfy_prompt_node`、`comfy_seed_node` |
 | SD 修复 | `sd_num_steps`、`sd_guidance_scale`、`sd_prompt`、`sd_negative_prompt`、`sd_denoise`、`sd_mask_dilate_mode`、`sd_mask_dilate_ratio`、`sd_mask_dilate_px`、`sd_color_block_detect`、`sd_color_block_guidances`、`sd_color_block_denoises`、`sd_color_block_grad_threshold`、`sd_color_block_area_ratio`、`sd_color_block_min_side` |
 | 大图修复 | `lama_large_image_threshold`、`lama_bbox_side_threshold`、`lama_bbox_merge_threshold`、`lama_bbox_sum_threshold`、`topaz_exe_path` |
 | 图像输出 | `output_format`、`jpeg_quality`、`webp_quality`、`png_lossy_quality`、`optimizer`、`optimizer_tools_dir` |

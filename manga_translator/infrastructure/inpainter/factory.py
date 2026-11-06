@@ -25,7 +25,7 @@ from typing import Callable
 import numpy as np
 from PIL import Image
 
-from ...exceptions import ConfigError, ModelDownloadError
+from ...exceptions import ConfigError, EmbeddingError, ModelDownloadError
 from .base import BBox, InpainterBackend
 from .solid_fill import SolidFillInpainter
 
@@ -41,6 +41,18 @@ NAME_BIG_LAMA_MANGA = "big_lama_manga"
 NAME_LAMA_MANGA = "lama_manga"
 NAME_LAMA_MANGA_DYNAMIC = "lama_manga_dynamic"
 NAME_SD_INPAINTING = "sd_inpainting"
+# V2.6：ComfyUI 工作流后端（Qwen-Image 系去字修复）
+NAME_COMFYUI_QFIX = "comfyui_qwen"
+
+# 支持精确文字 mask 的后端：包装器需把这些 kwargs 透传下去，
+# 其余后端的 fill/fill_many 签名不接受这些参数。
+_MASK_AWARE = frozenset({NAME_SD_INPAINTING, NAME_COMFYUI_QFIX})
+
+# 包装器捕获后回退到 solid_fill 的异常。
+# ModelDownloadError：本地后端首次下载权重失败（国内网络不通 HF）。
+# EmbeddingError：ComfyUI 连通/执行失败（服务未启动、工作流报错等），
+#   不捕获会让整个嵌字阶段中断，而纯色填充至少能产出可用结果。
+_FALLBACK_ERRORS = (ModelDownloadError, EmbeddingError)
 
 
 def _create_solid_fill(
@@ -290,6 +302,54 @@ def _create_sd_inpainting(
     )
 
 
+def _create_comfyui_workflow(
+    comfy_base_url: str = "http://127.0.0.1:8188",
+    comfy_workflow_path: str = "",
+    comfy_prompt: str = "",
+    comfy_timeout: float = 300.0,
+    comfy_context_ratio: float = 0.6,
+    comfy_max_side: int = 1280,
+    comfy_steps: int = 0,
+    comfy_cfg: float = 0.0,
+    comfy_denoise: float = 0.0,
+    comfy_seed: int = -1,
+    comfy_image_node: str = "",
+    comfy_mask_node: str = "",
+    comfy_prompt_node: str = "",
+    comfy_seed_node: str = "",
+    **kwargs,
+) -> InpainterBackend:
+    """comfyui_qwen 后端：把原图+遮罩送进外部 ComfyUI 工作流。
+
+    与 sd_inpainting 的关键差异：不加载本地权重，模型、采样器与 LoRA 全部由
+    工作流文件决定，因此可以直接驱动 Qwen-Image-2.1 / Qwen-Image-Edit 这类
+    本地进程装不下的大模型。吞掉 models_dir / device 等无关 kwargs。
+
+    参数全部以 comfy_ 前缀命名：上层 embed 用一套 kwargs 同时喂所有后端，
+    SD 后端占用 prompt/denoise/steps，加前缀后可避免两套参数互相串味。
+    """
+    from .comfyui_workflow_inpainter import (
+        DEFAULT_COMFY_PROMPT,
+        ComfyUIWorkflowInpainter,
+    )
+    return ComfyUIWorkflowInpainter(
+        comfy_base_url=comfy_base_url,
+        comfy_workflow_path=comfy_workflow_path,
+        comfy_prompt=comfy_prompt or DEFAULT_COMFY_PROMPT,
+        comfy_timeout=comfy_timeout,
+        comfy_context_ratio=comfy_context_ratio,
+        comfy_max_side=comfy_max_side,
+        comfy_steps=comfy_steps,
+        comfy_cfg=comfy_cfg,
+        comfy_denoise=comfy_denoise,
+        comfy_seed=comfy_seed,
+        comfy_image_node=comfy_image_node,
+        comfy_mask_node=comfy_mask_node,
+        comfy_prompt_node=comfy_prompt_node,
+        comfy_seed_node=comfy_seed_node,
+    )
+
+
 # 已注册后端（函数注册表 + 懒导入）
 _BACKENDS: dict[str, Callable[..., InpainterBackend]] = {
     NAME_SOLID_FILL: _create_solid_fill,
@@ -301,6 +361,7 @@ _BACKENDS: dict[str, Callable[..., InpainterBackend]] = {
     NAME_LAMA_MANGA: _create_lama_manga,
     NAME_LAMA_MANGA_DYNAMIC: _create_lama_manga_dynamic,
     NAME_SD_INPAINTING: _create_sd_inpainting,
+    NAME_COMFYUI_QFIX: _create_comfyui_workflow,
 }
 
 
@@ -356,16 +417,16 @@ class _InpainterWithFallback:
         if self._fallback is not None:
             return self._fallback.fill(image, bbox)
         try:
-            if self._name == NAME_SD_INPAINTING:
+            if self._name in _MASK_AWARE:
                 return self._wrapped.fill(
                     image, bbox, mask=mask, mask_dilate_px=mask_dilate_px,
                     color_block_report=color_block_report,
                     report_id=report_id,
                 )
             return self._wrapped.fill(image, bbox)
-        except ModelDownloadError as e:
+        except _FALLBACK_ERRORS as e:
             logger.warning(
-                "%s 修复后端模型下载失败，自动回退到 solid_fill 纯色填充: %s",
+                "%s 修复后端不可用，自动回退到 solid_fill 纯色填充: %s",
                 self._name, e,
             )
             self._fallback = SolidFillInpainter()
@@ -394,7 +455,7 @@ class _InpainterWithFallback:
                 image, bboxes, fill_expand_ratio, mask_paths, mask_dilate_px,
             )
         try:
-            if self._name == NAME_SD_INPAINTING:
+            if self._name in _MASK_AWARE:
                 return self._wrapped.fill_many(
                     image, bboxes, fill_expand_ratio, mask_paths, mask_dilate_px,
                     color_block_report=color_block_report, report_ids=report_ids,
@@ -402,9 +463,9 @@ class _InpainterWithFallback:
             return self._wrapped.fill_many(
                 image, bboxes, fill_expand_ratio, mask_paths, mask_dilate_px,
             )
-        except ModelDownloadError as e:
+        except _FALLBACK_ERRORS as e:
             logger.warning(
-                "%s 修复后端模型下载失败，自动回退到 solid_fill 纯色填充: %s",
+                "%s 修复后端不可用，自动回退到 solid_fill 纯色填充: %s",
                 self._name, e,
             )
             self._fallback = SolidFillInpainter()

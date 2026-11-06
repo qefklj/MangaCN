@@ -24,6 +24,8 @@ INPAINTER_BIG_LAMA_MANGA = "big_lama_manga"
 INPAINTER_LAMA_MANGA = "lama_manga"
 INPAINTER_LAMA_MANGA_DYNAMIC = "lama_manga_dynamic"
 INPAINTER_SD_INPAINTING = "sd_inpainting"
+# V2.6：ComfyUI 工作流后端（Qwen-Image 系去字修复）
+INPAINTER_COMFYUI_QFIX = "comfyui_qwen"
 INPAINTER_OPTIONS = (
     INPAINTER_SOLID_FILL,
     INPAINTER_DOMINANT_FILL,
@@ -34,6 +36,7 @@ INPAINTER_OPTIONS = (
     INPAINTER_LAMA_MANGA,
     INPAINTER_LAMA_MANGA_DYNAMIC,
     INPAINTER_SD_INPAINTING,
+    INPAINTER_COMFYUI_QFIX,
 )
 
 # 输出格式
@@ -138,11 +141,11 @@ class AppConfig:
     manga_ocr_model: str = "kha-white/manga-ocr-base"
     # V1.19.4：OCR 后端选择
     # V2.0.4.2：所有后端恒定使用 comic-text-detector 检测，区别仅在识别引擎
-    # V2.0.4.5：paddleocr_vl 已移除（与 paddleocr_vl_manga 重复），新增 qwen3_vl_8b 后端
+    # V2.0.4.5：paddleocr_vl 已移除（与 paddleocr_vl_manga 重复），移除 qwen3_vl_8b 后端（模型已下线）
     # manga_ocr：comic-text-detector 检测 + manga-ocr 识别（适合有文字泡场景）
     # paddleocr：comic-text-detector 检测 + PaddleOCR PP-OCRv4 识别（CPU 可用，轻量）
     # paddleocr_vl_manga：comic-text-detector 检测 + PaddleOCR-VL 漫画特化识别（V2.0.3）
-    # qwen3_vl_4b / qwen3_vl_8b：Qwen3-VL 整图检测+识别（不走 comic-text-detector，需 Ollama）
+    # qwen3_vl_4b：Qwen3-VL 整图检测+识别（不走 comic-text-detector，需 Ollama）
     ocr_backend: str = "manga_ocr"
     # V2.2.2：倾斜文本检测（classic 流程）
     # 启用后 CTD 检测完成会用 PP-OCRv6Det 检测倾斜文本，丢弃包含倾斜中心的 bbox
@@ -155,7 +158,7 @@ class AppConfig:
     # 0=不扩边，0.1=每边扩10%边长（推荐），范围 [0.0, 1.0]
     vl_expand_ratio: float = 0.1
     # V2.0.4.4：Qwen3-VL OCR 后端使用的 Ollama 模型名
-    # V2.0.4.5：改为空字符串，由 ocr_backend（qwen3_vl_4b / qwen3_vl_8b）自动绑定默认模型
+    # V2.0.4.5：改为空字符串，由 ocr_backend（qwen3_vl_4b）自动绑定默认模型
     # 高级用户可在 config.toml 手动填写覆盖（留空=用后端默认模型）
     qwen_vl_model: str = ""
     # V2.3.0：VL OCR 后端双模式配置（Ollama + 通用 API）
@@ -268,6 +271,33 @@ class AppConfig:
     # 修复后填充结果向外扩展比例，消除 bbox 边缘残留的文字点
     # 仅控制贴回范围，不影响采样和推理
     fill_expand_ratio: float = 0.05
+    # V2.6：ComfyUI 工作流修复后端（comfyui_qwen）
+    # 不在进程内加载权重，改为把「原图 + 文字遮罩」送进用户自建的 ComfyUI 工作流，
+    # 因此可以直接驱动 Qwen-Image-2.1 / Qwen-Image-Edit 这类本地装不下的大模型。
+    # comfy_base_url: ComfyUI 服务地址（需带 --listen 才能被其它进程/容器访问）
+    # comfy_workflow_path: API 格式工作流 JSON 路径（ComfyUI 设置里需启用开发模式后导出）
+    # comfy_prompt: 注入提示词节点的指令；留空则用内置去字指令
+    # comfy_timeout: 单次工作流执行超时（秒），7B 模型首跑含加载可能上百秒
+    # comfy_context_ratio: bbox 外扩上下文比例，越大背景参考越多但越慢
+    # comfy_max_side: 送进 ComfyUI 的画布长边上限（超出则缩小推理再放大贴回）
+    # comfy_steps / comfy_cfg / comfy_denoise: >0 时覆盖工作流采样参数，0=用工作流原值
+    # comfy_seed: >=0 固定种子便于复现，-1 每次随机
+    # comfy_image_node / comfy_mask_node / comfy_prompt_node / comfy_seed_node:
+    #   留空自动识别节点；识别不准时填 "节点ID" 或 "节点ID:输入名" 覆盖
+    comfy_base_url: str = "http://127.0.0.1:8188"
+    comfy_workflow_path: str = ""
+    comfy_prompt: str = "去掉图片内的文字"
+    comfy_timeout: float = 300.0
+    comfy_context_ratio: float = 0.6
+    comfy_max_side: int = 1280
+    comfy_steps: int = 0
+    comfy_cfg: float = 0.0
+    comfy_denoise: float = 0.0
+    comfy_seed: int = -1
+    comfy_image_node: str = ""
+    comfy_mask_node: str = ""
+    comfy_prompt_node: str = ""
+    comfy_seed_node: str = ""
     # V1.19.0：OCR mask 引导
     ocr_use_mask: bool = True  # 默认启用 mask 引导
     ocr_mask_dilate: int = 5  # 默认膨胀 5 像素（覆盖 bbox 边缘噪声）
@@ -432,7 +462,7 @@ class AppConfig:
         # V1.19.4：ocr_backend clamp 到合法值
         # V2.0.4.3：恢复 paddleocr 后端（仅识别，检测由 comic-text-detector 完成）
         # V2.0.4.4：新增 qwen3_vl_4b 后端（Qwen3-VL 整图检测+识别，不走 comic-text-detector）
-        # V2.0.4.5：新增 qwen3_vl_8b 后端；移除 paddleocr_vl 后端（与 paddleocr_vl_manga 重复）
+        # V2.0.4.5：移除 paddleocr_vl 后端（与 paddleocr_vl_manga 重复）
         # 非法值回退到默认 "manga_ocr"（不抛错，避免项目卡死）
         # V2.0.4.5+：旧配置 paddleocr_vl 自动迁移到 paddleocr_vl_manga
         if self.ocr_backend == "paddleocr_vl":
@@ -442,7 +472,6 @@ class AppConfig:
             "paddleocr",
             "paddleocr_vl_manga",
             "qwen3_vl_4b",
-            "qwen3_vl_8b",
             "ppocrv6",  # V2.2.0 Spec 5 新增
         ):
             self.ocr_backend = "manga_ocr"
@@ -476,6 +505,14 @@ class AppConfig:
         self.sd_color_block_grad_threshold = max(1.0, min(50.0, self.sd_color_block_grad_threshold))
         self.sd_color_block_area_ratio = max(0.1, min(1.0, self.sd_color_block_area_ratio))
         self.sd_color_block_min_side = max(8, min(128, self.sd_color_block_min_side))
+        # V2.6：ComfyUI 工作流后端参数校验（clamp 修正而非抛错，避免项目卡死）
+        self.comfy_timeout = max(10.0, min(3600.0, self.comfy_timeout))
+        self.comfy_context_ratio = max(0.0, min(3.0, self.comfy_context_ratio))
+        self.comfy_max_side = max(256, min(4096, self.comfy_max_side))
+        self.comfy_steps = max(0, min(200, self.comfy_steps))
+        self.comfy_cfg = max(0.0, min(20.0, self.comfy_cfg))
+        self.comfy_denoise = max(0.0, min(1.0, self.comfy_denoise))
+        self.comfy_seed = max(-1, self.comfy_seed)
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)

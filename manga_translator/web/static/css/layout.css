@@ -1419,3 +1419,42 @@
         flex-wrap: wrap;
     }
 }
+
+/* V2.6：ComfyUI 工作流节点探测结果 */
+.comfy-inspect-result {
+    margin: 8px 0 12px 188px;
+    padding: 8px 10px;
+    border: 1px solid var(--color-border);
+    border-radius: 4px;
+    background: #fafafa;
+    font-size: 12px;
+}
+.comfy-inspect-error {
+    color: #c62828;
+    white-space: pre-wrap;
+    margin-bottom: 6px;
+}
+.comfy-inspect-binding {
+    color: #2e7d32;
+    margin-bottom: 8px;
+    word-break: break-all;
+}
+.comfy-node-table {
+    width: 100%;
+    border-collapse: collapse;
+}
+.comfy-node-table th,
+.comfy-node-table td {
+    border-bottom: 1px solid #eee;
+    padding: 4px 6px;
+    text-align: left;
+    vertical-align: top;
+}
+.comfy-node-table th {
+    color: var(--color-text-secondary);
+    font-weight: 600;
+}
+.comfy-node-inputs {
+    color: var(--color-text-muted);
+    word-break: break-all;
+}

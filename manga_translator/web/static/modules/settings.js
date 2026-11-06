@@ -594,7 +594,9 @@ export function setReferenceProjectPanelDisabled(disabled) {
  * 绑定 .preset-tab 按钮的 click 事件，切换 .preset-panel 的显示。
  */
 export function initPresetTabs() {
-    // V2.3.11：支持多个 tab-bar（左列 LLM/VL/图像优化 + 右列 OCR/翻译/嵌字）
+    // V2.5.7.1：初始化预设模板控件（下拉渲染 + change 绑定）
+    initPresetTemplateControls();
+    // V2.3.11：支持多个 tab-bar（左列 LLM/VL/SD + 右列 OCR/翻译/嵌字）
     document.querySelectorAll('.preset-tab-bar').forEach(tabBar => {
         const container = tabBar.closest('.preset-tabs');
         if (!container) return;
@@ -617,10 +619,12 @@ export function initPresetTabs() {
 }
 
 /**
- * 重置 LLM 或 VL 预设为出厂默认值。
+ * 重置预设为出厂默认值。
  * 从 /api/config/defaults 获取默认值，仅填充当前面板内的 [data-field] 元素。
  * 不触发保存，用户需手动点击「保存」按钮。
  */
+const PANEL_LABELS = { llm: 'LLM', vl: 'VL', sd: 'SD 修复', comfy: 'Qwen2.1 修复' };
+
 export async function resetPresetDefaults(type) {
     const panel = document.getElementById(`preset-${type}`);
     if (!panel) return;
@@ -640,12 +644,246 @@ export async function resetPresetDefaults(type) {
                 el.value = value ?? '';
             }
         });
-        showToast(`${type === 'llm' ? 'LLM' : 'VL'} 预设已重置为默认值`, 'success');
+        showToast(`${PANEL_LABELS[type] || type} 预设已重置为默认值`, 'success');
     } catch (err) {
         console.error('重置预设失败:', err);
         showToast('重置预设失败: ' + err.message, 'error');
     }
 }
+
+// ====================================================================
+// === V2.5.7.1：预设模板机制（内置 + 自定义存 localStorage） ===
+// ====================================================================
+
+/**
+ * 内置预设模板。type ∈ 'llm' | 'vl' | 'sd'。
+ * fields 为该模板要覆盖的配置字段（键 = data-field 名）。
+ * 注意：fillPresetPanelFields 仅填充 #preset-${type} 面板内的 [data-field]，
+ * 模板字段必须是对应面板内真实存在的元素，否则不生效。
+ */
+const PRESET_TEMPLATES = {
+  llm: [
+    {
+      id: 'llm-qwen',
+      name: 'Qwen 翻译适配',
+      description: '适配 qwen2.5/qwen3 系列：结构化任务采样参数（temp 0.2 / top_p 0.8 / top_k 20），沉浸式 JSON 提示词',
+      fields: {
+        llm_system_prompt: '你是一位专业的日文漫画翻译，擅长将日文对白翻译为简体中文。',
+        llm_user_prompt_template: '将下列日文对白翻译为简体中文。\n\n要求：\n- 保持角色语气与情感\n- 译文简洁，适合漫画气泡（避免冗长）\n- 适当本土化翻译，译文自然通顺，贴近中文表达习惯\n- 考虑上下文连贯性\n- 仅保留原文中本来就有的对话框引号（「」「『』」），不要额外添加引号，也不要输出多余的空引号\n- 译文若本身包含 ASCII 双引号，必须转义为 \\"，保证 JSON 合法\n- 严格输出 JSON 数组，每项 {"id": "<原id>", "translation": "<译文>"}\n- 必须为输入的每一个 id 输出且仅输出一项，不得遗漏、不得编造额外 id\n- 没有可翻译内容的块输出空字符串 ""，禁止输出「空」「无」「略」等占位词\n- JSON 中的引号必须使用 ASCII 标准双引号 (")，禁止使用中文引号（“ ”）\n- 输出必须是完整 JSON 数组，以 ] 结尾；即使内容较长也不得截断\n- 不要输出 JSON 以外的任何内容\n\n{context_section}待翻译文本：\n{payload}',
+        llm_temperature: 0.2,
+        llm_top_p: 0.8,
+        llm_top_k: 20,
+        llm_repeat_penalty: 1.05,
+        llm_seed: 0,
+        llm_summary_system_prompt: '你是漫画剧情摘要助手。',
+        llm_summary_temperature: 0.5,
+      },
+    },
+    {
+      id: 'llm-hy-mt',
+      name: 'HY-MT 翻译适配',
+      description: '适配 HY-MT1.5-7B：强制 JSON 数组 + translation 字段，贴近官方推荐的宽 top_p，温度折中保 JSON 稳定',
+      fields: {
+        llm_system_prompt: '你是一位专业的日文漫画翻译，将日文对白翻译为简体中文，并严格以 JSON 数组输出（每项含 id 与 translation 两个字段）。',
+        llm_user_prompt_template: '将下列日文对白翻译为简体中文。\n\n要求：\n- 保持角色语气与情感\n- 译文简洁，适合漫画气泡（避免冗长）\n- 适当本土化翻译，译文自然通顺，贴近中文表达习惯\n- 考虑上下文连贯性\n- 仅保留原文中本来就有的对话框引号（「」「『』」），不要额外添加引号\n- 译文若本身包含 ASCII 双引号，必须转义为 \\"，保证 JSON 合法\n- 严格输出 JSON 数组，每项 {"id": "<原id>", "translation": "<译文>"}\n- 必须为输入的每一个 id 输出且仅输出一项，不得遗漏、不得编造额外 id\n- 没有可翻译内容的块输出空字符串 ""，禁止输出「空」「无」「略」等占位词\n- JSON 中的引号必须使用 ASCII 标准双引号 (")，禁止使用中文引号（“ ”）\n- 输出必须是完整 JSON 数组，以 ] 结尾；即使内容较长也不得截断\n- 不要输出 JSON 以外的任何内容\n\n再次强调：数组每一项必须使用字段名 "translation" 存放译文，禁止使用 "text" 字段。\n\n{context_section}待翻译文本：\n{payload}',
+        llm_temperature: 0.3,
+        llm_top_p: 0.95,
+        llm_top_k: 40,
+        llm_repeat_penalty: 1.1,
+        llm_seed: 0,
+        llm_summary_system_prompt: '你是漫画剧情摘要助手。',
+        llm_summary_temperature: 0.4,
+      },
+    },
+  ],
+  vl: [
+    {
+      id: 'vl-standard',
+      name: '标准印刷体',
+      description: '印刷体对白：temperature 0 确定性识别，低重复惩罚避免误伤正常重复文本',
+      fields: {
+        vl_recognize_prompt: '识别图中文字，保持原文不翻译。仅输出文字，多行用换行分隔，无文字输出空行。',
+        vl_temperature: 0.0,
+        vl_num_predict: 512,
+        vl_repeat_penalty: 1.1,
+      },
+    },
+    {
+      id: 'vl-sfx',
+      name: '手写艺术字',
+      description: '手写体/变形艺术字/拟声词：轻微随机辅助模糊字形识别，高重复惩罚抑制循环，放宽输出上限',
+      fields: {
+        vl_recognize_prompt: '识别图中全部文字（含手写体、变形艺术字、拟声词），保持原文不翻译。逐字转录，不要遗漏，不要纠正或补全拼写。多行用换行分隔，无文字输出空行。',
+        vl_temperature: 0.1,
+        vl_num_predict: 768,
+        vl_repeat_penalty: 1.3,
+      },
+    },
+  ],
+  sd: [
+    {
+      id: 'sd-bw',
+      name: '黑白漫画',
+      description: '灰度网点背景：denoise 略高压制残字，mask 膨胀加大防粗描边残边，反向提示排除颜色与灰污',
+      fields: {
+        sd_num_steps: 6,
+        sd_guidance_scale: 1.5,
+        sd_prompt: 'black and white manga background, clean screentone, no text, seamless halftone texture',
+        sd_negative_prompt: 'text, watermark, signature, logo, blurry, low quality, color, gray smudge, ghost text remnants',
+        sd_denoise: 0.88,
+        sd_mask_dilate_mode: 'ratio',
+        sd_mask_dilate_ratio: 0.02,
+        sd_mask_dilate_px: 27,
+        sd_color_block_detect: true,
+        sd_color_block_grad_threshold: 10,
+        sd_color_block_area_ratio: 0.7,
+        sd_color_block_min_side: 32,
+      },
+    },
+    {
+      id: 'sd-color',
+      name: '全彩漫画',
+      description: '彩色背景：标准 denoise 保色彩连续，提示词强调干净渐变，反向提示排除色带与褪色',
+      fields: {
+        sd_num_steps: 6,
+        sd_guidance_scale: 1.5,
+        sd_prompt: 'colorful anime background art, clean gradient, no text, seamless texture',
+        sd_negative_prompt: 'text, watermark, signature, logo, blurry, low quality, color banding, washed out',
+        sd_denoise: 0.8,
+        sd_mask_dilate_mode: 'ratio',
+        sd_mask_dilate_ratio: 0.015,
+        sd_mask_dilate_px: 27,
+        sd_color_block_detect: true,
+        sd_color_block_grad_threshold: 10,
+        sd_color_block_area_ratio: 0.7,
+        sd_color_block_min_side: 32,
+      },
+    },
+  ],
+};
+const PRESET_TEMPLATES_STORAGE_KEY = 'manga_translator_preset_templates';
+
+/**
+ * 读取 localStorage 中的自定义模板：{ id, name, type, fields }[]。
+ * 越界/解析失败返回空数组。
+ */
+function loadCustomPresetTemplates() {
+  try {
+    const raw = localStorage.getItem(PRESET_TEMPLATES_STORAGE_KEY);
+    if (!raw) return [];
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr : [];
+  } catch (e) {
+    console.warn('读取自定义预设模板失败:', e);
+    return [];
+  }
+}
+
+/** 合并内置 + 自定义，返回指定 type 的模板数组。 */
+function getAllPresetTemplates(type) {
+  const builtin = (PRESET_TEMPLATES[type] || []).map(t => ({ ...t, custom: false }));
+  const custom = loadCustomPresetTemplates().filter(t => t.type === type && !builtin.some(b => b.id === t.id))
+                                             .map(t => ({ ...t, custom: true }));
+  return builtin.concat(custom);
+}
+
+/** 用 values 填充面板 #preset-${panelType} 内所有 [data-field]。 */
+function fillPresetPanelFields(panelType, values) {
+  const panel = document.getElementById(`preset-${panelType}`);
+  if (!panel) return;
+  panel.querySelectorAll('[data-field]').forEach(el => {
+    const field = el.dataset.field;
+    if (!(field in values)) return;
+    const value = values[field];
+    if (el.type === 'checkbox') {
+      el.checked = !!value;
+    } else if (el.type === 'number') {
+      el.value = value ?? '';
+    } else {
+      el.value = value ?? '';
+    }
+  });
+}
+
+/**
+ * 渲染指定 panelType 的模板下拉选项，并回显当前选择。
+ * panelType ∈ 'llm' | 'vl' | 'sd'；selectId 为绑定 id。
+ */
+function renderPresetTemplateSelect(panelType, selectId, currentId) {
+  const select = document.getElementById(selectId);
+  if (!select) return;
+  select.innerHTML = '<option value="">（不应用模板）</option>';
+  getAllPresetTemplates(panelType).forEach(t => {
+    const opt = document.createElement('option');
+    opt.value = t.id;
+    opt.textContent = t.name + (t.custom ? '（自定义）' : '');
+    opt.title = t.description || '';
+    select.appendChild(opt);
+  });
+  if (currentId) select.value = currentId;
+}
+
+/**
+ * 应用指定模板：填充面板字段。
+ * 触发方式：用户在下拉中选择 or 通过 applyPresetTemplate(id) 直接调用。
+ */
+function applyPresetTemplate(panelType, id) {
+  const tpl = getAllPresetTemplates(panelType).find(t => t.id === id);
+  if (!tpl) return;
+  fillPresetPanelFields(panelType, tpl.fields);
+  showToast(`已应用预设模板「${tpl.name}」`, 'success');
+}
+
+/** 预设领域显示名：savePresetTemplate 命名提示与类型标识。 */
+const PRESET_PANEL_NAMES = { llm: 'LLM 翻译', vl: 'VL OCR', sd: 'SD 修复' };
+
+/**
+ * 另存当前面板字段为自定义模板。
+ * 冒泡到 window 供 onclick 调用（settings.html 的 savePresetTemplate('llm') 等）。
+ */
+function savePresetTemplate(panelType) {
+  const panel = document.getElementById(`preset-${panelType}`);
+  if (!panel) return;
+  const panelName = PRESET_PANEL_NAMES[panelType] || panelType;
+  const name = prompt(`为新预设模板命名（${panelName}）:`);
+  if (!name) return;
+  const fields = {};
+  panel.querySelectorAll('[data-field]').forEach(el => {
+    const field = el.dataset.field;
+    let value = el.value;
+    if (el.type === 'checkbox') {
+      value = el.checked;
+    } else if (el.type === 'number') {
+      const isFloat = el.step && el.step.includes('.');
+      value = value === '' ? null : (isFloat ? parseFloat(value) : parseInt(value, 10));
+    }
+    fields[field] = value;
+  });
+  const templates = loadCustomPresetTemplates();
+  const id = `custom-${panelType}-${Date.now()}`;
+  templates.push({ id, type: panelType, name, description: '用户自定义', custom: true, fields });
+  localStorage.setItem(PRESET_TEMPLATES_STORAGE_KEY, JSON.stringify(templates));
+  showToast('自定义模板已保存', 'success');
+  renderPresetTemplateSelect(panelType, `${panelType}-preset-select`, id);
+}
+
+/**
+ * 初始化三块预设模板控件：渲染下拉 + 绑定 change 事件。
+ * llm / vl / sd 控件分别位于 #preset-llm、#preset-vl、#preset-sd。
+ */
+function initPresetTemplateControls() {
+  ['llm', 'vl', 'sd'].forEach(panelType => {
+    const select = document.getElementById(`${panelType}-preset-select`);
+    if (!select) return;
+    renderPresetTemplateSelect(panelType, `${panelType}-preset-select`, '');
+    select.addEventListener('change', () => {
+      if (select.value) applyPresetTemplate(panelType, select.value);
+    });
+  });
+}
+
+// 暴露给 settings.html 内联 onclick
+window.savePresetTemplate = savePresetTemplate;
 
 // 绑定「重新提取此图」与「重新提取所有」按钮
 export function bindReextractButtons() {

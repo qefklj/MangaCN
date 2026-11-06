@@ -194,6 +194,22 @@ def test_embed_passes_models_dir_to_inpainter(tmp_path: Path):
         "color_block_grad_threshold": 10.0,
         "color_block_area_ratio": 0.7,
         "color_block_min_side": 32,
+        # V2.6：ComfyUI 工作流后端参数（其它后端在工厂吞掉）
+        "comfy_base_url": "http://127.0.0.1:8188",
+        "comfy_workflow_path": "",
+        # EmbedOptions 默认空串，由工厂回退到内置去字指令
+        "comfy_prompt": "",
+        "comfy_timeout": 300.0,
+        "comfy_context_ratio": 0.6,
+        "comfy_max_side": 1280,
+        "comfy_steps": 0,
+        "comfy_cfg": 0.0,
+        "comfy_denoise": 0.0,
+        "comfy_seed": -1,
+        "comfy_image_node": "",
+        "comfy_mask_node": "",
+        "comfy_prompt_node": "",
+        "comfy_seed_node": "",
     }
     assert mock_create.call_count == 2
     mock_create.assert_any_call("solid_fill", **common_kwargs)

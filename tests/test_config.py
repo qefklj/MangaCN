@@ -121,8 +121,9 @@ def test_inpainter_options_includes_lama_mpe():
     # V1.18.1：white 重命名为 solid_fill 并新增 dominant_fill，共 5 个
     # V1.18.6：新增 grid_fill，共 6 个
     # V2.0.3：新增 big_lama_manga / lama_manga / lama_manga_dynamic，共 9 个
-    # V2.3.5：新增 sd_inpainting，共 9 个
-    assert len(INPAINTER_OPTIONS) == 9
+    # V2.3.5：新增 sd_inpainting
+    # V2.6：新增 comfyui_qwen，共 10 个
+    assert len(INPAINTER_OPTIONS) == 10
 
 
 def test_output_format_options_complete():
@@ -486,11 +487,11 @@ def test_default_ocr_backend_is_manga_ocr():
 def test_ocr_backend_accepts_legal_values():
     """V1.19.4：合法 OCR 后端值均保留不变。
     V2.0.4.3：恢复 paddleocr 后端（仅识别，检测由 comic-text-detector 完成）。
-    V2.0.4.5：移除 paddleocr_vl 后端（与 paddleocr_vl_manga 重复），新增 qwen3_vl_8b。
+    V2.0.4.5：移除 paddleocr_vl 后端（与 paddleocr_vl_manga 重复）；移除 qwen3_vl_8b（模型已下线）。
     """
     for legal in (
         "manga_ocr", "paddleocr", "paddleocr_vl_manga",
-        "qwen3_vl_4b", "qwen3_vl_8b",
+        "qwen3_vl_4b", "ppocrv6",
     ):
         cfg = AppConfig(ocr_backend=legal)
         assert cfg.ocr_backend == legal

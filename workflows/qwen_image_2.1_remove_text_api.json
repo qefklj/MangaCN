@@ -1,0 +1,113 @@
+{
+  "1": {
+    "class_type": "UNETLoader",
+    "_meta": {"title": "去噪器（Qwen-Image-2.1）"},
+    "inputs": {
+      "unet_name": "qwen_image_2.1_int8_convrot.safetensors",
+      "weight_dtype": "default"
+    }
+  },
+  "2": {
+    "class_type": "CLIPLoader",
+    "_meta": {"title": "文本编码器（Qwen3-VL 8B）"},
+    "inputs": {
+      "clip_name": "qwen3vl_8b_int8_convrot.safetensors",
+      "type": "qwen_image",
+      "device": "default"
+    }
+  },
+  "3": {
+    "class_type": "VAELoader",
+    "_meta": {"title": "VAE"},
+    "inputs": {
+      "vae_name": "qwen_image_2.1_vae_bf16.safetensors"
+    }
+  },
+  "4": {
+    "class_type": "QwenImage21Cache",
+    "_meta": {"title": "KV 缓存"},
+    "inputs": {
+      "model": ["1", 0],
+      "device": "auto",
+      "dtype": "default"
+    }
+  },
+  "5": {
+    "class_type": "ViggleTurboLora",
+    "_meta": {"title": "Turbo LoRA（6 步必需）"},
+    "inputs": {
+      "model": ["4", 0],
+      "lora_name": "动作-viggle-turbo-v0.3-r128.safetensors",
+      "strength": 1.0
+    }
+  },
+  "10": {
+    "class_type": "LoadImage",
+    "_meta": {"title": "原图（MangaCN 注入）"},
+    "inputs": {
+      "image": "mangacn_source.png",
+      "upload": "image"
+    }
+  },
+  "11": {
+    "class_type": "LoadImageMask",
+    "_meta": {"title": "文字遮罩（MangaCN 注入，白色=要擦除）"},
+    "inputs": {
+      "image": "mangacn_mask.png",
+      "channel": "red",
+      "upload": "image"
+    }
+  },
+  "12": {
+    "class_type": "MaskToImage",
+    "_meta": {"title": "遮罩转图像"},
+    "inputs": {
+      "mask": ["11", 0]
+    }
+  },
+  "20": {
+    "class_type": "TextEncodeQwenImage21",
+    "_meta": {"title": "提示词编码（<image1>=原图，<image2>=遮罩）"},
+    "inputs": {
+      "clip": ["2", 0],
+      "vae": ["3", 0],
+      "prompt": "去掉图片内的文字",
+      "negative_prompt": "",
+      "resolution": 1024,
+      "images.image_1": ["10", 0],
+      "images.image_2": ["12", 0]
+    }
+  },
+  "30": {
+    "class_type": "KSampler",
+    "_meta": {"title": "采样（Turbo 6 步 / CFG 1）"},
+    "inputs": {
+      "model": ["5", 0],
+      "positive": ["20", 0],
+      "negative": ["20", 1],
+      "latent_image": ["20", 2],
+      "seed": 123456789,
+      "steps": 6,
+      "cfg": 1,
+      "sampler_name": "euler",
+      "scheduler": "simple",
+      "denoise": 1.0
+    }
+  },
+  "40": {
+    "class_type": "VAEDecode",
+    "_meta": {"title": "解码"},
+    "inputs": {
+      "samples": ["30", 0],
+      "vae": ["3", 0]
+    }
+  },
+  "50": {
+    "class_type": "SaveImage",
+    "_meta": {"title": "输出（MangaCN 取回）"},
+    "inputs": {
+      "images": ["40", 0],
+      "filename_prefix": "mangacn_qwen21"
+    }
+  }
+}
